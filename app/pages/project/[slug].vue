@@ -585,6 +585,7 @@ watch(
               : p.error === 'spacing_too_large' ? 'spacing_too_large'
               : p.error === 'max_fill_unlimited' ? 'max_fill_unlimited'
               : p.error === 'max_fill_invalid' ? 'max_fill_invalid'
+              : p.error === 'max_fill_none' ? 'max_fill_none'
               : p.error === 'strip_height' ? 'strip_height'
               : p.error === 'edge_overhang_too_large' ? 'edge_overhang_too_large'
               : p.error === 'edge_too_large' ? 'edge_too_large'

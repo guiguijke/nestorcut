@@ -1029,6 +1029,7 @@ export default {
     "file.ratioHint": "Anzahl der Teile dieser Karte in einem Satz",
     "file.ratioInvalid": "Geben Sie für jede angekreuzte Karte ein ganzzahliges Verhältnis von 1 bis 999 ein.",
     "failure.maxFillInvalid": "Das Verhältnis einer Karte ist ungültig. Die Berechnung wird nicht gezählt.",
+    "failure.maxFillNone": "Kein vollständiger Satz passt auf die angegebenen Bleche. Die Berechnung wird nicht gezählt.",
     "file.maxFillLocalOnly": "Das maximale Auffüllen gibt es vorerst nur für Projekte auf „Dieses Gerät“.",
     "file.maxFillUnlimited": "Mit einem Blech unbegrenzter Menge nicht möglich: Das Auffüllen hätte kein Ende.",
     "settings.sheetUnlimitedMaxFill": "Nicht möglich, solange eine Karte „Maximal viele Teile einfügen“ angekreuzt ist.",

@@ -97,6 +97,7 @@ export function useLocalMode(projectSlug) {
         // Remplissage maximum : refus du constructeur (le serveur les refuse déjà).
         if (err === 'max_fill_unlimited') return t('file.maxFillUnlimited')
         if (err === 'max_fill_invalid') return t('failure.maxFillInvalid')
+        if (err === 'max_fill_none') return t('failure.maxFillNone')
         // La tôle est trop petite pour que le moteur y construise une zone : sa phrase
         // brute (« leaves no room for item separation 0 ») est fausse à espacement 0.
         if (err === 'strip_height') return t('localMode.stripTooSmall')

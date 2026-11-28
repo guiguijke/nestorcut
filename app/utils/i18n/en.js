@@ -1160,6 +1160,7 @@ export default {
     "file.ratioHint": "Number of parts from this card in one batch",
     "file.ratioInvalid": "Enter a whole-number ratio from 1 to 999 for each ticked card.",
     "failure.maxFillInvalid": "A card's ratio is not valid. The calculation is not counted.",
+    "failure.maxFillNone": "No complete batch fits on the declared sheets. The calculation is not counted.",
     "file.maxFillLocalOnly": "For now, maximum fill is available for \"This device\" projects only.",
     "file.maxFillUnlimited": "Not possible with an unlimited-quantity sheet: the fill would never end.",
     "settings.sheetUnlimitedMaxFill": "Not possible while an \"Insert as many parts as fit\" card is ticked.",

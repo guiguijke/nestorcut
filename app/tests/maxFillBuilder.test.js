@@ -121,6 +121,7 @@ describe('refus structurés', () => {
         ['proportion nulle', [A({ ratio: 0 }), B()], { exact: false }],
         ['proportion hors de 1 à 999', [A({ ratio: 1000 }), B()], { exact: false }],
         ['proportion décimale', [A({ ratio: 1.5 }), B()], { exact: false }],
+        ['même fiche cochée deux fois (slug en double)', [A(), A({ ratio: 2 }), B()], { exact: false }],
     ])('%s : max_fill_invalid', async (_l, files, maxFill) => {
         const e = await refusal(build(files, { maxFill }))
         expect(e?.__maxFill).toEqual({ code: 'max_fill_invalid' })

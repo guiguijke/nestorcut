@@ -191,6 +191,9 @@ async function appendBppGrid(result, payload) {
     if (Array.isArray(payload?.shapedSheets) && payload.shapedSheets.length) {
         return { built: false, skipped: 'shaped_sheet' }
     }
+    // Remplissage maximum : la grille est tout ou rien sur les quantités des fiches
+    // (une fiche cochée y vaudrait sa proportion), elle ne sait pas remplir.
+    if (payload?.maxFill) return { built: false, skipped: 'max_fill' }
     const { buildGridLayoutsMulti } = await import('./structureMultiClient')
     const { geoPinwheelCapacity } = await import('./geometryClient')
     const parts = payload?.parts || []

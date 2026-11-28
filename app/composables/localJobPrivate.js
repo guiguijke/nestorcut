@@ -590,6 +590,15 @@ function jobContextFromRecords(records) {
 
 
 
+/** Remplissage maximum : l'orchestrateur, avec la marque d'annulation du pool
+ * (lue avant chaque sous-calcul et avant la finalisation). */
+async function runMaxFillJob(jobSlug, payload, { runPool, onLive, walks, concurrency }) {
+    const [{ runMaxFill }, { isPoolCancelled }] = await Promise.all([import('./localMaxFill'), import('./localPool')])
+    return runMaxFill(jobSlug, payload, {
+        runPool, onLive, walks, concurrency, isCancelled: () => isPoolCancelled(jobSlug),
+    })
+}
+
 export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap } = {}) {
     // §M.3 (audit 2026-08-29, durci 2026-08-31) : fetch SANS timeout — un
     // serveur qui ne répond jamais laissait le slot du registre occupé à vie
@@ -736,8 +745,12 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
 
     // J-093 : pool de walks (taille imposée serveur, 1 = chemin mono-walk
     // historique inchangé). runPool orchestre spawn/seeds/merge moteur.
+    // Remplissage maximum : l'orchestrateur 3i (sous-calculs à une recherche,
+    // même forme de retour). Sans fiche cochée, le chemin d'avant, inchangé.
     const { runPool } = await import('./localPool')
-    const outcome = await runPool(jobSlug, payload, { onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
+    const outcome = payload?.maxFill
+        ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
+        : await runPool(jobSlug, payload, { onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
     if (!outcome.ok) {
         // J-093 : annulation — le serveur a déjà finalisé + refundé via
         // POST /cancel ; JAMAIS de local-fail ensuite.
@@ -763,7 +776,11 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         // Moteur : la bande n'a pas de place pour le conteneur (tôle trop petite pour
         // les pièces et l'espacement) — son message anglais ne part pas à l'écran.
         const stripTooSmall = !geomHit && !unplaceable && serverRefusalCode(outcome.error) === 'strip_height'
-        const code = geomHit ? 'item_geometry' : unplaceable ? 'item_unplaceable' : stripTooSmall ? 'strip_height' : null
+        // Remplissage maximum : rien à poser du tout (aucune fiche fixe, aucun lot,
+        // aucune pièce en plus) — refus remboursé, avec son propre code.
+        const maxFillNone = outcome.error === 'max_fill_none'
+        const code = geomHit ? 'item_geometry' : unplaceable ? 'item_unplaceable' : stripTooSmall ? 'strip_height'
+            : maxFillNone ? 'max_fill_none' : null
         await $fetch(`/api/results/${jobSlug}/local-fail`, {
             method: 'POST',
             body: {

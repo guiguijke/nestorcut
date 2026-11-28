@@ -780,11 +780,21 @@ export function expandPacks(parts, packs, layouts) {
     return layouts
 }
 
+/** Remplissage maximum : ids (`payload.parts`) des pièces cochées, que la passe des
+ * trous ne déplace jamais (ni candidates, ni occupantes d'un trou). null sans fiche cochée. */
+export function maxFillPinnedIds(payload) {
+    const fiches = payload?.maxFill?.fiches
+    if (!Array.isArray(fiches) || !fiches.length) return null
+    return new Set(fiches.flatMap((f) => (f?.partIds || []).map(String)))
+}
+
 /** Recomplète chaque trou en pinwheel après le solve (rien ne le défait).
  * Mutate les transforms des layouts ; déterministe. Miroir de holefill.py.
  * Validation = promesse exacte du moteur (piège #3) : marge `space` à la
- * paroi du trou et entre fillers (l'inflation ±space/2 des deux côtés). */
-export function applyHoleFill(parts, layouts, space, postPass = null, sheetShapes = null) {
+ * paroi du trou et entre fillers (l'inflation ±space/2 des deux côtés).
+ * `pinned` (Set d'ids en chaîne, ou null) : pièces jamais déplacées (fiches
+ * cochées du remplissage maximum) ; elles restent des obstacles pour les contrôles. */
+export function applyHoleFill(parts, layouts, space, postPass = null, sheetShapes = null, pinned = null) {
     // D3 (audit 2026-09-03) : garde non-quart-de-tour — rotateRing traite
     // tout angle non multiple de 90 comme 270 : la validation comparerait
     // des anneaux FAUX et accepterait des poses chevauchantes.
@@ -829,7 +839,7 @@ export function applyHoleFill(parts, layouts, space, postPass = null, sheetShape
             translation: [...(pi.transformation?.translation || [0, 0])],
         }))
         const { recovered: got, moved } = _fillOneSheetHoles(
-            layout, byId, margin, deadline, sheetShapes?.[layouts.indexOf(layout)] || null,
+            layout, byId, margin, deadline, sheetShapes?.[layouts.indexOf(layout)] || null, pinned,
         )
         if (!got) continue
         const entries = []
@@ -1310,7 +1320,7 @@ function _violatesSheetShape(candMat, shape, margin) {
     return false
 }
 
-function _fillOneSheetHoles(layout, byId, margin, deadline, shape = null) {
+function _fillOneSheetHoles(layout, byId, margin, deadline, shape = null, pinned = null) {
     const entries = [] // {item, pi, poly}
     for (const pi of layout.placed_items || []) {
         const item = byId.get(String(pi.item_id))
@@ -1335,7 +1345,10 @@ function _fillOneSheetHoles(layout, byId, margin, deadline, shape = null) {
     const free = []
     for (const e of entries) {
         // E4-a : un bloc n'est jamais filler (§8.1.4) — il reste en place.
+        // Remplissage maximum : une pièce cochée non plus (ni libre, ni membre d'un
+        // trou : le repli pinwheel déplace aussi les membres).
         if ((e.item.holes || []).length || e.item.block) continue
+        if (pinned?.has(String(e.item.id))) continue
         const hi = nestedHole(e.poly)
         if (hi < 0) free.push(e)
         else holes[hi].members.push(e)
@@ -1753,7 +1766,7 @@ function _decorateLiveLayout(evt, payload) {
             const liveShapes = shapedLive
                 ? sheetShapesForLayouts(payload, layouts, layouts.map(() => 0))
                 : null
-            holesFilled += applyHoleFill(parts, layouts, space, null, liveShapes) || 0
+            holesFilled += applyHoleFill(parts, layouts, space, null, liveShapes, maxFillPinnedIds(payload)) || 0
         }
         const items = _layoutsToLiveItems(layouts, bins, isBpp)
         const byId = new Map(parts.map((p) => [String(p.id), p]))
@@ -1972,6 +1985,7 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
                 const t0 = Date.now()
                 holeFillRecovered = applyHoleFill(
                     parts, layouts, space, holeFillDiag, sheetShapesForLayouts(payload, layouts),
+                    maxFillPinnedIds(payload),
                 )
                 holeFillMs = Date.now() - t0
             }
@@ -2032,7 +2046,7 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
                 // scopé tôle (piège #52). Miroir main.py.
                 if (holesGateOpen(payload, parts)) {
                     const diag2 = {}
-                    postPass.holeFillRecovered += applyHoleFill(parts, layouts, space, diag2) || 0
+                    postPass.holeFillRecovered += applyHoleFill(parts, layouts, space, diag2, null, maxFillPinnedIds(payload)) || 0
                     if (diag2.holeFillRollback) {
                         postPass.holeFillRollback = [
                             ...(postPass.holeFillRollback || []),

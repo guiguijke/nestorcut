@@ -1214,6 +1214,11 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         if (!tickedFiles.length || params.maxFill == null || tickedFiles.some((f) => !isValidRatio(f.ratio))) {
             throw maxFillRefusal('max_fill_invalid')
         }
+        // Une fiche cochée deux fois (même slug) rendrait `maxFill.fiches` ambigu :
+        // ses items et ses comptes ne sauraient plus à quelle entrée revenir.
+        if (new Set(tickedFiles.map((f) => f.slug)).size !== tickedFiles.length) {
+            throw maxFillRefusal('max_fill_invalid')
+        }
     }
     // Une seule fiche cochée : sa proportion ne change rien (1) et « exacte » est ignorée.
     const maxFillSingle = tickedFiles.length === 1

@@ -109,10 +109,27 @@ export function effectiveWalks(walks, nav = globalThis.navigator) {
 /** Pools en vol, par jobSlug — requis par cancelPool. */
 const pools = new Map()
 
+/** Jobs annulés (slug racine) : `cancelPool` garde la marque même sans pool en
+ * vol. Entre deux sous-calculs (remplissage maximum, zones de la grille), rien ne
+ * tourne : sans la marque, l'appelant lancerait le suivant. */
+const cancelledJobs = new Set()
+
+/** Sous-calculs d'un job : `${jobSlug}-mf<k>` (remplissage maximum), `${jobSlug}-zone<k>` (grille). */
+const SUB_SLUG = /^(?:mf|zone)\d+$/
+
+/** Vrai si `slug` est un job annulé, ou l'un de ses sous-calculs. */
+export function isPoolCancelled(slug) {
+    const s = String(slug ?? '')
+    for (const root of cancelledJobs) {
+        if (s === root || (s.startsWith(`${root}-`) && SUB_SLUG.test(s.slice(root.length + 1)))) return true
+    }
+    return false
+}
+
 /** Miroir de localCompute.liveSheets (gardé en sync) : cadre des frames
  * live — SPP = bande unique, BPP = bboxes des bins. Distance au bord réglée :
  * les VRAIES tôles (`sheetFrames`), la vue dessine le repère réel. */
-function liveSheets(payload) {
+export function liveSheets(payload) {
     const frames = payload?.sheetFrames
     if (Number(payload?.edgeShift) && Array.isArray(frames) && frames.length) {
         return frames.map((f) => [Number(f?.width) || 0, Number(f?.height) || 0])
@@ -388,6 +405,8 @@ export function resolvePoolShape({ localConfig, payload, walks, concurrency } = 
 }
 
 export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
+    // Job déjà annulé (marque de cancelPool) : aucun worker ne démarre.
+    if (isPoolCancelled(jobSlug)) return Promise.resolve({ ok: false, error: 'cancelled' })
     const shape = resolvePoolShape({ payload, walks, concurrency })
     const n = shape.walks
     // Mobile / low-RAM: cap how many run at once, NEVER how many we search.
@@ -528,9 +547,12 @@ function startWalk(jobSlug, pool, payload, masterSeed, w) {
  * (`${jobSlug}-zone1`…) et doivent mourir avec le job — sans ça, un cancel
  * en pleine phase grille laissait les sous-solves tourner (constat user
  * 2026-08-28 : « impossible d'annuler »).
+ * La marque du job reste ensuite (`isPoolCancelled`) : un sous-calcul lancé plus
+ * tard sous ce job rend `cancelled` sans démarrer.
  * @returns {boolean} true si au moins un pool en vol a été annulé.
  */
 export function cancelPool(jobSlug) {
+    cancelledJobs.add(String(jobSlug))
     let cancelled = false
     for (const [slug, pool] of pools) {
         if (pool.settled) continue

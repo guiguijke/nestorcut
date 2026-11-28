@@ -11,6 +11,8 @@ const LOCAL_FAIL_CODES = new Set([
     'part_too_large', 'spacing_too_large', 'strip_height', 'crash', 'payload_build',
     // Remplissage maximum : refus du constructeur (défense : le serveur les refuse déjà).
     'max_fill_unlimited', 'max_fill_invalid',
+    // Remplissage maximum : rien à poser du tout (orchestrateur), remboursé.
+    'max_fill_none',
     // Distance au bord : refus du constructeur, chacun avec son propre code.
     'edge_overhang_too_large', 'edge_too_large', 'edge_offset_failed',
     'pool_failed', 'merge_failed', 'merge_parse', 'local_interrupted',
