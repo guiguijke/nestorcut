@@ -1027,6 +1027,7 @@ export default {
     "file.ratioLabel": "Verhältnis",
     "file.ratio": "Verhältnis für {name}",
     "file.ratioHint": "Anzahl der Teile dieser Karte in einem Satz",
+    "file.ratioInvalid": "Geben Sie für jede angekreuzte Karte einen ganzzahligen Anteil von 1 bis 999 ein.",
     "file.maxFillLocalOnly": "Das maximale Auffüllen gibt es vorerst nur für Projekte auf „Dieses Gerät“.",
     "file.maxFillUnlimited": "Mit einem Blech unbegrenzter Menge nicht möglich: Das Auffüllen hätte kein Ende.",
     "settings.sheetUnlimitedMaxFill": "Nicht möglich, solange eine Karte „Maximal viele Teile einfügen“ angekreuzt ist.",

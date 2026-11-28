@@ -1135,6 +1135,7 @@ export default {
     "file.ratioLabel": "Proportion",
     "file.ratio": "Proportion pour {name}",
     "file.ratioHint": "Nombre de pièces de cette fiche dans un lot",
+    "file.ratioInvalid": "Saisissez, pour chaque fiche cochée, une proportion entière de 1 à 999.",
     "file.maxFillLocalOnly": "Pour l'instant, le remplissage maximum n'existe que pour les projets « Cet appareil ».",
     "file.maxFillUnlimited": "Impossible avec une tôle en quantité illimitée : le remplissage n'aurait pas de fin.",
     "settings.sheetUnlimitedMaxFill": "Impossible tant qu'une fiche « Insérer le maximum de pièces » est cochée.",

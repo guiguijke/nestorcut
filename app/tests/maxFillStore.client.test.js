@@ -70,6 +70,7 @@ describe('cocher et décocher', () => {
     it('décocher rend la quantité d\'avant, et la fiche repart avec elle', async () => {
         await setup()
         store.actions.updateCount('4', 1)
+        tick(0)
         tick(1, 2)
         expect(fileOf('f-b.dxf')).toMatchObject({ count: 2, ratio: 2 })
         store.actions.toggleMaxFill(1, false)
@@ -98,6 +99,7 @@ describe('requête', () => {
     it('cocher B (proportion 2) : { slug, count: 2, ratio: 2 } et params.maxFill = { exact: false }', async () => {
         await setup()
         store.actions.updateCount('1', 0)
+        tick(2)
         tick(1, 2)
         expect(fileOf('f-b.dxf')).toMatchObject({ slug: 'f-b.dxf', count: 2, ratio: 2 })
         expect(fileOf('f-a.dxf')).toMatchObject({ slug: 'f-a.dxf', count: 1 })
@@ -136,8 +138,9 @@ describe('requête', () => {
         store.actions.updateCount('7', 1)
         store.actions.updateCount('0', 2)
         expect(store.getters.filesCount).toBe(11)
+        tick(0)
         tick(1, 2)
-        expect(store.getters.filesCount).toBe(6)
+        expect(store.getters.filesCount).toBe(3)
     })
 })
 
@@ -145,17 +148,32 @@ describe('contrôles', () => {
     it.each([[''], [0], ['0'], [1000], ['abc'], [1.5], ['2.5'], [-3]])(
         'la proportion « %s » bloque la demande', async (bad) => {
             await setup()
+            tick(0)
             tick(1, 2)
             expect(store.getters.nestRequestError).toBe('')
             store.actions.updateRatio(bad, 1)
-            expect(store.getters.nestRequestError).toBe('project.invalidParams')
+            expect(store.getters.nestRequestError).toBe('file.ratioInvalid')
         })
 
     it.each([[1], [999], ['12']])('la proportion « %s » est valable', async (ok) => {
         await setup()
+        tick(0)
         tick(1, ok)
         expect(store.getters.nestRequestError).toBe('')
         expect(fileOf('f-b.dxf').ratio).toBe(Number(ok))
+    })
+
+    it('une seule fiche cochee : sa proportion, masquee, ne bloque rien et ne part pas', async () => {
+        await setup()
+        tick(0, 5)
+        tick(1, 2)
+        store.actions.updateRatio('', 0)
+        expect(store.getters.nestRequestError).toBe('file.ratioInvalid')
+        store.actions.toggleMaxFill(1, false)
+        expect(store.getters.nestRequestError).toBe('')
+        expect(fileOf('f-a.dxf')).toMatchObject({ count: 1, ratio: 1 })
+        store.actions.updateRatio(5, 0)
+        expect(fileOf('f-a.dxf')).toMatchObject({ count: 1, ratio: 1 })
     })
 
     it('une fiche non cochée n\'est pas contrôlée', async () => {

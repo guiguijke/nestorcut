@@ -1024,6 +1024,7 @@ export default {
     "file.ratioLabel": "Proporzione",
     "file.ratio": "Proporzione per {name}",
     "file.ratioHint": "Numero di pezzi di questa scheda in un lotto",
+    "file.ratioInvalid": "Inserisci, per ogni scheda spuntata, una proporzione intera da 1 a 999.",
     "file.maxFillLocalOnly": "Per ora il riempimento massimo esiste solo per i progetti su «Questo dispositivo».",
     "file.maxFillUnlimited": "Impossibile con una lamiera a quantità illimitata: il riempimento non finirebbe mai.",
     "settings.sheetUnlimitedMaxFill": "Impossibile finché è selezionata una scheda «Inserisci il massimo di pezzi».",

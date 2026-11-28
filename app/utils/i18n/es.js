@@ -1029,6 +1029,7 @@ export default {
     "file.ratioLabel": "Proporción",
     "file.ratio": "Proporción para {name}",
     "file.ratioHint": "Número de piezas de esta ficha en un lote",
+    "file.ratioInvalid": "Introduzca, para cada ficha marcada, una proporción entera de 1 a 999.",
     "file.maxFillLocalOnly": "Por ahora el llenado máximo solo existe para los proyectos de «Este dispositivo».",
     "file.maxFillUnlimited": "Imposible con una chapa de cantidad ilimitada: el llenado no tendría fin.",
     "settings.sheetUnlimitedMaxFill": "Imposible mientras haya una ficha «Insertar el máximo de piezas» marcada.",

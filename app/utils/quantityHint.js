@@ -5,5 +5,9 @@
 export function allQuantitiesAtOne(files, doneStatus) {
     const ready = (files || []).filter((f) => f && f.processingStatus === doneStatus)
     if (!ready.length) return false
-    return ready.every((f) => Number(f.count) === 1)
+    // Une fiche cochée (remplissage maximum) a son compteur grisé : l'aide ne la
+    // compte pas, et se tait quand elles le sont toutes.
+    const adjustable = ready.filter((f) => f.ratio == null)
+    if (!adjustable.length) return false
+    return adjustable.every((f) => Number(f.count) === 1)
 }

@@ -657,7 +657,9 @@ const edgeRequestedMm = computed(() => {
 const liveOverhangMm = computed(() => overhangMarginMm(unref(edgeRequestedMm)));
 const stageResultMargin = computed(() => overhangMarginMm(unref(stageResult)?.localRecord?.requestedEdgeMm));
 const preflightReport = computed(() => {
-    const files = projectFiles.value || []
+    // Remplissage maximum : l'estimation ne porte que sur les fiches fixes
+    // (une fiche cochée n'a pas de quantité à estimer).
+    const files = (projectFiles.value || []).filter((f) => f.ratio == null)
     if (!unref(filesCount) || !files.length) return null
     const model = unref(preflightSheets)
     // Tôle importée : pas un seul chiffre tant que sa forme n'est pas lue (en attente,
@@ -1093,8 +1095,11 @@ watch(
 // Chaque pièce (un bloc = une pièce) doit tenir dans au moins une tôle avec
 // quantité, dans un sens ou l'autre : la plus grande largeur et la plus grande
 // hauteur de pièces différentes ne se posent pas ensemble sur une tôle.
+// Fiches vues par les contrôles de tôle : une fiche cochée part avec au moins une
+// pièce, quelle que soit sa quantité gardée.
+const fitFiles = computed(() => (projectFiles.value || []).map((f) => (f.ratio != null && !(Number(f.count) > 0) ? { ...f, count: 1 } : f)))
 const partFitsNoSheet = computed(() => firstPartFittingNoSheet({
-    files: projectFiles.value,
+    files: fitFiles.value,
     sheets: unref(computedSheets),
     toMm: displayToMm,
     rotationCount: unref(params)?.rotationCount,
@@ -1106,7 +1111,7 @@ const partFitsNoSheet = computed(() => firstPartFittingNoSheet({
 const partFitsNoSheetPlain = computed(() => unref(edgeRequestedMm) === null
     ? partFitsNoSheet.value
     : firstPartFittingNoSheet({
-        files: projectFiles.value,
+        files: fitFiles.value,
         sheets: unref(computedSheets),
         toMm: displayToMm,
         rotationCount: unref(params)?.rotationCount,
@@ -1118,7 +1123,7 @@ const minSheetInfo = computed(() => minSheetCase(unref(edgeRequestedMm), partFit
 const minSheetEdgeMax = computed(() => {
     const info = minSheetInfo.value
     if (!info?.edge || !info.part) return null
-    const files = (projectFiles.value || []).filter((f) => Number(f.count) > 0)
+    const files = fitFiles.value.filter((f) => Number(f.count) > 0)
     const p = unref(params)
     const spaceMm = displayToMm(Number(String(p?.space ?? '0').replace(',', '.')) || 0)
     return maxEdgeForPartMm(info.part, { sheets: unref(computedSheets), toMm: displayToMm, marginMm: computeSpacingMargin(files, spaceMm) })

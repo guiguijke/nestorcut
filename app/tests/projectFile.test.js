@@ -599,6 +599,13 @@ describe('fichier de projet .nestorcut : remplissage maximum', () => {
         }
     })
 
+    it('une fiche cochee a proportion invalide s enregistre cochee, a 1', async () => {
+        const input = withRatios()
+        const file = await writeProjectFile({ ...input, pieces: input.pieces.map((p, i) => (i === 1 ? { ...p, ratio: '' } : p)) })
+        const out = materializeProject(await readProjectFile(file), deps())
+        expect(Object.values(out.snapshot.ratioBySlug)).toContain(1)
+    })
+
     it('refuse « proportion exacte » qui n\'est pas un booléen', async () => {
         const file = await writeProjectFile(withRatios())
         const edited = await tamper(file, ({ manifest }) => { manifest.settings.params.maxFillExact = 'oui' })

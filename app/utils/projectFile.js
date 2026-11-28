@@ -213,8 +213,8 @@ export async function writeProjectFile({
         }
         if (record.explodedFromSlug) meta.explodedFromSlug = groupOf(record.explodedFromSlug)
         const entry = { id, count: Number(count) || 0, rotation: rotation ?? null, meta: `pieces/${id}.json`, dxf: `pieces/${id}.dxf` }
-        // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion valable).
-        if (ratio != null && isValidRatio(ratio)) entry.ratio = Number(ratio)
+        // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion invalide : 1).
+        if (ratio != null) entry.ratio = isValidRatio(ratio) ? Number(ratio) : 1
         await put(entry.meta, encoder.encode(JSON.stringify(plainJson(meta))))
         await put(entry.dxf, dxf)
         const orig = toBytes(record.origDxfBytes)

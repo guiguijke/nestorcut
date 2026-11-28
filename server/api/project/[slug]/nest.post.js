@@ -149,7 +149,7 @@ export default defineEventHandler(async (event) => {
     const isRatioValue = (raw) => Number.isInteger(raw) && raw >= 1 && raw <= 999
     const maxFillOn = files.some(hasRatio) || (rawMaxFill !== undefined && rawMaxFill !== null)
     if (maxFillOn) {
-        const validRatios = files.filter(hasRatio).every((file) => isRatioValue(file.ratio) && file.count > 0)
+        const validRatios = files.filter(hasRatio).every((file) => isRatioValue(file.ratio) && file.count === file.ratio)
         const validOption = rawMaxFill != null && typeof rawMaxFill === 'object' && !Array.isArray(rawMaxFill)
             && typeof rawMaxFill.exact === 'boolean'
         if (!validRatios || !validOption || !files.some(hasRatio)) throw maxFillRefusal('max_fill_invalid')

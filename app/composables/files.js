@@ -36,6 +36,10 @@ function browserComputeOn() {
 // invalide (la demande est alors bloquée par isInvalidParams avant l'envoi).
 const ratioToSend = (ratio) => (isValidRatio(ratio) ? Number(ratio) : 1)
 
+// Proportion effective d'une fiche cochée : seule compte avec au moins deux
+// fiches cochées (le champ n'est affiché qu'alors) ; seule, la fiche vaut 1.
+const effectiveRatio = (file, tickedCount) => (tickedCount >= 2 ? ratioToSend(file.ratio) : 1)
+
 const { actions } = globalStore
 const { getProjects, setModalNestData } = actions
 
@@ -250,10 +254,10 @@ function createFilesState() {
                 slug: file.slug,
                 // Remplissage maximum : une fiche cochée part avec sa proportion
                 // à la place de la quantité (qui reste gardée sur la fiche).
-                count: file.ratio != null ? ratioToSend(file.ratio) : file.count,
+                count: file.ratio != null ? effectiveRatio(file, state.maxFillCount) : file.count,
                 // Per-file rotation override wins; otherwise use the global setting.
                 rotation: file.rotation || JSON.stringify(buildRotationAngles(Number(state.params.rotationCount))),
-                ...(file.ratio != null ? { ratio: ratioToSend(file.ratio) } : {}),
+                ...(file.ratio != null ? { ratio: effectiveRatio(file, state.maxFillCount) } : {}),
                 // Projet 100 % privé : pas de `name` — le serveur n'en a pas
                 // besoin (quota + slugs opaques suffisent). Le libellé reste
                 // dans IndexedDB, affiché ici seulement.
@@ -275,9 +279,13 @@ function createFilesState() {
         // Nom honnête (m-7 audit 2026-08-31 §R-m.7) : ce computed vaut « les
         // paramètres sont INVALIDES » — l'ancien nom isValidParams (sémantique
         // inversée) était un piège de maintenance.
+        // Au moins deux fiches cochées dont une proportion n'est pas un entier de
+        // 1 à 999 (seule, une fiche cochée vaut 1 : son champ n'est pas affiché).
+        ratioInvalid: computed(
+            () => state.maxFillCount >= 2 && state.filesStatusDone.some((file) => file.ratio != null && !isValidRatio(file.ratio))
+        ),
         isInvalidParams: computed(() => {
-            // Une fiche cochée dont la proportion n'est pas un entier de 1 à 999.
-            if (state.filesStatusDone.some((file) => file.ratio != null && !isValidRatio(file.ratio))) return true
+            if (state.ratioInvalid) return true
             // Quantité illimitée (projet « Cet appareil ») : la quantité saisie
             // n'est pas lue, elle n'a pas à être valide.
             const sheets = sheetsForProject(normalizedSheets(state.params), state.projectLocal)
@@ -1595,6 +1603,17 @@ async function nest(slug) {
                 }
                 return
             }
+            const maxFillRefusalKeys = {
+                max_fill_invalid: 'file.ratioInvalid',
+                max_fill_local_only: 'file.maxFillLocalOnly',
+                max_fill_unlimited: 'file.maxFillUnlimited',
+            }
+            if (maxFillRefusalKeys[error?.data?.statusMessage]) {
+                // Remplissage maximum refusé (400, avant toute charge) : l'écran
+                // l'empêche d'ordinaire ; ici il a été contourné.
+                if (stillOnSubmittedProject()) refuseSubmission(maxFillRefusalKeys[error.data.statusMessage])
+                return
+            }
             if (error?.data?.statusMessage === 'too_many_sheets') {
                 // d6 (02/11) : borne technique serveur (400, avant toute
                 // charge) — le miroir client (sheetCountTooHigh) grise Nest
@@ -1729,7 +1748,7 @@ export const filesStore = readonly({
         filesCount: getter((state) =>
             // Une fiche cochée compte pour sa proportion (1 si elle est invalide :
             // la demande est alors bloquée par isInvalidParams, pas par « aucune pièce »).
-            state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? ratioToSend(curr.ratio) : curr.count), 0)
+            state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? effectiveRatio(curr, state.maxFillCount) : curr.count), 0)
         ),
         isNewParams: getter((state) => state.requestBody !== state.lastParams),
         // Corps JSON de la prochaine demande de nesting (lu par les tests).
@@ -1760,6 +1779,7 @@ export const filesStore = readonly({
                 // Local empty IndexedDB is a state, not a form error (ux1).
                 return loading || state.projectLocal ? '' : 'project.needFiles'
             }
+            if (state.ratioInvalid) return 'file.ratioInvalid'
             if (state.isInvalidParams) {
                 return 'project.invalidParams'
             }

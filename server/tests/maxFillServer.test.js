@@ -162,6 +162,16 @@ describe('POST nest - remplissage maximum', () => {
         expect(userDoc.freeNestingUsed).toBe(0)
     })
 
+    it('une fiche cochee dont la quantite differe de la proportion : 400 max_fill_invalid', async () => {
+        state.db = localDb()
+        const files = [{ slug: F1, count: 1, ratio: 1 }, { slug: F2, count: 900, ratio: 2 }]
+        await expect(nestHandler(ev('u1', 'p1', req(files, { maxFill: { exact: false } })))).rejects.toMatchObject({
+            statusCode: 400,
+            statusMessage: 'max_fill_invalid',
+        })
+        expect(state.enqueued).toHaveLength(0)
+    })
+
     it('bornes 1 et 999 acceptées', async () => {
         state.db = localDb()
         const files = [{ slug: F1, count: 1, ratio: 1 }, { slug: F2, count: 999, ratio: 999 }]

@@ -1158,6 +1158,7 @@ export default {
     "file.ratioLabel": "Ratio",
     "file.ratio": "Ratio for {name}",
     "file.ratioHint": "Number of parts from this card in one batch",
+    "file.ratioInvalid": "Enter a whole-number proportion from 1 to 999 for each ticked card.",
     "file.maxFillLocalOnly": "For now, maximum fill is available for \"This device\" projects only.",
     "file.maxFillUnlimited": "Not possible with an unlimited-quantity sheet: the fill would never end.",
     "settings.sheetUnlimitedMaxFill": "Not possible while an \"Insert as many parts as fit\" card is ticked.",

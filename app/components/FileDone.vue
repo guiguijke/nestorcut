@@ -86,7 +86,7 @@
                         @input="updateRatio($event.target.value, fileIndex)"
                     />
                 </label>
-                <p v-if="maxFillReason" :id="reasonId" class="file__maxfill-reason" data-testid="file-max-fill-reason">
+                <p v-if="maxFillReason" :id="reasonId" :class="['file__maxfill-reason', { 'file__maxfill-reason--sr': !reasonVisible }]" data-testid="file-max-fill-reason">
                     {{ maxFillReason }}
                 </p>
             </div>
@@ -171,6 +171,12 @@ const maxFillDisabled = computed(() => !maxFillOn.value && maxFillBlock.value !=
 const maxFillReason = computed(() => {
     if (maxFillOn.value || maxFillBlock.value === null) return ''
     return maxFillBlock.value === 'unlimited' ? t('file.maxFillUnlimited') : t('file.maxFillLocalOnly')
+})
+// La raison est la même sur toutes les cartes : lisible sur la première fiche prête,
+// gardée (hors écran) sur les autres pour l'aria-describedby de leur case.
+const reasonVisible = computed(() => {
+    const first = (unref(filesStore.getters.projectFiles) || []).find((f) => f.processingStatus === 'done')
+    return !first || first.slug === props.file.slug
 })
 const onToggleMaxFill = (checked) => {
     trackEvent('click_file_max_fill')
@@ -347,6 +353,15 @@ const openModal = () => {
         margin: 0;
         font-size: var(--fs-12);
         color: var(--label-tertiary);
+    }
+
+    &__maxfill-reason--sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
     }
 
     &__ratio {
