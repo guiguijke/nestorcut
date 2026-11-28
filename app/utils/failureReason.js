@@ -20,6 +20,8 @@ const REASON_KEYS = {
     item_unplaceable: 'localMode.itemUnplaceableUnknown',
     part_too_large: 'localMode.partTooLargePlain',
     spacing_too_large: 'localMode.spacingTooLarge',
+    max_fill_unlimited: 'file.maxFillUnlimited',
+    max_fill_invalid: 'failure.maxFillInvalid',
     strip_height: 'localMode.stripTooSmall',
     edge_overhang_too_large: 'localMode.edgeOverhangTooLargePlain',
     edge_too_large: 'localMode.edgeTooLargePlain',

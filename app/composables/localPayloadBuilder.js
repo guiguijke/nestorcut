@@ -92,6 +92,13 @@ import { partMayFitSheet } from '~~/app/utils/partFit.js'
 import { EDGE_FIT_SLACK_MM } from '~~/app/utils/partSheetFit.js'
 // Distance au bord : règle partagée (lecture, décalage moteur d = e − s).
 import { edgeShiftMm } from '~~/app/utils/spacingParams.js'
+// Remplissage maximum : proportion valable, borne d'aire (modules purs).
+import { isValidRatio } from '~~/app/utils/maxFill.js'
+import { maxFillAreaBound, netInflatedArea } from '~~/app/utils/maxFillBound.js'
+// Patience du plateau : fichier sans dépendance, lu aussi par les sous-calculs
+// du remplissage maximum. Réexportée ici (les tests et les appelants d'avant).
+import { adaptivePlateauPatienceSec } from '~~/app/utils/plateauPatience.js'
+export { adaptivePlateauPatienceSec }
 // Tôles à quantité illimitée : quantité effective, stock d'abord (règle partagée).
 import { isUnlimitedSheet, stockPriorityBins, unlimitedQuantity } from '~~/app/utils/sheetStock.js'
 
@@ -648,16 +655,18 @@ const pyStrSpace = (v) => {
     return Number.isInteger(v) ? `${v}.0` : String(v)
 }
 
-// ---------------------------------------------------------------------------
-// Plateau adaptatif (miroir de adaptive_plateau_patience_sec, J-083)
-// ---------------------------------------------------------------------------
+// Plateau adaptatif (miroir de adaptive_plateau_patience_sec, J-083) :
+// voir app/utils/plateauPatience.js.
 
-export function adaptivePlateauPatienceSec(timeBudgetSec, nParts, nVertices, hasHoles) {
-    const base = 2.0
-        + nVertices / 1500
-        + (hasHoles ? Math.min(3, nParts / 15) : 0)
-        + Math.min(6, nParts / 20)
-    return Math.max(2, Math.min(base, 30, Number(timeBudgetSec)))
+/** Plafond de la demande totale du moteur (MAX_TOTAL_PARTS du serveur). */
+const MAX_FILL_TOTAL_CEILING = 10000
+
+/** Refus du remplissage maximum : marqueur structuré (comme `__tooLarge`), pour
+ * que localJobPrivate l'envoie à local-fail avec son propre code. */
+function maxFillRefusal(code) {
+    const err = new Error(code)
+    err.__maxFill = { code }
+    return err
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,6 +1203,22 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     // change.
     const unlimited = (params.sheets || []).map(isUnlimitedSheet)
     const hasUnlimited = unlimited.some(Boolean)
+    // Remplissage maximum : une fiche cochée porte `ratio` (clé absente sinon) et
+    // `params.maxFill` dit « proportion exacte ». L'un sans l'autre, ou une
+    // proportion hors de 1 à 999, est refusé avec son propre code (le serveur
+    // le refuse déjà avant le calcul : défense seulement).
+    const tickedFiles = (files || []).filter((f) => f.ratio != null)
+    const maxFillOn = tickedFiles.length > 0 || params.maxFill != null
+    if (maxFillOn) {
+        if (hasUnlimited) throw maxFillRefusal('max_fill_unlimited')
+        if (!tickedFiles.length || params.maxFill == null || tickedFiles.some((f) => !isValidRatio(f.ratio))) {
+            throw maxFillRefusal('max_fill_invalid')
+        }
+    }
+    // Une seule fiche cochée : sa proportion ne change rien (1) et « exacte » est ignorée.
+    const maxFillSingle = tickedFiles.length === 1
+    const maxFillExact = maxFillOn && !maxFillSingle && params.maxFill.exact === true
+    const maxFillRatioOf = (f) => (maxFillSingle ? 1 : Number(f.ratio))
     if (hasUnlimited) {
         const quantity = unlimitedQuantity(params.sheets)
         sheets.forEach((s, i) => { if (unlimited[i]) s.count = quantity })
@@ -1254,7 +1279,10 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     const reserveNotes = []
     for (const file of files || []) {
         const fileSlug = file.slug
-        const count = file.count
+        const ticked = file.ratio != null
+        // Fiche cochée : la demande de la pièce est sa proportion (l'orchestrateur
+        // pose les vraies demandes).
+        const count = ticked ? maxFillRatioOf(file) : file.count
         const rotations = file.rotations ?? [0, 90, 180, 270]
         const parts = file.parts || []
         // E4-a (§8.1) : chaque pièce est d'abord préparée par le traitement
@@ -1398,6 +1426,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
                 count,
                 rotations,
                 color: processed[0].color,
+                ...(ticked ? { maxFill: true } : {}),
                 block: { parts: processed.length },
                 blockParts: processed.map((p) => ({
                     coords: p.coords,
@@ -1421,6 +1450,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
                 count,
                 rotations,
                 color: p.color,
+                ...(ticked ? { maxFill: true } : {}),
             })
         }
     }
@@ -1581,7 +1611,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     // Plan 2026-09-05 §1.2a : choix bande/multi-tôles sur l'aire GONFLÉE
     // par l'espacement (Minkowski — miroit main.py) ; l'aire nue
     // faisait partir des jobs infaisables en bande mono-tôle.
-    const { capacityReport, inflatedArea } = await import('./capacityClient')
+    const { capacityReport, inflatedArea, sheetUsableArea } = await import('./capacityClient')
     // Capacité sur les tôles MOTEUR, sans option de bord : à d ≠ 0 la tôle
     // moteur porte déjà la distance au bord (miroir exact du moteur).
     const capacitySheetsOf = (list, withSplit = false) => (hasShaped
@@ -1596,7 +1626,11 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
             }
             : s))
         : list)
-    const capParts = inputItems.map((it) => ({ coords: it.coords, count: it.count || 0 }))
+    // Remplissage maximum : la capacité se juge sur les fiches FIXES seulement
+    // (la quantité d'une fiche cochée n'est pas une demande).
+    const capParts = inputItems
+        .filter((it) => !it.maxFill)
+        .map((it) => ({ coords: it.coords, count: it.count || 0 }))
     const cap = capacityReport(capParts, capacitySheetsOf(engineSheets), space)
     // Plan 2026-09-05 §1.2a (défense navigateur) : refus AVANT le calcul
     // — quelques millisecondes au lieu de 4 min de wasm, aucune pose
@@ -1627,7 +1661,10 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     // Tôle importée : TOUJOURS le chemin multi-tôles (BPP), même à une seule
     // tôle de stock 1 — la bande SPP est un rectangle, elle ne sait pas
     // éviter une zone interdite ni suivre un contour.
+    // Remplissage maximum : multi-tôles forcé (le mode bande doit tout poser et
+    // n'a pas de borne dure).
     let isSpp = !hasShaped
+        && !maxFillOn
         && sheets.length === 1
         && totalPartArea > 0
         && totalInflated <= sheetArea * SPP_MAX_AREA_RATIO
@@ -1760,9 +1797,10 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         // Repli test/prod : si le packer JS n'a rien et qu'une dep pinwheel
         // est fournie, tenter le chemin 1+1 historique (stubs de test).
         if (!packs && typeof deps.pinwheelCapacity === 'function') {
-            const hosts = inputItems.filter((it) => it.holes?.length)
+            // Une fiche cochée n'est ni hôte ni pièce de remplissage.
+            const hosts = inputItems.filter((it) => it.holes?.length && !it.maxFill)
             // E4-a : un bloc n'est jamais candidat au remplissage (§8.1.4).
-            const fills = inputItems.filter((it) => !it.holes?.length && !it.block)
+            const fills = inputItems.filter((it) => !it.holes?.length && !it.block && !it.maxFill)
             if (hosts.length === 1 && fills.length === 1) {
                 const hostItem = hosts[0]
                 const fillItem = fills[0]
@@ -1861,7 +1899,8 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     // finish_partial_sheet) refait la dernière tôle en bande dans son
     // RECTANGLE englobant — hors contour, dans les zones interdites. Éteinte
     // ici ; localPool la garde éteinte pour les walks ET pour la fusion.
-    if (hasShaped) engineConfig.finish_partial_sheet = false
+    // Remplissage maximum : plus de tôle partielle, et la finition ignore les trous.
+    if (hasShaped || maxFillOn) engineConfig.finish_partial_sheet = false
     // §19.3 : indexé par l'id de l'instance RÉSOLUE. Si la réduction J-085
     // a réindexé (meta.idMap : nouvel id → id d'origine), les clés suivent
     // — sinon un trou serait gardé sur la mauvaise pièce (piège #3b).
@@ -1907,6 +1946,59 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         ...(it.block ? { block: it.block, blockParts: it.blockParts } : {}),
     }))
 
+    // Remplissage maximum : borne d'aire N_ub et ce dont l'orchestrateur a besoin.
+    let maxFill = null
+    if (maxFillOn) {
+        // Aires GONFLÉES et NETTES. Trous déduits seulement s'ils sont ouverts
+        // (hasHoles) : fermés, la pièce occupe tout son contour dans le moteur.
+        const netOf = (it) => netInflatedArea(it.coords, hasHoles ? it.holes : [], space)
+        // Aire utile du stock : tôles du MOTEUR, comme la capacité.
+        const usableOf = (s) => (s.shaped
+            ? Math.max(0, Number(s.shaped.usableAreaMm2) - (Number(s.shaped.perimeterMm) || 0) * space / 2)
+            : sheetUsableArea(s.width, s.height, space))
+        const usable = engineSheets.reduce((n, s) => n + usableOf(s) * (Number(s.count) || 0), 0)
+        let fixedArea = 0
+        let fixedDemand = 0
+        let perLot = 0
+        let ratioSum = 0
+        for (const it of inputItems) {
+            if (it.maxFill) {
+                perLot += netOf(it) * it.count
+                ratioSum += it.count
+            } else {
+                fixedArea += netOf(it) * (it.count || 0)
+                fixedDemand += it.count || 0
+            }
+        }
+        const { nUb, ceilingHit } = maxFillAreaBound({
+            usable, fixed: fixedArea, per: perLot, fixedDemand, maxTotal: MAX_FILL_TOTAL_CEILING, ratioSum,
+        })
+        // Ids de l'instance RÉSOLUE (réduction J-085 : meta.idMap, nouvel id -> id d'origine).
+        const idMap = Array.isArray(meta?.idMap) ? meta.idMap : null
+        const engineIds = idMap ? idMap.map((oldId, newId) => [newId, oldId]) : inputItems.map((it) => [it.id, it.id])
+        const closedOuterById = {}
+        for (const [newId, oldId] of engineIds) {
+            const it = inputItems.find((x) => x.id === oldId)
+            if (it) closedOuterById[String(newId)] = it.coords.map((p) => [p[0], p[1]])
+        }
+        maxFill = {
+            exact: maxFillExact,
+            nUb,
+            ceilingHit,
+            fiches: tickedFiles.map((f) => {
+                const own = inputItems.filter((it) => it.maxFill && it.file_slug === f.slug)
+                const ownIds = new Set(own.map((it) => it.id))
+                return {
+                    slug: f.slug,
+                    proportion: maxFillRatioOf(f),
+                    itemIds: engineIds.filter(([, oldId]) => ownIds.has(oldId)).map(([newId]) => newId),
+                    partIds: own.map((it) => it.id),
+                }
+            }),
+            closedOuterById,
+        }
+    }
+
     const payload = {
         problem: isSpp ? 'spp' : 'bpp',
         instance: solveInstance,
@@ -1932,6 +2024,9 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         // Les passes qui posent ou déplacent des pièces en croyant la tôle
         // pleine (grille, bandes résiduelles) la lisent pour s'abstenir.
         ...(shapedSheets?.length ? { shapedSheets } : {}),
+        // Remplissage maximum (clé absente sans fiche cochée) : lu par l'orchestrateur
+        // et par la passe des trous.
+        ...(maxFill ? { maxFill } : {}),
         // Tôle illimitée (clé absente sinon) : ids moteur des conteneurs
         // illimités. Les passes d'après-calcul tiennent le stock devant, le
         // rapport dit l'origine de chaque tôle. Hors du seed et du moteur.

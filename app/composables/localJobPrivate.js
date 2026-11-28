@@ -495,6 +495,8 @@ async function buildClientPayload(meta) {
             name: record.name,
             count: f.count,
             rotations: f.rotations,
+            // Remplissage maximum : proportion de la fiche cochée (clé absente sinon).
+            ...(f.ratio != null ? { ratio: f.ratio } : {}),
             parts: record.parts,
             // Lot J4 — ce qu'un `.job` SheetCam nous apprend sur la COUPE de
             // ce dessin : longueur d'amorce et coin de départ, lus par
@@ -630,6 +632,10 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             const isCapacity = e?.message === 'capacity_exceeded'
             const tooLarge = e?.__tooLarge || null
             const spacingTooLarge = e?.__spacingTooLarge || null
+            // Remplissage maximum : refus du constructeur, chacun avec son propre code.
+            const maxFillCode = e?.__maxFill?.code === 'max_fill_unlimited' || e?.__maxFill?.code === 'max_fill_invalid'
+                ? e.__maxFill.code
+                : null
             // Distance au bord : refus chiffré du builder (code + détail :
             // { maxOverhangMm, part } / { maxEdgeMm } / { reason }).
             const edgeDetail = e?.__edge && EDGE_REFUSALS.has(e?.message) ? e.__edge : null
@@ -639,6 +645,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 : isCapacity ? 'capacity_exceeded'
                 : tooLarge ? 'part_too_large'
                 : spacingTooLarge ? 'spacing_too_large'
+                : maxFillCode ? maxFillCode
                 : edgeDetail ? e.message
                 : 'payload_build'
             await $fetch(`/api/results/${jobSlug}/local-fail`, {

@@ -583,7 +583,11 @@ function _packsArea(packs) {
 
 /** Plan de remplissage (packs) ou null. Repli J-085 si le générique lève /
  * est plus pauvre / dépasse le budget. */
-export function planHoleFills(inputItems, space, budgetMs = PACK_BUDGET_MS) {
+export function planHoleFills(allItems, space, budgetMs = PACK_BUDGET_MS) {
+    // Remplissage maximum : une fiche cochée n'est ni hôte ni pièce de remplissage
+    // (elle reste une pièce du moteur, posée par l'orchestrateur). Sans fiche
+    // cochée, la liste est celle d'avant.
+    const inputItems = allItems?.some((i) => i.maxFill) ? allItems.filter((i) => !i.maxFill) : allItems
     if (!inputItems?.length) return null
     const deadline = Date.now() + Math.max(50, budgetMs)
     let generic = null
