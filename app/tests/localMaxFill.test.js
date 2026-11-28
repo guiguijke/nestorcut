@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildLocalPayload } from '../composables/localPayloadBuilder'
 import { applyHoleFill, decorateLiveLayout } from '../composables/localBridge'
+import { effectiveWalks } from '../composables/localPool'
 import { engineInstanceOf } from '../utils/sheetHull'
 import {
     MAX_FILL_BUDGETS,
@@ -170,6 +171,12 @@ const byKind = (alt, name = { 0: 'A', 1: 'B', 2: 'C' }) => {
 
 // ---------------------------------------------------------------------------
 describe('S1 graine 1 : la trace du vrai moteur, rejouée', () => {
+    it('la trace est en UTF-8 (lue telle quelle par le banc et le portage)', () => {
+        const bytes = readFileSync(new URL('./fixtures/maxFillS1.json', import.meta.url))
+        expect(() => new TextDecoder('utf-8', { fatal: true }).decode(bytes)).not.toThrow()
+        expect(FIX.about).toContain('réduites')
+    })
+
     it('étape 1 à 70 lots ramenée à 54, essais 62 non, 58 oui, 60 oui, 61 non, recharge : A refusée puis 11 B', async () => {
         const payload = await s1Payload()
         expect(payload.maxFill.nUb).toBe(FIX.nUb)
@@ -284,6 +291,58 @@ describe('trois sens', () => {
     })
 })
 
+describe('un seul budget de workers : sens en parallèle et essai N = 0', () => {
+    const PHONE = { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile', deviceMemory: 4 }
+    const DESKTOP = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', deviceMemory: 8 }
+
+    /**
+     * Faux pool qui compte les workers en vol, tous sous-calculs confondus : un
+     * sous-calcul en prend min(walks, effectiveWalks(concurrence)), comme `runPool`,
+     * et les garde quelques millisecondes (l'essai N = 0 plus longtemps).
+     */
+    async function peakRun({ nav, concurrency, loses = 'left' }) {
+        const payload = await s1Payload({ directions: ['left', 'bottom', 'balanced'] })
+        const engine = fakeEngine({
+            answer: {
+                step1: ({ idOf, bias }) => {
+                    const layouts = bias === loses ? keepFirst(FIX.runs.step1.layouts, { C: 2 }) : FIX.runs.step1.layouts
+                    return { ok: true, result: { problem: 'bpp', alternatives: [altOf(layouts, idOf, { bias, unplaced: 17 })] } }
+                },
+            },
+        })
+        let busy = 0
+        let peak = 0
+        const runPool = async (slug, p, opts = {}) => {
+            const w = Math.min(Number(opts.walks) || 1, effectiveWalks(opts.concurrency ?? 1, nav))
+            busy += w
+            peak = Math.max(peak, busy)
+            try {
+                await new Promise((r) => setTimeout(r, p.maxFillRun?.stage === 'zero' ? 8 : 2))
+                return await engine.runPool(slug, p, opts)
+            } finally {
+                busy -= w
+            }
+        }
+        const out = await runMaxFill('job-w', payload, { runPool, now: () => 0, walks: 8, concurrency, nav })
+        return { out, peak, engine }
+    }
+
+    it('téléphone, palier Illimité (4) : jamais plus de 2 workers, essai N = 0 compris', async () => {
+        const { out, peak, engine } = await peakRun({ nav: PHONE, concurrency: 4 })
+        expect(peak).toBe(2)
+        expect(engine.calls.filter((c) => c.stage === 'zero')).toHaveLength(1)
+        expect(out.result.alternatives.map((a) => [a.bias, a.maxFill.lots])).toEqual([['left', 60], ['bottom', 60], ['balanced', 60]])
+    })
+
+    it('ordinateur, palier Pro (8) : jamais plus de 8 workers, l\'essai N = 0 attend que les autres sens soient au repos', async () => {
+        const { out, peak, engine } = await peakRun({ nav: DESKTOP, concurrency: 8, loses: 'bottom' })
+        expect(peak).toBe(8)
+        const zero = engine.calls.find((c) => c.stage === 'zero')
+        expect(zero.opts).toMatchObject({ walks: 8, concurrency: 8 })
+        for (const alt of out.result.alternatives) expect(alt.maxFill.lots).toBe(60)
+    })
+})
+
 describe('essai N = 0 (fiches fixes seules)', () => {
     it('pièces cochées retirées, ids 0..n-1, forme du pool d\'aujourd\'hui, hors du plafond de 60 s', async () => {
         const payload = await s1Payload()
@@ -362,6 +421,40 @@ describe('échecs et cas particuliers', () => {
         expect(out.ok).toBe(true)
         expect(byKind(out.result.alternatives[0])).toEqual({ A: 60, B: 120, C: 3 })
         expect(out.result.alternatives[0].maxFill.topUp.status).toBe('failed')
+    })
+
+    it('recharge qui lève une exception (contour posé mal formé) : le résultat à N* est gardé', async () => {
+        const payload = await s1Payload()
+        payload.maxFill.closedOuterById = { ...payload.maxFill.closedOuterById, 0: [1, 2, 3] }
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+            const engine = fakeEngine()
+            const out = await runMaxFill('job-fx', payload, { runPool: engine.runPool, now: () => 0 })
+            expect(out.ok).toBe(true)
+            expect(byKind(out.result.alternatives[0])).toEqual({ A: 60, B: 120, C: 3 })
+            expect(out.result.alternatives[0].maxFill).toMatchObject({ lots: 60, topUp: { status: 'failed' } })
+        } finally {
+            warn.mockRestore()
+        }
+    })
+
+    it('exception au milieu de la dichotomie : le meilleur résultat complet déjà trouvé est livré', async () => {
+        const payload = await s1Payload()
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+            const engine = fakeEngine()
+            const onLive = (e) => {
+                if (e.type === 'progress' && e.cible === 60) throw new Error('affichage en panne')
+            }
+            const out = await runMaxFill('job-fy', payload, { runPool: engine.runPool, onLive, now: () => 0 })
+            expect(out.ok).toBe(true)
+            // 62 non, 58 oui, puis l'exception avant l'essai 60 : 58 lots, sans recharge.
+            expect(engine.calls.map((c) => c.stage)).toEqual(['step1', 'trial', 'trial'])
+            expect(byKind(out.result.alternatives[0])).toEqual({ A: 58, B: 116, C: 3 })
+            expect(out.result.alternatives[0].maxFill).toMatchObject({ lots: 58, nStar: 58, topUp: { status: 'failed' } })
+        } finally {
+            warn.mockRestore()
+        }
     })
 
     it('essai en échec moteur : compté raté, la dichotomie continue', async () => {

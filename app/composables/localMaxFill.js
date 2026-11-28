@@ -25,6 +25,12 @@
  * fixes seules, quand l'étape 1 a perdu une pièce fixe) garde la forme du pool
  * d'aujourd'hui (8 recherches, concurrence et mur du palier).
  *
+ * Un seul budget de workers pour tout le job, `effectiveWalks(concurrence du
+ * palier)` (2 sur téléphone) : les sens tournent ensemble dans cette limite, et
+ * l'essai N = 0, qui la prend toute, attend que plus aucun sous-calcul ne soit
+ * en vol ; aucun ne part avant sa fin. Le plafond de 60 s est suspendu de la
+ * fermeture de cette porte à la fin de l'essai.
+ *
  * Module SANS Nuxt (aucun import `~~/` ni `~/`) : `runPool`, `isCancelled`, la
  * forme du pool de l'essai N = 0 et l'horloge sont passés en paramètres, pour
  * que vitest et un banc sous Node pilotent le vrai code.
@@ -564,6 +570,13 @@ function remainingMs(ctx) {
     return ctx.t0 + ctx.capMs + ctx.zeroMs + paused - ctx.now()
 }
 
+/** Fin d'un sous-calcul à une recherche : son worker est rendu ; l'essai N = 0 part quand il n'en reste aucun. */
+function subRunDone(ctx) {
+    ctx.active -= 1
+    if (ctx.active > 0) return
+    for (const wake of ctx.drainWaiters.splice(0)) wake()
+}
+
 async function callPool(ctx, slug, payload, opts) {
     let out
     try {
@@ -651,7 +664,10 @@ function prepare(ctx, demands, n) {
  * `{ ok: false, error }` (ids du constructeur) ou `{ ok: true, alt }`.
  */
 async function runSub(ctx, st, stage, prepared) {
+    // L'essai N = 0 attend ou tourne : il a tous les workers du palier.
+    while (ctx.zeroGate) await ctx.zeroGate
     if (stopped(ctx)) return { stop: 'cancelled' }
+    // Rien n'attend d'ici au lancement : l'essai N = 0 ne peut pas se glisser entre les deux.
     const items = prepared.renum.items
     const nParts = items.reduce((n, it) => n + (Number(it.demand) || 0), 0)
     const nVertices = items.reduce((n, it) => n + (it.shape?.data?.length || 0) * (Number(it.demand) || 0), 0)
@@ -685,8 +701,14 @@ async function runSub(ctx, st, stage, prepared) {
     }
     const k = ctx.counter++
     const onLive = live ? (evt) => forwardLive(ctx, st, k, evt) : undefined
-    const out = await callPool(ctx, `${ctx.jobSlug}-mf${k}`, runPayload,
-        { walks: 1, concurrency: 1, ...(onLive ? { onLive } : {}) })
+    ctx.active += 1
+    let out
+    try {
+        out = await callPool(ctx, `${ctx.jobSlug}-mf${k}`, runPayload,
+            { walks: 1, concurrency: 1, ...(onLive ? { onLive } : {}) })
+    } finally {
+        subRunDone(ctx)
+    }
     finishEvals(ctx, k, out)
     if (out.error === 'cancelled') {
         ctx.cancelled = true
@@ -703,7 +725,12 @@ async function runSub(ctx, st, stage, prepared) {
     return { ok: true, alt }
 }
 
-/** Essai N = 0 (fiches fixes seules) : le calcul d'aujourd'hui, une seule fois pour tous les sens. */
+/**
+ * Essai N = 0 (fiches fixes seules) : le calcul d'aujourd'hui, une seule fois pour
+ * tous les sens. Il prend tous les workers du palier : la porte `zeroGate` arrête
+ * les nouveaux sous-calculs, l'essai attend la fin de ceux qui sont en vol, puis
+ * la porte se rouvre à sa fin. Le plafond est suspendu pendant tout ce temps.
+ */
 function zeroTrial(ctx) {
     if (ctx.zero) return ctx.zero
     ctx.zero = (async () => {
@@ -719,21 +746,30 @@ function zeroTrial(ctx) {
             engineConfig,
             maxFillRun: { stage: 'zero', bias: null, n: 0, index: null },
         }
-        const k = ctx.counter++
+        let open
+        ctx.zeroGate = new Promise((resolve) => { open = resolve })
         ctx.zeroSince = ctx.now()
-        const out = await callPool(ctx, `${ctx.jobSlug}-mf${k}`, runPayload,
-            { walks: ctx.poolShape.walks, concurrency: ctx.poolShape.concurrency })
-        ctx.zeroMs += ctx.now() - ctx.zeroSince
-        ctx.zeroSince = null
-        finishEvals(ctx, k, out)
-        if (out.error === 'cancelled') {
-            ctx.cancelled = true
-            return { stop: 'cancelled' }
+        try {
+            if (ctx.active > 0) await new Promise((resolve) => ctx.drainWaiters.push(resolve))
+            if (stopped(ctx)) return { stop: 'cancelled' }
+            const k = ctx.counter++
+            const out = await callPool(ctx, `${ctx.jobSlug}-mf${k}`, runPayload,
+                { walks: ctx.poolShape.walks, concurrency: ctx.poolShape.concurrency })
+            finishEvals(ctx, k, out)
+            if (out.error === 'cancelled') {
+                ctx.cancelled = true
+                return { stop: 'cancelled' }
+            }
+            if (!out.ok) return { ok: false, error: remapErrorIds(out.error || 'engine error', renum.toResolved) }
+            for (const id of mapIdsBack(out.result?.thin_items, renum.toResolved)) ctx.thin.add(id)
+            const alts = (out.result?.alternatives || []).map((a) => mapPlacementsBack(a, renum.toResolved))
+            return { ok: true, alts, demands }
+        } finally {
+            ctx.zeroMs += ctx.now() - ctx.zeroSince
+            ctx.zeroSince = null
+            ctx.zeroGate = null
+            open()
         }
-        if (!out.ok) return { ok: false, error: remapErrorIds(out.error || 'engine error', renum.toResolved) }
-        for (const id of mapIdsBack(out.result?.thin_items, renum.toResolved)) ctx.thin.add(id)
-        const alts = (out.result?.alternatives || []).map((a) => mapPlacementsBack(a, renum.toResolved))
-        return { ok: true, alts, demands }
     })()
     return ctx.zero
 }
@@ -764,43 +800,70 @@ async function topUp(ctx, st, base) {
     let fiches = ctx.plan.fiches.filter((f) => f.itemIds.length)
     const dropped = []
     const withDropped = (s) => (dropped.length ? { ...s, dropped } : s)
-    for (let attempt = 0; attempt <= ctx.plan.fiches.length && fiches.length; attempt++) {
-        progress(ctx, st, null, 'topup')
-        const tu = buildTopUp(ctx.payload, base, ctx.plan, fiches)
-        if (!tu.renum.items.length) break
-        const r = await runSub(ctx, st, 'topUp', { base: tu.payload, renum: tu.renum, n: null })
-        if (r.stop === 'cancelled') return { stop: 'cancelled' }
-        if (r.stop === 'time') return { alt: base, status: withDropped({ status: 'skipped', reason: 'time' }) }
-        if (!r.ok) {
-            // Une fiche qui ne rentre plus nulle part : retirée, puis relance (au plus une fois par fiche).
-            const m = UNPLACEABLE.exec(String(r.error))
-            const id = m ? Number(m[1]) : null
-            const f = id == null ? null : fiches.find((x) => x.itemIds.includes(id))
-            if (f) {
-                fiches = fiches.filter((x) => x !== f)
-                dropped.push(f.slug)
-                st.log.push({ stage: 'topUp', dropped: f.slug })
-                continue
+    try {
+        for (let attempt = 0; attempt <= ctx.plan.fiches.length && fiches.length; attempt++) {
+            progress(ctx, st, null, 'topup')
+            const tu = buildTopUp(ctx.payload, base, ctx.plan, fiches)
+            if (!tu.renum.items.length) break
+            const r = await runSub(ctx, st, 'topUp', { base: tu.payload, renum: tu.renum, n: null })
+            if (r.stop === 'cancelled') return { stop: 'cancelled' }
+            if (r.stop === 'time') return { alt: base, status: withDropped({ status: 'skipped', reason: 'time' }) }
+            if (!r.ok) {
+                // Une fiche qui ne rentre plus nulle part : retirée, puis relance (au plus une fois par fiche).
+                const m = UNPLACEABLE.exec(String(r.error))
+                const id = m ? Number(m[1]) : null
+                const f = id == null ? null : fiches.find((x) => x.itemIds.includes(id))
+                if (f) {
+                    fiches = fiches.filter((x) => x !== f)
+                    dropped.push(f.slug)
+                    st.log.push({ stage: 'topUp', dropped: f.slug })
+                    continue
+                }
+                st.log.push({ stage: 'topUp', failed: true })
+                return { alt: base, status: withDropped({ status: 'failed' }) }
             }
-            st.log.push({ stage: 'topUp', failed: true })
-            return { alt: base, status: withDropped({ status: 'failed' }) }
+            const added = placedTotal(r.alt)
+            st.log.push({ stage: 'topUp', added })
+            return { alt: mergeTopUp(base, r.alt, tu.binMap), status: withDropped({ status: 'done', added }) }
         }
-        const added = placedTotal(r.alt)
-        st.log.push({ stage: 'topUp', added })
-        return { alt: mergeTopUp(base, r.alt, tu.binMap), status: withDropped({ status: 'done', added }) }
+    } catch (e) {
+        // Exception d'un utilitaire de la recharge (contour mal formé...) : comme un échec du moteur, le résultat à N* est gardé.
+        console.warn('[local] remplissage maximum : recharge en échec', e)
+        st.log.push({ stage: 'topUp', failed: true })
+        return { alt: base, status: withDropped({ status: 'failed' }) }
     }
     return { alt: base, status: withDropped({ status: 'done', added: 0 }) }
 }
 
+function deliverOf(st, alt, topUpStatus, extra = {}) {
+    return { alt, topUp: topUpStatus, log: st.log, nStar: Math.max(0, st.bestLots), ...extra }
+}
+
 /** Un parcours 3i pour un sens. Rend la proposition du sens, ou null (échec, annulation, temps). */
 async function runDirection(ctx, bias) {
-    const { plan } = ctx
     const index = DIR_ORDER.indexOf(bias)
     const st = {
-        bias, index, sub: 0, trials: 0, best: null, bestLots: -1, step1Full: null, log: [],
+        bias, index, sub: 0, trials: 0, best: null, bestLots: -1, step1Full: null, lb1: null, log: [],
         dirSeed: deriveSeed(ctx.masterSeed, SEED_BASE + index),
     }
-    const deliver = (alt, topUpStatus, extra = {}) => ({ alt, topUp: topUpStatus, log: st.log, nStar: Math.max(0, st.bestLots), ...extra })
+    try {
+        return await runSteps(ctx, st)
+    } catch (e) {
+        // Exception hors du moteur (utilitaire, affichage) : le meilleur résultat complet
+        // déjà trouvé est livré, sans recharge (plan 4.3) ; sans lui, le sens échoue.
+        if (!st.best || stopped(ctx)) throw e
+        console.warn('[local] remplissage maximum : parcours interrompu, meilleur résultat complet gardé', e)
+        st.log.push({ stage: 'error' })
+        // Aucun essai n'a fait mieux que l'étape 1 : elle est livrée telle quelle (ses pièces en plus comprises).
+        const alt = !ctx.plan.exact && st.step1Full && st.bestLots === st.lb1 ? st.step1Full : st.best
+        return deliverOf(st, alt, { status: ctx.plan.exact ? 'none' : 'failed' })
+    }
+}
+
+async function runSteps(ctx, st) {
+    const { plan } = ctx
+    const { bias } = st
+    const deliver = (alt, topUpStatus, extra = {}) => deliverOf(st, alt, topUpStatus, extra)
 
     // Étape 1 : la borne basse.
     const n1 = Math.max(1, plan.nUb)
@@ -843,6 +906,7 @@ async function runDirection(ctx, bias) {
     } else if (fixed1) {
         lb1 = lotsOf(c1, plan)
         lo = lb1
+        st.lb1 = lb1
         st.step1Full = alt1
         noteBest(ctx, st, trimToLots(alt1, lb1, plan), lb1)
         // Une seule fiche cochée : l'étape 1 est livrée telle quelle.
@@ -950,6 +1014,7 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         masterSeed: String(payload?.engineConfig?.prng_seed ?? '0'),
         t0: now(), capMs: Number(capSec) * 1000, zeroMs: 0, zeroSince: null,
         counter: 0, cancelled: false, refusal: null, errors: [], memory: null, thin: new Set(),
+        active: 0, zeroGate: null, drainWaiters: [],
         evalsBanked: 0, evalsLive: new Map(), evalsSent: 0,
         displayedLots: -Infinity, bestLots: new Map(), zero: null,
     }
