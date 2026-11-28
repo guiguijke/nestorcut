@@ -17,9 +17,18 @@
  *   S1 : une tôle 1000 x 2000 ; S2 : deux tôles 1000 x 1000 ; S3 : S1 avec A seule cochée.
  * Espacement 2, rotations 0, 90, 180, 270.
  *
+ * Autres scénarios (formes de synthèse aussi) :
+ *   DISC : tôle importée, disque de 500 mm de diamètre avec une zone interdite (A 1, B 2, C 3 fixe) ;
+ *   HOLE : S1 plus un cadre H à trou (2 fixes) et un petit F (4 fixes) que « Imbriquer dans les
+ *          trous » loge dans les trous, B tient aussi dans le trou : avec --finalize, la vraie
+ *          finalisation (passe des trous comprise) tourne et le banc compte les pièces cochées déplacées ;
+ *   EDGE : S1 avec distance au bord 10 mm ; SP0 : S1 à espacement 0 ;
+ *   BIG  : tôle 3000 x 3200, A 1, B 2 (environ 1 000 pièces), C 3 fixe.
+ *
  * Usage :
  *   node scripts/qa-maxfill-wasm.mjs --scenario S1 --seed 1 [--dirs left,bottom,balanced]
- *        [--exact] [--concurrency 1] [--out <dossier>]
+ *        [--exact] [--concurrency 1] [--out <dossier>] [--space mm] [--edge mm] [--cap s]
+ *        [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
  * Sortie : <out>/maxfill_<scénario>_s<graine>_<sens>[_exact].json — sous-calculs (étape, N,
  * budget, temps, posées / demandées), lots et comptes par fiche, et pour chaque
  * proposition les pièces posées en repère de tôle (anneaux), pour un contrôle de
@@ -60,34 +69,68 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i]
         if (a === '--exact') out.exact = true
+        else if (a === '--finalize') out.finalize = true
+        else if (a === '--nolive') out.nolive = true
+        else if (a === '--topup-skip-zero') out['topup-skip-zero'] = true
         else if (a.startsWith('--')) out[a.slice(2)] = argv[++i]
     }
     out.concurrency = Math.max(1, Number(out.concurrency) || 1)
     return out
 }
 const args = parseArgs(process.argv.slice(2))
+args.finalize = args.finalize === true || args.finalize === 'true'
 
 const SHAPES = {
     A: [[0, 0], [200, 0], [200, 100], [0, 100], [0, 0]],
     B: [[0, 0], [80, 0], [80, 25], [30, 25], [30, 60], [0, 60], [0, 0]],
     C: [[0, 0], [150, 0], [150, 150], [0, 150], [0, 0]],
+    H: [[0, 0], [300, 0], [300, 300], [0, 300], [0, 0]],
+    F: [[0, 0], [50, 0], [50, 50], [0, 50], [0, 0]],
 }
+// Trou du cadre H : 120 x 120 (B, 80 x 60, y entre ; F, 50 x 50, aussi).
+const HOLES = { H: [[[90, 90], [210, 90], [210, 210], [90, 210], [90, 90]]] }
+// Tôle importée : disque de 500 mm de diamètre (72 côtés) et une zone interdite rectangulaire.
+const DISC = Array.from({ length: 73 }, (_, i) => {
+    const a = (2 * Math.PI * (i % 72)) / 72
+    return [+(250 + 250 * Math.cos(a)).toFixed(4), +(250 + 250 * Math.sin(a)).toFixed(4)]
+})
+const DISC_ZONE = [[300, 280], [420, 280], [420, 360], [300, 360], [300, 280]]
 const SCENARIOS = {
     S1: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 } },
     S2: { sheets: [{ width: 1000, height: 1000, count: 2 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 } },
     S3: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1 }, fixed: { C: 3 } },
+    DISC: { sheets: [{ width: 500, height: 500, count: 1, shapeId: 'sheet-disc' }], ticked: { A: 1, B: 2 }, fixed: { C: 3 }, disc: true },
+    HOLE: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3, H: 2, F: 4 } },
+    EDGE: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 }, edge: 10 },
+    SP0: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 }, space: 0 },
+    BIG: { sheets: [{ width: 3000, height: 3200, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 } },
 }
 // Graines de l'essai du 28/11 (maître du calcul ; les sous-calculs en dérivent).
 const SEEDS = { 1: '4122680510047324256', 2: '987654321987' }
 const scn = SCENARIOS[args.scenario]
 if (!scn) throw new Error(`scénario inconnu : ${args.scenario}`)
+const SPACE = args.space != null ? Number(args.space) : (scn.space ?? 2)
+const EDGE = args.edge != null ? Number(args.edge) : (scn.edge ?? null)
 const directions = String(args.dirs).split(',').map((s) => s.trim()).filter(Boolean)
 
 // --- le moteur derrière le protocole de public/workers/engine.worker.js -------
 const engine = await import(pathToFileURL(path.join(ROOT, 'public/engine/nest_wasm.js')).href)
 await engine.default({ module_or_path: fs.readFileSync(path.join(ROOT, 'public/engine/nest_wasm_bg.wasm')) })
+let geometry = null
 class FakeWorker {
+    constructor(url) {
+        // Le worker géométrie (trous, finalisation) : le corps de public/workers/geometry.worker.js.
+        if (!String(url).includes('geometry.worker')) return
+        const src = fs.readFileSync(path.join(ROOT, 'public/workers/geometry.worker.js'), 'utf8')
+        const names = /import init, \{([^}]*)\}/.exec(src)[1].split(',').map((n) => n.trim()).filter(Boolean)
+        const body = src.replace(/import init, \{[^}]*\} from '[^']*'/, '')
+        const self = { postMessage: (data) => queueMicrotask(() => this.onmessage?.({ data })) }
+        new Function('self', 'init', ...names, body)(self, async () => {}, ...names.map((n) => geometry[n]))
+        this.inner = self
+    }
+
     postMessage(msg) {
+        if (this.inner) { this.inner.onmessage({ data: msg }); return }
         const reply = (data) => queueMicrotask(() => this.onmessage?.({ data }))
         if (msg.op === 'merge') {
             try {
@@ -105,6 +148,7 @@ class FakeWorker {
                     try {
                         const evt = JSON.parse(line)
                         if (evt.type === 'layout') reply({ jobSlug: msg.jobSlug, live: evt })
+                        else if (evt.type === 'import' && evt.kind === 'thin_items') reply({ jobSlug: msg.jobSlug, thin: Array.isArray(evt.items) ? evt.items : [] })
                         else if (evt.type === 'evals' || evt.type === 'heartbeat') {
                             reply({ jobSlug: msg.jobSlug, evals: { n: evt.evals ?? evt.iterations ?? 0 } })
                         }
@@ -120,11 +164,13 @@ class FakeWorker {
     terminate() {}
 }
 globalThis.Worker = FakeWorker
+geometry = await import(pathToFileURL(path.join(ROOT, 'public/geometry/nest_geometry.js')).href)
+geometry.initSync({ module: new WebAssembly.Module(fs.readFileSync(path.join(ROOT, 'public/geometry/nest_geometry_bg.wasm'))) })
 
 const mod = (p) => import(pathToFileURL(path.join(ROOT, p)).href)
 const { buildLocalPayload } = await mod('app/composables/localPayloadBuilder.js')
 const { runPool } = await mod('app/composables/localPool.js')
-const { runMaxFill } = await mod('app/composables/localMaxFill.js')
+const { runMaxFill, MAX_FILL_BUDGETS } = await mod('app/composables/localMaxFill.js')
 
 // --- le payload, par le vrai constructeur --------------------------------------
 const files = [
@@ -136,13 +182,37 @@ const files = [
     count,
     rotations: [0, 90, 180, 270],
     ...(ratio != null ? { ratio } : {}),
-    parts: [{ coordinates: SHAPES[card], holes: [], handles: ['1'] }],
+    parts: [{ coordinates: SHAPES[card], holes: HOLES[card] || [], handles: ['1'] }],
 }))
+// Dépendances du constructeur : trous (géométrie wasm) et, pour DISC, l'enregistrement de la tôle importée.
+const geo = await mod('app/composables/geometryClient.js')
+const { makeSheetRecord } = await mod('app/utils/sheetShape.js')
+const bboxOf = (ring) => {
+    const xs = ring.map((p) => p[0])
+    const ys = ring.map((p) => p[1])
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+}
+const areaOf = (ring) => Math.abs(ring.reduce((a, p, i) => { const q = ring[(i + 1) % ring.length]; return a + p[0] * q[1] - q[0] * p[1] }, 0)) / 2
+const contour = (ring, depth, parent) => ({ ring, depth, parent, areaMm2: areaOf(ring), bbox: bboxOf(ring) })
+const deps = {
+    openHoles: (c, h, sp) => geo.geoOpenHoles(c, h, sp),
+    pinwheelCapacity: (r, c, sp, a) => geo.geoPinwheelCapacity(r, c, sp, a),
+    offsetRing: (r, d, o) => geo.geoOffsetRing(r, d, o),
+    getSheetRecord: async (id) => (scn.disc && id === 'sheet-disc'
+        ? makeSheetRecord({
+            id, projectSlug: 'qa', name: 'Disque', sourceFileName: 'disque.dxf', sourceUnits: 'mm',
+            contours: [contour(DISC, 1, null), contour(DISC_ZONE, 2, 0)], outlineIndex: 0, forbidden: [1], addedAt: 1,
+        })
+        : null),
+}
 const { payload } = await buildLocalPayload({
     files,
-    params: { sheets: scn.sheets, space: 2, maxFill: { exact: args.exact }, directions, alternativesCount: directions.length },
+    params: {
+        sheets: scn.sheets, space: SPACE, maxFill: { exact: args.exact }, directions, alternativesCount: directions.length,
+        ...(EDGE != null ? { edgeDistance: EDGE } : {}),
+    },
     profile: { timeBudgetSec: 600 },
-}, {})
+}, deps)
 payload.engineConfig.prng_seed = SEEDS[args.seed] || String(args.seed)
 
 // --- le calcul ------------------------------------------------------------------
@@ -155,7 +225,7 @@ const loggedPool = async (slug, p, opts) => {
     const placed = (out.result?.alternatives?.[0]?.solution?.layouts || []).reduce((n, l) => n + l.placed_items.length, 0)
     subRuns.push({
         slug, stage: run.stage, bias: run.bias, n: run.n, walks: opts.walks,
-        budgetSec: p.engineConfig.time_budget_sec, wallSec: +((performance.now() - t0) / 1000).toFixed(2),
+        budgetSec: p.engineConfig.time_budget_sec, plateauSec: p.engineConfig.plateau_patience_sec ?? null, wallSec: +((performance.now() - t0) / 1000).toFixed(2),
         demand, placed, unplaced: out.result?.alternatives?.[0]?.cost_detail?.unplaced ?? null,
         holes: run.stage === 'topUp' ? p.instance.bins.reduce((n, b) => n + (b.shape?.data?.inner?.length || 0), 0) : undefined,
         ok: out.ok, error: out.ok ? null : String(out.error).slice(0, 160),
@@ -170,51 +240,119 @@ const outcome = await runMaxFill('qa-maxfill', payload, {
     runPool: loggedPool,
     walks: 8,
     concurrency: args.concurrency,
-    onLive: (e) => { if (e?.stage === 'final') finals += 1; else if (e?.type === 'layout') frames += 1 },
+    capSec: args.cap != null ? Number(args.cap) : undefined,
+    budgets: args.budgets ? { ...MAX_FILL_BUDGETS, ...JSON.parse(args.budgets) } : undefined,
+    topUpSkip: args['topup-skip-pieces'] != null || args['topup-skip-zero']
+        ? { maxPlacedPieces: args['topup-skip-pieces'] != null ? Number(args['topup-skip-pieces']) : Infinity, zeroSpacing: Boolean(args['topup-skip-zero']) }
+        : undefined,
+    onLive: args.nolive ? undefined : (e) => { if (e?.stage === 'final') finals += 1; else if (e?.type === 'layout') frames += 1 },
 })
 const wallSec = +((performance.now() - t0) / 1000).toFixed(2)
 
 // --- sortie : comptes et poses en repère de tôle ----------------------------------
 const partsById = new Map(payload.parts.map((p) => [p.id, p]))
+const idMap = Array.isArray(payload.meta?.idMap) ? payload.meta.idMap : null
 const quarter = [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const place = (ring, rot, tx, ty) => {
     const q = Math.round(rot / 90)
     const [c, s] = Math.abs(rot - q * 90) < 1e-9 ? quarter[((q % 4) + 4) % 4] : [Math.cos(rot * Math.PI / 180), Math.sin(rot * Math.PI / 180)]
     return ring.map(([x, y]) => [x * c - y * s + tx, x * s + y * c + ty])
 }
+// Distance au bord : le moteur travaille sur une tôle décalée de d ; la vraie tôle est au repère (x + d, y + d).
+const shift = Number(payload.edgeShift) || 0
+const shiftRing = (ring) => (shift ? ring.map(([x, y]) => [x + shift, y + shift]) : ring)
+const poseOf = (pi) => {
+    const part = partsById.get(idMap ? idMap[pi.item_id] : pi.item_id)
+    const [tx, ty] = pi.transformation.translation
+    const rot = pi.transformation.rotation
+    return {
+        id: pi.item_id,
+        card: part.file_slug,
+        ring: shiftRing(place(part.coords, rot, tx, ty)),
+        holes: (part.holes || []).map((h) => shiftRing(place(h, rot, tx, ty))),
+    }
+}
+const tickedSlugs = new Set(payload.maxFill.fiches.map((f) => f.slug))
 const alternatives = (outcome.result?.alternatives || []).map((alt) => ({
     bias: alt.bias,
     maxFill: alt.maxFill,
     sheets: alt.solution.layouts.map((l) => {
         const bin = payload.instance.bins[l.container_id]
+        const frame = shift ? payload.sheetFrames?.[l.container_id] : null
         return {
             container_id: l.container_id,
-            outer: bin.shape.data.outer,
-            inner: bin.shape.data.inner || [],
-            pieces: l.placed_items.map((pi) => {
-                const part = partsById.get(pi.item_id)
-                const [tx, ty] = pi.transformation.translation
-                const rot = pi.transformation.rotation
-                return {
-                    id: pi.item_id,
-                    card: part.file_slug,
-                    ring: place(part.coords, rot, tx, ty),
-                    holes: (part.holes || []).map((h) => place(h, rot, tx, ty)),
-                }
-            }),
+            // Vraie tôle : le contour d'origine à distance au bord, sinon celui du moteur.
+            outer: frame ? (frame.outer || [[0, 0], [frame.width, 0], [frame.width, frame.height], [0, frame.height], [0, 0]]) : bin.shape.data.outer,
+            inner: frame ? (frame.inner || []) : (bin.shape.data.inner || []),
+            pieces: l.placed_items.map(poseOf),
         }
     }),
 }))
-const tag = `maxfill_${args.scenario}_s${args.seed}_${directions.join('-')}${args.exact ? '_exact' : ''}`
+
+// --- finalisation réelle (passe des trous comprise) : les pièces cochées ne bougent pas ---------
+let finalCheck = null
+if (args.finalize && outcome.ok) {
+    const { assembleBrowserArtifacts } = await mod('app/composables/finalizeLocal.js')
+    const key = (slug, rot, tx, ty) => `${slug}|${Math.round(rot)}|${tx.toFixed(3)}|${ty.toFixed(3)}`
+    const tickedKeys = (alt, resolved) => alt.solution.layouts.map((l) => l.placed_items
+        .map((pi) => {
+            const slug = partsById.get(resolved && idMap ? idMap[pi.item_id] : pi.item_id)?.file_slug
+            return tickedSlugs.has(slug) ? key(slug, pi.transformation.rotation, ...pi.transformation.translation) : null
+        })
+        .filter(Boolean).sort())
+    const before = new Map(outcome.result.alternatives.map((a) => [a.bias, tickedKeys(a, true)]))
+    const t1 = performance.now()
+    const out = await assembleBrowserArtifacts({ result: structuredClone(outcome.result), payload, sources: {}, jobSlug: 'qa-maxfill', withPositions: false })
+    finalCheck = { sec: +((performance.now() - t1) / 1000).toFixed(2), allAlternativesInvalid: out.allAlternativesInvalid, perBias: [] }
+    for (const alt of out.result?.alternatives || []) {
+        const b = before.get(alt.bias)
+        const after = tickedKeys(alt, false)
+        let moved = 0
+        let missing = 0
+        if (b) {
+            for (let i = 0; i < Math.max(b.length, after.length); i++) {
+                const x = new Set(after[i] || [])
+                const y = new Set(b[i] || [])
+                moved += [...y].filter((k) => !x.has(k)).length
+                missing += (b[i] || []).length - (after[i] || []).length
+            }
+        }
+        finalCheck.perBias.push({ bias: alt.bias, tickedMoved: moved, tickedCountDelta: -missing })
+    }
+    finalCheck.reports = (out.alternatives || []).map((a) => ({
+        bias: a.strategy ?? a.bias, overlapFree: a.report?.overlapFree, insideSheet: a.report?.insideSheet,
+        unplaced: a.report?.unplaced, holesFilled: a.report?.verify?.holesFilled, maxFill: a.report?.maxFill ?? null,
+    }))
+    // Pièces finales (après la passe des trous) pour le contrôle de géométrie indépendant.
+    finalCheck.alternatives = (out.result?.alternatives || []).map((alt) => ({
+        bias: alt.bias,
+        sheets: alt.solution.layouts.map((l) => ({
+            outer: payload.instance.bins[l.container_id].shape.data.outer,
+            inner: payload.instance.bins[l.container_id].shape.data.inner || [],
+            pieces: l.placed_items.map((pi) => {
+                const part = partsById.get(pi.item_id)
+                const [tx, ty] = pi.transformation.translation
+                return {
+                    id: pi.item_id, card: part.file_slug,
+                    ring: place(part.coords, pi.transformation.rotation, tx, ty),
+                    holes: (part.holes || []).map((h) => place(h, pi.transformation.rotation, tx, ty)),
+                }
+            }),
+        })),
+    }))
+}
+const tag = `maxfill_${args.scenario}_s${args.seed}_${directions.join('-')}${args.exact ? '_exact' : ''}${args.tag ? `_${args.tag}` : ''}`
 fs.mkdirSync(args.out, { recursive: true })
 const file = path.join(args.out, `${tag}.json`)
 fs.writeFileSync(file, JSON.stringify({
     scenario: args.scenario, seed: args.seed, directions, exact: args.exact, concurrency: args.concurrency,
-    space: payload.engineConfig.min_item_separation, nUb: payload.maxFill.nUb,
+    space: payload.engineConfig.min_item_separation ?? 0, requestedSpace: SPACE, edge: EDGE, edgeShift: shift,
+    nUb: payload.maxFill.nUb,
     ok: outcome.ok, error: outcome.error ?? null, wallSec, liveFrames: frames, finalFrames: finals,
-    subRuns, summary: outcome.result?.maxFill ?? null, alternatives,
+    subRuns, summary: outcome.result?.maxFill ?? null, alternatives, finalCheck,
 }, null, 1))
 for (const alt of alternatives) {
     console.log(`${alt.bias} : ${alt.maxFill.lots} lots, ${alt.maxFill.fiches.map((f) => `${f.posees} ${f.slug}`).join(', ')}, recharge ${alt.maxFill.topUp?.status}`)
 }
+if (finalCheck) console.log(`finalisation ${finalCheck.sec} s, pièces cochées déplacées : ${JSON.stringify(finalCheck.perBias)}`)
 console.log(`${outcome.ok ? 'ok' : `échec ${outcome.error}`} en ${wallSec} s -> ${file}`)
