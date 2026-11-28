@@ -138,6 +138,28 @@ export default defineEventHandler(async (event) => {
         }
     }
 
+    // Remplissage maximum : proportion par fiche (entier de 1 à 999) et option
+    // `params.maxFill = { exact }`. Les deux vont ensemble, pour un projet « cet
+    // appareil » seulement, sans tôle en quantité illimitée. Refus 400 AVANT toute
+    // charge de quota, comme unlimited_sheet_local_only.
+    const maxFillRefusal = (reason) =>
+        createError({ statusCode: 400, statusMessage: reason, data: { reason } })
+    const rawMaxFill = params?.maxFill
+    const hasRatio = (file) => file?.ratio !== undefined && file?.ratio !== null
+    const isRatioValue = (raw) => Number.isInteger(raw) && raw >= 1 && raw <= 999
+    const maxFillOn = files.some(hasRatio) || (rawMaxFill !== undefined && rawMaxFill !== null)
+    if (maxFillOn) {
+        const validRatios = files.filter(hasRatio).every((file) => isRatioValue(file.ratio) && file.count > 0)
+        const validOption = rawMaxFill != null && typeof rawMaxFill === 'object' && !Array.isArray(rawMaxFill)
+            && typeof rawMaxFill.exact === 'boolean'
+        if (!validRatios || !validOption || !files.some(hasRatio)) throw maxFillRefusal('max_fill_invalid')
+        if (isDemo || !project.local) throw maxFillRefusal('max_fill_local_only')
+        if (Array.isArray(params.sheets) && params.sheets.some((sheet) => sheet?.unlimited === true)) {
+            throw maxFillRefusal('max_fill_unlimited')
+        }
+    }
+    const maxFill = maxFillOn ? { exact: rawMaxFill.exact } : null
+
     const fileMetadata = project.local
         ? // J-090 : projet 100 % client — aucun doc fichier côté serveur.
           // Slug opaque + compte + rotations ; le nom d'origine (s'il est
@@ -147,6 +169,9 @@ export default defineEventHandler(async (event) => {
                   slug: String(file.slug || '').slice(0, 64),
                   count: normalizeCount(file.count),
                   rotations: parseFileRotations(file.rotation),
+                  // Remplissage maximum : proportion de la fiche cochée (clé
+                  // absente sinon, le document reste ce qu'il était).
+                  ...(file.ratio != null ? { ratio: file.ratio } : {}),
               }))
               .filter((file) => file.count > 0 && file.slug)
         : userDxfFilesDatabase.map((file) => {
@@ -478,6 +503,7 @@ export default defineEventHandler(async (event) => {
                       space: params.space,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
                 : {
                       // Valeurs CONTRÔLÉES (nombres finis > 0), pas les chaînes
@@ -488,6 +514,7 @@ export default defineEventHandler(async (event) => {
                       sheetCount: normalizedSheets[0].count,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
             dbParams.timeBudgetSec = DEMO_TIME_BUDGET_SEC
             dbParams.alternativesCount = directions.length
@@ -520,6 +547,7 @@ export default defineEventHandler(async (event) => {
                       space: params.space,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
                 : {
                       height: normalizedSheets[0].height,
@@ -528,6 +556,7 @@ export default defineEventHandler(async (event) => {
                       sheetCount: normalizedSheets[0].count,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
             // Quota puis profil par palier (quota consommé une fois la requête
             // validée ; refundé si échec).
@@ -546,6 +575,7 @@ export default defineEventHandler(async (event) => {
                       space: params.space,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
                 : {
                       height: normalizedSheets[0].height,
@@ -554,6 +584,7 @@ export default defineEventHandler(async (event) => {
                       sheetCount: normalizedSheets[0].count,
                       addOutShape: params.addOutShape,
                       fillHoles: params.fillHoles !== false,
+                      ...(maxFill ? { maxFill } : {}),
                   }
 
             // Subscription / free-quota gate. Consumes a unit only once the request is

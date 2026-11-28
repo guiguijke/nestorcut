@@ -41,9 +41,11 @@
             >
                 {{ findingLine.line }}
             </p>
-            <div class="file__counter counter">
+            <!-- Remplissage maximum : cochée, la proportion REMPLACE la quantité
+                 (grisée, gardée, elle revient en décochant). -->
+            <div :class="['file__counter', 'counter', { 'counter--off': maxFillOn }]">
                 <span class="counter__label" data-testid="file-quantity-label">{{ t('file.quantityLabel') }}</span>
-                <MainButton :size="sizeType.s" :icon="iconType.minus" :isDisable="file.count < 1" :isLabelShow="false"
+                <MainButton :size="sizeType.s" :icon="iconType.minus" :isDisable="file.count < 1 || maxFillOn" :isLabelShow="false"
                     trackingTag="file_decrement" @click="decrement(fileIndex, $event)" :label="t('file.decrement')" class="counter__btn" />
                 <input
                     type="number"
@@ -51,11 +53,42 @@
                     min="0"
                     max="999"
                     class="counter__value"
+                    :disabled="maxFillOn"
                     :aria-label="t('file.quantity', { name: file.name })"
                     @blur="onCountBlur"
                 />
-                <MainButton :size="sizeType.s" :icon="iconType.plus" :isLabelShow="false" :isDisable="file.count >= 999"
+                <MainButton :size="sizeType.s" :icon="iconType.plus" :isLabelShow="false" :isDisable="file.count >= 999 || maxFillOn"
                     trackingTag="file_increment" @click="increment(fileIndex, $event)" :label="t('file.increment')" class="counter__btn" />
+            </div>
+            <div v-if="canEdit" class="file__maxfill">
+                <label :class="['file__maxfill-check', { 'file__maxfill-check--off': maxFillDisabled }]" data-testid="file-max-fill">
+                    <input
+                        type="checkbox"
+                        :checked="maxFillOn"
+                        :disabled="maxFillDisabled"
+                        :aria-label="t('file.maxFillAria', { name: file.name })"
+                        :aria-describedby="maxFillReason ? reasonId : undefined"
+                        @change="onToggleMaxFill($event.target.checked)"
+                    />
+                    <span>{{ t('file.maxFill') }}</span>
+                </label>
+                <label v-if="maxFillOn && maxFillCount >= 2" class="file__ratio" data-testid="file-ratio">
+                    <span class="counter__label" :title="t('file.ratioHint')">{{ t('file.ratioLabel') }}</span>
+                    <input
+                        type="number"
+                        min="1"
+                        max="999"
+                        step="1"
+                        class="counter__value file__ratio-value"
+                        :value="file.ratio"
+                        :aria-label="t('file.ratio', { name: file.name })"
+                        :title="t('file.ratioHint')"
+                        @input="updateRatio($event.target.value, fileIndex)"
+                    />
+                </label>
+                <p v-if="maxFillReason" :id="reasonId" class="file__maxfill-reason" data-testid="file-max-fill-reason">
+                    {{ maxFillReason }}
+                </p>
             </div>
             <!-- Lot E4-b/E4-c : les actions d'import avancé vivent SUR LA
                  FICHE — « Échelle » (et sa réinitialisation quand un facteur
@@ -102,6 +135,8 @@ import { sizeType } from '~~/constants/size.constants'
 import { iconType } from '~~/constants/icon.constants'
 import { themeType } from '~~/constants/theme.constants'
 import { composeCardLine } from '~/composables/importFindings'
+import { trackEvent } from '~/utils/track'
+import { useId, unref } from 'vue'
 
 const { t, fmtNumber } = useLocale()
 
@@ -126,6 +161,22 @@ const count = computed({
     set: value => updateCount(value, props.fileIndex),
 });
 
+// Remplissage maximum : la case est grisée (avec sa raison dite en clair) quand le
+// projet ne la permet pas ; une fiche déjà cochée peut toujours être décochée.
+const reasonId = useId()
+const maxFillOn = computed(() => props.file.ratio != null)
+const maxFillBlock = computed(() => unref(filesStore.getters.maxFillBlock))
+const maxFillCount = computed(() => unref(filesStore.getters.maxFillCount))
+const maxFillDisabled = computed(() => !maxFillOn.value && maxFillBlock.value !== null)
+const maxFillReason = computed(() => {
+    if (maxFillOn.value || maxFillBlock.value === null) return ''
+    return maxFillBlock.value === 'unlimited' ? t('file.maxFillUnlimited') : t('file.maxFillLocalOnly')
+})
+const onToggleMaxFill = (checked) => {
+    trackEvent('click_file_max_fill')
+    toggleMaxFill(props.fileIndex, checked)
+}
+
 // Lot 2c : la ligne de constats, composée par les règles du §4 du
 // catalogue (gravité d'abord, trois fragments au plus, « et N autres »).
 const findingLine = computed(() =>
@@ -135,7 +186,7 @@ const findingLine = computed(() =>
 const emit = defineEmits(['openModal', 'scale', 'resetScale', 'explode'])
 
 const { actions } = filesStore
-const { increment, decrement, updateCount } = actions
+const { increment, decrement, updateCount, toggleMaxFill, updateRatio } = actions
 
 const openModal = () => {
     emit('openModal')
@@ -264,6 +315,51 @@ const openModal = () => {
         z-index: 1;
     }
 
+    // Remplissage maximum : sous le compteur, au-dessus du calque qui ouvre le
+    // détail (comme le compteur).
+    &__maxfill {
+        position: relative;
+        z-index: 1;
+        width: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 12px;
+        margin-top: 10px;
+    }
+
+    &__maxfill-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--fs-12);
+        color: var(--label-secondary);
+        cursor: pointer;
+
+        &--off {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+    }
+
+    &__maxfill-reason {
+        flex-basis: 100%;
+        margin: 0;
+        font-size: var(--fs-12);
+        color: var(--label-tertiary);
+    }
+
+    &__ratio {
+        display: inline-flex;
+        align-items: center;
+    }
+
+    &__ratio-value {
+        margin-left: 4px;
+        margin-right: 0;
+        width: 48px;
+    }
+
     &__actions {
         position: relative;
         z-index: 1;
@@ -296,6 +392,11 @@ const openModal = () => {
 .counter {
     display: flex;
     align-items: center;
+
+    // Quantité grisée par une fiche cochée « Insérer le maximum de pièces ».
+    &--off {
+        opacity: 0.5;
+    }
 
     &__label {
         margin-right: 8px;

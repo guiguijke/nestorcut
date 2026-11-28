@@ -13,7 +13,8 @@ import {
 } from '~/utils/spacingParams'
 import { getUnitState } from '~/composables/useUnit'
 import { exceedsMaxSheets } from '~/utils/capacityPanel'
-import { isUnlimitedSheet, sheetsForProject } from '~/utils/sheetStock'
+import { isUnlimitedSheet, hasUnlimitedSheet, sheetsForProject } from '~/utils/sheetStock'
+import { isValidRatio, maxFillBlockReason } from '~/utils/maxFill'
 import { flagOn } from '~/utils/runtimeFlag'
 import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
@@ -30,6 +31,10 @@ function browserComputeOn() {
         return false
     }
 }
+
+// Proportion envoyée d'une fiche cochée : l'entier saisi, ou 1 si la saisie est
+// invalide (la demande est alors bloquée par isInvalidParams avant l'envoi).
+const ratioToSend = (ratio) => (isValidRatio(ratio) ? Number(ratio) : 1)
 
 const { actions } = globalStore
 const { getProjects, setModalNestData } = actions
@@ -120,6 +125,12 @@ function markCuratedDefaults(path) {
     filesState().pendingCuratedFor = path ?? null
 }
 
+// { ratioBySlug } des fiches cochées, ou rien.
+function ratioMapOf(files) {
+    const entries = (files || []).filter((file) => file.ratio != null).map((file) => [file.slug, file.ratio])
+    return entries.length ? { ratioBySlug: Object.fromEntries(entries) } : {}
+}
+
 function snapshotCurrentProject() {
     // Snapshots belong to the tab (sessionStorage): on the server this Map
     // would be shared by every request of the process.
@@ -137,6 +148,9 @@ function snapshotCurrentProject() {
         rotationBySlug: Object.fromEntries(
             (state.projectFiles || []).map((file) => [file.slug, file.rotation])
         ),
+        // Remplissage maximum : la carte n'existe que s'il y a une fiche cochée
+        // (un instantané d'avant n'en a pas, et se lit « rien de coché »).
+        ...ratioMapOf(state.projectFiles),
     })
     if (projectSnapshots.size > PROJECT_SNAPSHOT_MAX) {
         projectSnapshots.delete(projectSnapshots.keys().next().value)
@@ -234,13 +248,26 @@ function createFilesState() {
         filesToNest: computed(() =>
             state.filesStatusDone.map((file) => ({
                 slug: file.slug,
-                count: file.count,
+                // Remplissage maximum : une fiche cochée part avec sa proportion
+                // à la place de la quantité (qui reste gardée sur la fiche).
+                count: file.ratio != null ? ratioToSend(file.ratio) : file.count,
                 // Per-file rotation override wins; otherwise use the global setting.
                 rotation: file.rotation || JSON.stringify(buildRotationAngles(Number(state.params.rotationCount))),
+                ...(file.ratio != null ? { ratio: ratioToSend(file.ratio) } : {}),
                 // Projet 100 % privé : pas de `name` — le serveur n'en a pas
                 // besoin (quota + slugs opaques suffisent). Le libellé reste
                 // dans IndexedDB, affiché ici seulement.
             }))
+        ),
+        // Fiches cochées « Insérer le maximum de pièces » (envoyées).
+        maxFillCount: computed(() => state.filesStatusDone.filter((file) => file.ratio != null).length),
+        // Pourquoi la case est inactive (null = active) : voir maxFillBlockReason.
+        maxFillBlock: computed(() =>
+            maxFillBlockReason({
+                local: state.projectLocal,
+                isDemo: state.projectDemo,
+                unlimited: hasUnlimitedSheet(sheetsForProject(normalizedSheets(state.params), state.projectLocal)),
+            })
         ),
         currentFilesSlug: computed(
             () => new Set(state.projectFiles?.map((file) => file.slug) || [])
@@ -249,6 +276,8 @@ function createFilesState() {
         // paramètres sont INVALIDES » — l'ancien nom isValidParams (sémantique
         // inversée) était un piège de maintenance.
         isInvalidParams: computed(() => {
+            // Une fiche cochée dont la proportion n'est pas un entier de 1 à 999.
+            if (state.filesStatusDone.some((file) => file.ratio != null && !isValidRatio(file.ratio))) return true
             // Quantité illimitée (projet « Cet appareil ») : la quantité saisie
             // n'est pas lue, elle n'a pas à être valide.
             const sheets = sheetsForProject(normalizedSheets(state.params), state.projectLocal)
@@ -330,6 +359,11 @@ function createFilesState() {
                     demoWalks: state.params.demoWalks != null
                         ? Number(state.params.demoWalks)
                         : undefined,
+                    // Remplissage maximum : la clé n'existe que si une fiche est
+                    // cochée. « Exacte » ne vaut qu'à partir de deux fiches.
+                    ...(state.maxFillCount > 0
+                        ? { maxFill: { exact: state.params.maxFillExact === true && state.maxFillCount >= 2 } }
+                        : {}),
                 }
             })
         })
@@ -498,13 +532,19 @@ function setProjectFiles(files, path, state = filesState()) {
             ? (state.projectFiles || []).map((file) => [file.slug, file.rotation])
             : Object.entries(snap?.rotationBySlug || {})
     )
+    const ratioBySlug = new Map(
+        sameProject
+            ? (state.projectFiles || []).filter((file) => file.ratio != null).map((file) => [file.slug, file.ratio])
+            : Object.entries(snap?.ratioBySlug || {})
+    )
     state.projectFiles = files.map((file) => ({
         ...file,
         // Demo files carry their suggested quantity from the seed; anything
         // else starts at 1 (or keeps the user's previous pick on reload —
         // désormais aussi au RETOUR sur le projet, via le snapshot).
         count: countBySlug.has(file.slug) ? countBySlug.get(file.slug) : (file.demoQuantity ?? 1),
-        rotation: rotationBySlug.has(file.slug) ? rotationBySlug.get(file.slug) : null
+        rotation: rotationBySlug.has(file.slug) ? rotationBySlug.get(file.slug) : null,
+        ratio: ratioBySlug.has(file.slug) ? ratioBySlug.get(file.slug) : null,
     }))
     state.projectSlug = path ?? null
     if (!sameProject) {
@@ -687,6 +727,7 @@ async function explodeFiche(file) {
     state.localImportError = ''
     state.localImportErrorParams = {}
     const parentCount = Number(file.count) || 1
+    const parentRatio = file.ratio ?? null
     const parentSlug = file.slug
     try {
         if (state.projectLocal) {
@@ -708,6 +749,10 @@ async function explodeFiche(file) {
     state.projectFiles.forEach((f, index) => {
         if (f.explodedFromSlug === parentSlug && f.count !== parentCount) {
             updateCount(String(parentCount), index)
+        }
+        // La case et la proportion de la fiche d'origine, comme la quantité.
+        if (f.explodedFromSlug === parentSlug && parentRatio !== null) {
+            state.projectFiles[index].ratio = parentRatio
         }
     })
 }
@@ -1447,6 +1492,32 @@ function updateCount(value, index) {
     }
     scheduleSnapshotPersist()
 }
+/**
+ * Coche ou décoche « Insérer le maximum de pièces » sur une fiche. Cochée : la
+ * proportion vaut 1 et la quantité est GARDÉE (elle revient en décochant).
+ * Cocher est refusé quand le projet ne le permet pas (`maxFillBlock`) ; décocher
+ * reste toujours permis.
+ */
+function toggleMaxFill(index, on) {
+    const state = filesState()
+    const file = state.projectFiles?.[index]
+    if (!file) return
+    if (on) {
+        if (state.maxFillBlock !== null || file.ratio != null) return
+        file.ratio = 1
+    } else {
+        file.ratio = null
+    }
+    scheduleSnapshotPersist()
+}
+/** Proportion d'une fiche cochée : la saisie est gardée telle quelle (le contrôle est dans isInvalidParams). */
+function updateRatio(value, index) {
+    const state = filesState()
+    const file = state.projectFiles?.[index]
+    if (!file || file.ratio == null) return
+    file.ratio = typeof value === 'number' ? value : String(value ?? '').trim()
+    scheduleSnapshotPersist()
+}
 function updateRotation(value, index) {
     const state = filesState()
     if (state.projectFiles[index]) {
@@ -1614,6 +1685,7 @@ function projectFileSettings() {
             slug: file.slug,
             count: Number(file.count) || 0,
             rotation: file.rotation ?? null,
+            ...(file.ratio != null ? { ratio: file.ratio } : {}),
         })),
     }
 }
@@ -1648,12 +1720,16 @@ export const filesStore = readonly({
         projectDemo: getter((state) => state.projectDemo),
         projectLocal: getter((state) => state.projectLocal),
         edgeBlock: getter((state) => state.edgeBlock),
+        maxFillBlock: getter((state) => state.maxFillBlock),
+        maxFillCount: getter((state) => state.maxFillCount),
         localImportError: getter((state) => state.localImportError),
         localImportNotice: getter((state) => state.localImportNotice),
         localImportNoticeParams: getter((state) => state.localImportNoticeParams),
         localImportErrorParams: getter((state) => state.localImportErrorParams),
         filesCount: getter((state) =>
-            state.filesStatusDone.reduce((acc, curr) => acc + curr.count, 0)
+            // Une fiche cochée compte pour sa proportion (1 si elle est invalide :
+            // la demande est alors bloquée par isInvalidParams, pas par « aucune pièce »).
+            state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? ratioToSend(curr.ratio) : curr.count), 0)
         ),
         isNewParams: getter((state) => state.requestBody !== state.lastParams),
         // Corps JSON de la prochaine demande de nesting (lu par les tests).
@@ -1713,6 +1789,8 @@ export const filesStore = readonly({
         removeSheet,
         syncParamsToUnit,
         updateCount,
+        toggleMaxFill,
+        updateRatio,
         updateRotation,
         getProject,
         increment,

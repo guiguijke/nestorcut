@@ -536,3 +536,72 @@ describe('fichier de projet .nestorcut : noms', () => {
         expect(projectFileName('fin.')).toBe('fin.nestorcut')
     })
 })
+
+describe('fichier de projet .nestorcut : remplissage maximum', () => {
+    const withRatios = () => {
+        const { input } = sampleProject()
+        return {
+            ...input,
+            params: { ...input.params, maxFillExact: true },
+            pieces: input.pieces.map((p, i) => (i === 0 ? { ...p, ratio: 1 } : i === 1 ? { ...p, ratio: 7 } : p)),
+        }
+    }
+
+    it('garde la proportion de chaque fiche cochée et la case « proportion exacte »', async () => {
+        const out = materializeProject(await readProjectFile(await writeProjectFile(withRatios())), deps())
+        const slugs = out.fileRecords.map((r) => r.slug)
+        expect(out.snapshot.ratioBySlug).toEqual({ [slugs[0]]: 1, [slugs[1]]: 7 })
+        // La quantité d'une fiche cochée reste gardée à côté de la proportion.
+        expect(out.snapshot.countBySlug[slugs[0]]).toBe(12)
+        expect(out.snapshot.params.maxFillExact).toBe(true)
+    })
+
+    it('un deuxième aller-retour ne change plus rien', async () => {
+        const input = withRatios()
+        const first = materializeProject(await readProjectFile(await writeProjectFile(input)), deps())
+        const again = await writeProjectFile({
+            ...input,
+            params: first.snapshot.params,
+            pieces: first.fileRecords.map((record) => ({
+                record,
+                count: first.snapshot.countBySlug[record.slug],
+                rotation: first.snapshot.rotationBySlug[record.slug],
+                ratio: first.snapshot.ratioBySlug[record.slug],
+            })),
+            sheets: first.sheetRecords,
+        })
+        const second = materializeProject(await readProjectFile(again), deps())
+        expect(second.snapshot).toEqual(first.snapshot)
+    })
+
+    it("sans fiche cochée : pas de clé ratio dans le fichier, pas de carte dans l'instantané", async () => {
+        const { input } = sampleProject()
+        const file = await writeProjectFile(input)
+        const manifest = JSON.parse(strFromU8(unzipSync(file)['manifest.json']))
+        expect(manifest.pieces.some((p) => 'ratio' in p)).toBe(false)
+        expect(JSON.stringify(manifest)).not.toContain('maxFill')
+        expect('ratioBySlug' in materializeProject(await readProjectFile(file), deps()).snapshot).toBe(false)
+    })
+
+    it("un ancien fichier sans `ratio` s'ouvre sans fiche cochée", async () => {
+        const { input } = sampleProject()
+        const old = await writeProjectFile({ ...input, pieces: input.pieces.map((p) => ({ ...p, ratio: undefined })) })
+        const out = materializeProject(await readProjectFile(old), deps())
+        expect(out.snapshot.ratioBySlug ?? {}).toEqual({})
+        expect(out.snapshot.params.maxFillExact).toBeUndefined()
+    })
+
+    it('refuse une proportion hors de 1 à 999 ou non entière, empreintes recalculées', async () => {
+        const file = await writeProjectFile(withRatios())
+        for (const bad of [0, -2, 1000, 1.5, '2', true, {}]) {
+            const edited = await tamper(file, ({ manifest }) => { manifest.pieces[1].ratio = bad })
+            await expectCode(readProjectFile(edited), 'invalid')
+        }
+    })
+
+    it('refuse « proportion exacte » qui n\'est pas un booléen', async () => {
+        const file = await writeProjectFile(withRatios())
+        const edited = await tamper(file, ({ manifest }) => { manifest.settings.params.maxFillExact = 'oui' })
+        await expectCode(readProjectFile(edited), 'invalid')
+    })
+})

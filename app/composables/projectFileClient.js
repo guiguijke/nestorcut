@@ -44,7 +44,7 @@ function download(bytes, filename) {
  * @param {string} args.title        titre affiché (nom du fichier proposé)
  * @param {string} args.unit         unité d'affichage
  * @param {string} args.appVersion
- * @param {{ params: object, paramsUnit: string, files: {slug: string, count: number, rotation: (string|null)}[] }} args.settings
+ * @param {{ params: object, paramsUnit: string, files: {slug: string, count: number, rotation: (string|null), ratio?: number}[] }} args.settings
  *        filesStore.actions.projectFileSettings()
  * @returns {Promise<{ filename: string, bytes: number }>}
  */
@@ -59,7 +59,7 @@ export async function saveProjectFile({ slug, title, unit, appVersion, settings 
         // Une fiche affichée mais absente du navigateur (stockage vidé entre-temps) :
         // jamais un fichier qui manquerait des pièces sans le dire.
         if (!record || record.projectSlug !== slug) throw new ProjectFileError('invalid', 'piece_missing')
-        pieces.push({ record, count: file.count, rotation: file.rotation })
+        pieces.push({ record, count: file.count, rotation: file.rotation, ratio: file.ratio })
     }
     const sheets = await listProjectSheets(slug)
     const bytes = await writeProjectFile({

@@ -30,6 +30,7 @@
  */
 import { unzipSync, zipSync } from 'fflate'
 import { ringArea, ringBbox } from './sheetShape.js'
+import { MAX_RATIO, isValidRatio } from './maxFill.js'
 
 export const PROJECT_FILE_EXTENSION = '.nestorcut'
 export const PROJECT_FILE_FORMAT = 'nestorcut-project'
@@ -162,7 +163,8 @@ function sheetInputOf(record) {
  * @param {string} input.unit        unité d'affichage au moment d'enregistrer
  * @param {object} input.params      réglages du projet (chaînes en unité `paramsUnit`)
  * @param {string} input.paramsUnit
- * @param {{record: object, count: number, rotation: (string|null)}[]} input.pieces
+ * @param {{record: object, count: number, rotation: (string|null), ratio?: (number|null)}[]} input.pieces
+ *        `ratio` : proportion de la fiche cochée « Insérer le maximum de pièces » (absente sinon)
  *        fiches IndexedDB dans l'ordre du projet
  * @param {object[]} input.sheets    tôles importées du projet (IndexedDB)
  * @returns {Promise<Uint8Array>}
@@ -201,7 +203,7 @@ export async function writeProjectFile({
     }
     const pieceList = []
     for (let i = 0; i < pieces.length; i++) {
-        const { record, count, rotation } = pieces[i]
+        const { record, count, rotation, ratio } = pieces[i]
         const id = `p${i + 1}`
         const dxf = toBytes(record?.dxfBytes)
         if (!dxf) fail('invalid', `piece_${id}_dxf_missing`)
@@ -211,6 +213,8 @@ export async function writeProjectFile({
         }
         if (record.explodedFromSlug) meta.explodedFromSlug = groupOf(record.explodedFromSlug)
         const entry = { id, count: Number(count) || 0, rotation: rotation ?? null, meta: `pieces/${id}.json`, dxf: `pieces/${id}.dxf` }
+        // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion valable).
+        if (ratio != null && isValidRatio(ratio)) entry.ratio = Number(ratio)
         await put(entry.meta, encoder.encode(JSON.stringify(plainJson(meta))))
         await put(entry.dxf, dxf)
         const orig = toBytes(record.origDxfBytes)
@@ -406,7 +410,7 @@ function checkRotation(rotation, id) {
 // Réglages : chiffres saisis gardés en chaînes (unité `paramsUnit`), comme dans l'onglet.
 const NUMERIC_TEXT_RE = /^-?\d{0,9}([.,]\d{0,9})?$/
 const PARAM_TEXT_KEYS = ['kerf', 'safety', 'space', 'edgeDistance', 'tolerance']
-const PARAM_BOOL_KEYS = ['addOutShape', 'fillHoles']
+const PARAM_BOOL_KEYS = ['addOutShape', 'fillHoles', 'maxFillExact']
 
 function checkNumericText(value, what) {
     if (value == null) return
@@ -620,6 +624,10 @@ export async function readProjectFile(input, { limits = {} } = {}) {
         }
         if (!Number.isInteger(p.count) || p.count < 0 || p.count > PROJECT_FILE_LIMITS.count) fail('invalid', `piece_${p.id}_count`)
         const rotation = checkRotation(p.rotation, p.id)
+        // Ajout facultatif : un ancien fichier n'a pas de proportion (fiche non cochée).
+        if (p.ratio != null && !(Number.isInteger(p.ratio) && p.ratio >= 1 && p.ratio <= MAX_RATIO)) {
+            fail('invalid', `piece_${p.id}_ratio`)
+        }
         const meta = parseJson(await entry(p.meta), `piece_${p.id}`)
         checkPieceMeta(meta, p.id)
         const known = {}
@@ -627,6 +635,7 @@ export async function readProjectFile(input, { limits = {} } = {}) {
         const dxf = await entry(p.dxf)
         if (dxf.byteLength === 0) fail('invalid', `piece_${p.id}_dxf_empty`)
         const piece = { id: p.id, count: p.count, rotation, meta: known, dxfBytes: toArrayBuffer(dxf) }
+        if (p.ratio != null) piece.ratio = p.ratio
         if (p.origDxf != null) piece.origDxfBytes = toArrayBuffer(await entry(p.origDxf))
         if (p.job != null) piece.sheetcamJobBytes = toArrayBuffer(await entry(p.job))
         pieces.push(piece)
@@ -705,6 +714,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
 
     const countBySlug = {}
     const rotationBySlug = {}
+    const ratioBySlug = {}
     const fileRecords = project.pieces.map((piece) => {
         const slug = slugById.get(piece.id)
         const record = {
@@ -719,6 +729,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
         if (piece.meta.explodedFromSlug) record.explodedFromSlug = groupSlug(piece.meta.explodedFromSlug)
         countBySlug[slug] = piece.count
         rotationBySlug[slug] = piece.rotation
+        if (piece.ratio != null) ratioBySlug[slug] = piece.ratio
         return record
     })
 
@@ -737,6 +748,8 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
             paramsUnit: project.paramsUnit,
             countBySlug,
             rotationBySlug,
+            // Ajout facultatif : la carte n'existe que s'il y a une fiche cochée.
+            ...(Object.keys(ratioBySlug).length ? { ratioBySlug } : {}),
         },
     }
 }

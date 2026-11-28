@@ -739,15 +739,26 @@ const preflightLine = computed(() => {
         bits.push(t('project.preflightArea', { area: fmtNumber(report.totalInflatedMm2 / 1e6, 2) }))
     }
     // Ni nombre de tôles ni densité tant que le chiffre n'est pas juste (forme
-    // pas lue ou illisible).
-    if (figure.show) {
+    // pas lue ou illisible). Sous remplissage maximum, le nombre de tôles est celui
+    // qui est déclaré : aucune estimation.
+    if (figure.show && !unref(maxFillOn)) {
         bits.push(tp('project.preflightSheets', nSheets))
         bits.push(t('project.preflightDensity', { pct: Math.round((REFERENCE_PACKING || 0.85) * 100) }))
     }
     return bits.join(' · ')
 })
+// Remplissage maximum : au moins une fiche cochée « Insérer le maximum de pièces ».
+const maxFillOn = computed(() => Number(filesGetters.maxFillCount) > 0)
+// Tôles déclarées (quantités saisies) : ce que le remplissage maximum remplit.
+// Défini plus bas avec les tôles du projet ; lu seulement à l'affichage.
+const declaredSheetCount = computed(() =>
+    unref(computedSheets).reduce((sum, s) => sum + Math.max(0, Math.trunc(Number(s?.count)) || 0), 0))
 const ctaHint = computed(() => {
     if (!unref(filesCount)) return ''
+    // La tôle n'est pas estimée : le remplissage remplit toutes celles qui sont déclarées.
+    if (unref(maxFillOn)) {
+        return unref(declaredSheetCount) > 0 ? tp('project.maxFillLine', unref(declaredSheetCount)) : ''
+    }
     const figure = unref(sheetCountFigure)
     if (!figure.show) return ''
     const n = figure.n
@@ -1167,6 +1178,8 @@ watch(pageSlug, async (s, prev) => {
     })
 }, { immediate: true })
 const btnLabel = computed(() => {
+    // Une fiche cochée « Insérer le maximum de pièces » : on ne compte pas de pièces.
+    if (unref(maxFillOn)) return t('settings.nestMax')
     return tp('settings.nestFiles', unref(filesCount))
 })
 // ---------------------------------------------------------------------------
@@ -1260,7 +1273,9 @@ const ctaImportedNote = computed(() =>
     importedSheetLockVisible(unref(downloadState), unref(projectHasImportedSheet))
         ? t('nest.importedSheetNote') : '');
 const ctaFreeNote = computed(() =>
-    !unref(ctaImportedNote) && freeDownloadNoteVisible(unref(downloadState), unref(sheetCountFigure).show ? unref(preflightReport)?.sheetsNeeded : undefined)
+    !unref(ctaImportedNote) && freeDownloadNoteVisible(unref(downloadState), unref(maxFillOn)
+        ? unref(declaredSheetCount)
+        : (unref(sheetCountFigure).show ? unref(preflightReport)?.sheetsNeeded : undefined))
         ? unref(freeDownloadNoteText) : '');
 // Pas de note Free dans le panneau de refus : rien n'est calculé ni livré, la
 // limite de téléchargement ne concerne pas ce refus.

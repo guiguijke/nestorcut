@@ -56,6 +56,9 @@ export default defineEventHandler(async (event) => {
                 slug: f.slug,
                 count: f.count || 0,
                 rotations: f.rotations || null,
+                // Remplissage maximum : proportion de la fiche cochée, clé
+                // présente seulement si le job la porte.
+                ...(Number.isInteger(f.ratio) ? { ratio: f.ratio } : {}),
             })),
             params: {
                 // Liste blanche : dimensions, stock, quantité illimitée et, pour
@@ -87,6 +90,8 @@ export default defineEventHandler(async (event) => {
                 outputUnit: p.outputUnit || 'mm',
                 directions: p.directions || ['left'],
                 alternativesCount: p.alternativesCount || (Array.isArray(p.directions) ? p.directions.length : 1),
+                // Remplissage maximum : clé présente seulement si le job la porte.
+                ...(typeof p.maxFill?.exact === 'boolean' ? { maxFill: { exact: p.maxFill.exact } } : {}),
             },
             localConfig: job.localConfig,
         }

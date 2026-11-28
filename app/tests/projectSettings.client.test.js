@@ -429,3 +429,85 @@ describe('distance au bord (edgeDistance)', () => {
         expect(edge()).toBe('')
     })
 })
+
+// Remplissage maximum : la case, la proportion et « proportion exacte » suivent
+// le projet comme le reste des réglages (projet « Cet appareil »).
+describe('remplissage maximum : instantané du projet', () => {
+    const local = () => {
+        vi.stubGlobal('$fetch', vi.fn(async (url) => {
+            const slug = String(url).split('/').pop()
+            return { name: slug, slug, local: true, files: [] }
+        }))
+    }
+    const mocks = () => {
+        vi.doMock('~/composables/localFilesStore', () => ({ listLocalFiles: async () => [], getLocalFile: async () => null, saveLocalFile: async () => {} }))
+        vi.doMock('~/composables/localImport', () => ({ localRecordToUiFile: (r) => r }))
+    }
+    const pathA = () => API_ROUTES.PROJECT('a')
+    const filesOfA = () => [file('a1'), file('a2')]
+    const ratios = () => store.getters.projectFiles.map((f) => f.ratio ?? null)
+
+    it('A → B → A : les proportions et « proportion exacte » reviennent, B part sans rien', async () => {
+        await setup(mocks)
+        local()
+        await open('a')
+        store.actions.setProjectFiles(filesOfA(), pathA())
+        store.actions.toggleMaxFill(0, true)
+        store.actions.updateRatio(3, 0)
+        store.actions.toggleMaxFill(1, true)
+        store.actions.updateParams({ maxFillExact: true })
+        await open('b')
+        store.actions.setProjectFiles([file('b1')], API_ROUTES.PROJECT('b'))
+        expect(ratios()).toEqual([null])
+        expect(store.getters.params.maxFillExact).toBeUndefined()
+        store.actions.setProjectFiles(filesOfA(), pathA())
+        expect(ratios()).toEqual([3, 1])
+        expect(store.getters.params.maxFillExact).toBe(true)
+    })
+
+    it('recharger le même projet garde les proportions par fiche', async () => {
+        await setup(mocks)
+        local()
+        await open('a')
+        store.actions.setProjectFiles(filesOfA(), pathA())
+        store.actions.toggleMaxFill(1, true)
+        store.actions.updateRatio(7, 1)
+        store.actions.setProjectFiles([...filesOfA(), file('a3')], pathA())
+        expect(ratios()).toEqual([null, 7, null])
+    })
+
+    it('un instantané d\'avant (sans carte de proportions) donne des fiches décochées', async () => {
+        await setup(mocks)
+        local()
+        // Un instantané écrit avant cette fonction : sans carte de proportions.
+        store.actions.seedProjectSnapshot(pathA(), {
+            v: 2,
+            params: { sheets: [{ width: '10', height: '10', count: '1' }] },
+            paramsUnit: 'mm',
+            countBySlug: { a1: 4, a2: 2 },
+            rotationBySlug: { a1: null, a2: null },
+        })
+        store.actions.setProjectFiles(filesOfA(), pathA())
+        expect(ratios()).toEqual([null, null])
+        expect(store.getters.projectFiles.map((f) => f.count)).toEqual([4, 2])
+    })
+
+    it('l\'instantané écrit n\'a la carte que s\'il y a une fiche cochée', async () => {
+        vi.useFakeTimers()
+        const memory = new Map()
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+            setItem: (key, value) => memory.set(key, String(value)),
+        })
+        await setup(mocks)
+        local()
+        await open('a')
+        store.actions.setProjectFiles(filesOfA(), pathA())
+        store.actions.updateCount('2', 0)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(sessionStorage.getItem('nestorcut:projectSnapshots') ?? '').not.toContain('ratioBySlug')
+        store.actions.toggleMaxFill(0, true)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(sessionStorage.getItem('nestorcut:projectSnapshots')).toContain('"ratioBySlug":{"a1":1}')
+    })
+})

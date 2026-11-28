@@ -95,7 +95,7 @@
                             :aria-label="t('settings.sheetUnlimitedAria', { sheet: sheetTitle(sheet, index) })"
                             :aria-describedby="unlimitedDescription(sheet, index)"
                             :checked="unlimitedOn(sheet)"
-                            :disabled="!isLocalProject"
+                            :disabled="!isLocalProject || unlimitedBlockedByMaxFill(sheet)"
                             @change="setSheetUnlimited(index, $event.target.checked)"
                         />
                         <span>{{ t('settings.sheetUnlimited') }}</span>
@@ -109,6 +109,11 @@
                 </div>
                 <p v-if="!isLocalProject" :id="`${unlimitedId}-local`" class="size__rule" data-testid="settings-unlimited-local-only">
                     {{ t('settings.sheetUnlimitedLocalOnly') }}
+                </p>
+                <!-- Une fiche « Insérer le maximum de pièces » est cochée : le
+                     remplissage n'aurait pas de fin avec une tôle illimitée. -->
+                <p v-else-if="maxFillCount > 0" :id="`${unlimitedId}-maxfill`" class="size__rule" data-testid="settings-unlimited-max-fill">
+                    {{ t('settings.sheetUnlimitedMaxFill') }}
                 </p>
                 <button
                     class="size__add"
@@ -288,6 +293,18 @@
                 >
                     <template #default>{{ t('settings.fillHoles') }}<HelpDot topic="holes" /></template>
                 </UiSwitch>
+                <!-- Remplissage maximum : une seule case pour tout le calcul, à
+                     partir de deux fiches cochées (avec une seule, elle ne change rien). -->
+                <template v-if="maxFillCount >= 2">
+                    <UiSwitch
+                        v-model="localExactRatio"
+                        class="size__checkbox"
+                        data-testid="settings-exact-ratio"
+                        :title="t('settings.exactRatioHint')"
+                        :label="t('settings.exactRatio')"
+                    />
+                    <p class="size__rule" data-testid="settings-exact-ratio-hint">{{ t('settings.exactRatioHint') }}</p>
+                </template>
                 </section>
             </div>
         </div>
@@ -304,6 +321,7 @@
 <script setup>
     import { DEFAULT_SHEET, SHEET_PRESETS } from '~/utils/units'
     import { useId } from 'vue'
+    import { trackEvent } from '~/utils/track'
     import { MAX_SHEET_FORMATS, MAX_SHEETS_PER_JOB } from '~~/shared/constants/payment.constants'
     import { isUnlimitedSheet } from '~/utils/sheetStock'
     import { holesDisabledHintVisible } from '~/utils/holesHint'
@@ -340,6 +358,10 @@
     // Quantité illimitée active : cochée ET projet « Cet appareil » (ailleurs la
     // quantité saisie vaut).
     const unlimitedOn = (sheet) => isLocalProject.value && isUnlimitedSheet(sheet)
+    // Fiches cochées « Insérer le maximum de pièces » : la quantité illimitée est
+    // grisée tant qu'il y en a une (une tôle déjà illimitée reste décochable).
+    const maxFillCount = computed(() => Number(unref(getters.maxFillCount)) || 0)
+    const unlimitedBlockedByMaxFill = (sheet) => maxFillCount.value > 0 && !unlimitedOn(sheet)
     // Nom d'une ligne de tôle : celui de la tôle importée, sinon son rang.
     const sheetTitle = (sheet, index) => (sheet.shapeId && sheet.name ? sheet.name : t('settings.sheet', { n: index + 1 }))
     // La case est décrite par la phrase affichée à son sujet : l'aide quand elle
@@ -347,6 +369,7 @@
     const unlimitedId = useId()
     const unlimitedDescription = (sheet, index) => {
         if (!isLocalProject.value) return `${unlimitedId}-local`
+        if (unlimitedBlockedByMaxFill(sheet)) return `${unlimitedId}-maxfill`
         return unlimitedOn(sheet) ? `${unlimitedId}-hint-${index}` : undefined
     }
     // Plafond de formats (le serveur refuse au-delà) : on n'en ajoute plus.
@@ -486,6 +509,15 @@
     const localFillHoles = computed({
         get: () => unref(params).fillHoles !== false,
         set: (value) => updateParams({ fillHoles: value }),
+    })
+
+    // « Proportion exacte » (remplissage maximum) : décochée au départ.
+    const localExactRatio = computed({
+        get: () => unref(params).maxFillExact === true,
+        set: (value) => {
+            trackEvent('click_max_fill_exact')
+            updateParams({ maxFillExact: value })
+        },
     })
 
     const localRotationCount = computed({

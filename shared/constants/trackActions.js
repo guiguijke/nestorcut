@@ -126,6 +126,9 @@ export const TRACK_ACTIONS = [
     'click_fiche_scale_cancel',
     'sheet_import_confirm',
     'click_file_explode',
+    // Remplissage maximum : case d'une fiche et « proportion exacte » des réglages.
+    'click_file_max_fill',
+    'click_max_fill_exact',
     'click_file_explode_confirm_cancel',
     'click_file_explode_confirm_ok',
     'click_file_group_toggle',
