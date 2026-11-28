@@ -1,6 +1,6 @@
 /**
  * Remplissage maximum : borne d'aire N_ub (nombre de lots au plus). Module PUR,
- * sans dépendance : le constructeur du payload et l'estimation de la page le lisent.
+ * sans dépendance : lu par le constructeur du payload (et plus tard par l'estimation de la page).
  *
  * Un lot = une fois les proportions de toutes les fiches cochées. Aucun
  * placement ne peut dépasser ce que l'aire permet :

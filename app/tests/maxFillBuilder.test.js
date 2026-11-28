@@ -97,12 +97,15 @@ describe('S1 : la préparation du calcul de remplissage maximum', () => {
 })
 
 describe('sans fiche cochée : rien ne change', () => {
-    it('aucune clé nouvelle, payload identique à l\'octet', async () => {
+    it('aucune clé nouvelle, même payload sans clé ratio, bande conservée', async () => {
         const files = [file('a', 4, box(200, 100)), file('b', 2, ell), C()]
         const ref = await build(files, { maxFill: null })
         expect(Object.keys(ref.payload)).not.toContain('maxFill')
         const noRatio = await build(files.map((f) => ({ ...f, ratio: undefined })), { maxFill: null })
         expect(JSON.stringify(noRatio.payload)).toBe(JSON.stringify(ref.payload))
+        // Les marques du remplissage maximum n\'apparaissent pas (bande conservée).
+        expect(ref.payload.problem).toBe('spp')
+        expect(ref.payload.engineConfig).not.toHaveProperty('finish_partial_sheet')
     })
 })
 
@@ -136,6 +139,23 @@ describe('plan des trous : une fiche cochée n\'est ni hôte ni pièce de rempli
         expect(withPlan?.[0]?.hostId).toBe(0)
         expect(planHoleFills([item(plate('h', 1), 0, { maxFill: true }), item(fill, 1)], 2)).toBeNull()
         expect(planHoleFills([item(plate('h', 1), 0), item(fill, 1, { maxFill: true })], 2)).toBeNull()
+    })
+
+    it('repli pinwheel : ni hôte coché ni pièce cochée n\'entrent dans le plan (meta nul, demande = proportion)', async () => {
+        const pinwheelCapacity = async () => ({ rotations: [0, 90, 180, 270] })
+        const openHoles = async (coords) => ({ ring: coords })
+        const fixedFill = (extra) => file('f', 1, box(20, 20), extra)
+        // Hôte fixe à un trou + petite pièce cochée (seule fiche cochée : proportion 1).
+        const r1 = await build([plate('h', 1), fixedFill({ ratio: 3 })], { deps: { pinwheelCapacity, openHoles } })
+        expect(r1.payload.meta ?? null).toBeNull()
+        expect(r1.payload.instance.items).toHaveLength(2)
+        expect(r1.payload.maxFill.fiches[0].itemIds).toHaveLength(1)
+        // Hôte coché + pièce fixe : pas de plan non plus.
+        const r2 = await build([plate('h', 1, { ratio: 2 }), fixedFill()], { deps: { pinwheelCapacity, openHoles } })
+        expect(r2.payload.meta ?? null).toBeNull()
+        // Témoin : sans fiche cochée, le repli construit bien un plan.
+        const r3 = await build([plate('h', 1), fixedFill()], { maxFill: null, deps: { pinwheelCapacity, openHoles } })
+        expect(r3.payload.meta).toBeTruthy()
     })
 
     it('hôte fixe à trou ouvert : N_ub compte son aire nette (borne plus haute qu\'avec l\'aire brute)', async () => {
@@ -203,6 +223,24 @@ describe('runLocalJobPrivate : les refus du remplissage maximum gardent leur cod
         const res = await runLocalJobPrivate('job-mf', { projectSlug: 'p' })
         return { res, calls }
     }
+
+    it('la proportion d\'une fiche cochée atteint le constructeur ; aucun refus', async () => {
+        const seen = []
+        vi.doMock('../composables/localPayloadBuilder', async (orig) => {
+            const real = await orig()
+            return { ...real, buildLocalPayload: async (input) => { seen.push(input); throw new Error('stop_ici') } }
+        })
+        const { calls } = await runWith(
+            { sheets: [{ width: 500, height: 500, count: 1 }], space: 2, maxFill: { exact: false } },
+            [{ slug: 'a', count: 1, ratio: 3, rotations: [0, 90] }],
+        )
+        vi.doUnmock('../composables/localPayloadBuilder')
+        expect(seen).toHaveLength(1)
+        expect(seen[0].files[0].ratio).toBe(3)
+        expect(seen[0].params.maxFill).toEqual({ exact: false })
+        const fail = calls.find((c) => c.url.endsWith('/local-fail'))
+        expect(fail?.body?.error ?? '').not.toMatch(/^max_fill_/)
+    })
 
     it.each([
         ['max_fill_unlimited', { sheets: [{ width: 500, height: 500, count: 1, unlimited: true }], space: 2, maxFill: { exact: false } }, [{ slug: 'a', count: 1, ratio: 1, rotations: [0, 90] }]],
