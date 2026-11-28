@@ -29,3 +29,17 @@ export function maxFillBlockReason({ local, isDemo, unlimited }) {
     if (unlimited) return 'unlimited'
     return null
 }
+
+/**
+ * La carte qui affiche en clair la raison de la case grisée (les autres la gardent hors
+ * écran pour leur aria-describedby). `entries` : les entrées rendues par la liste
+ * (`{ file, group }`). On retient la première qui rend VRAIMENT une case grisée : fiche
+ * prête, éditable, non expirée, hors carte groupée, non cochée. Renvoie son slug ou null.
+ */
+export function maxFillReasonSlug(entries, { canEdit = true } = {}) {
+    if (!canEdit) return null
+    const hit = (entries || []).find(
+        (e) => e && !e.group && e.file && e.file.processingStatus === 'done' && !e.file.expired && e.file.ratio == null
+    )
+    return hit ? hit.file.slug : null
+}

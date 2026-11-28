@@ -154,6 +154,11 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    // La raison de la case grisée est dite en clair sur cette carte seulement (choisie par la liste).
+    showReason: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const count = computed({
@@ -172,12 +177,9 @@ const maxFillReason = computed(() => {
     if (maxFillOn.value || maxFillBlock.value === null) return ''
     return maxFillBlock.value === 'unlimited' ? t('file.maxFillUnlimited') : t('file.maxFillLocalOnly')
 })
-// La raison est la même sur toutes les cartes : lisible sur la première fiche prête,
+// La raison est la même sur toutes les cartes : lisible sur celle que la liste désigne,
 // gardée (hors écran) sur les autres pour l'aria-describedby de leur case.
-const reasonVisible = computed(() => {
-    const first = (unref(filesStore.getters.projectFiles) || []).find((f) => f.processingStatus === 'done')
-    return !first || first.slug === props.file.slug
-})
+const reasonVisible = computed(() => props.showReason)
 const onToggleMaxFill = (checked) => {
     trackEvent('click_file_max_fill')
     toggleMaxFill(props.fileIndex, checked)

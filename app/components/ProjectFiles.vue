@@ -46,6 +46,7 @@
                         :file="entry.file"
                         :fileIndex="entry.index"
                         :canEdit="!readonly && !entry.file.expired"
+                        :showReason="entry.file.slug === reasonSlug"
                         @openModal="openModal(entry.file)"
                         @scale="onScale(entry.file)"
                         @resetScale="onResetScale(entry.file)"
@@ -107,6 +108,7 @@ import { processingType } from "~~/constants/files.constants";
 import { themeType } from '~~/constants/theme.constants'
 import FileError from "./FileError.vue";
 import { allQuantitiesAtOne } from '~/utils/quantityHint'
+import { maxFillReasonSlug } from '~/utils/maxFill'
 
 
 const props = defineProps({
@@ -176,6 +178,9 @@ const groupedFiles = computed(() => {
     }
     return out
 })
+
+// La raison de la case grisée se lit sur UNE carte qui rend vraiment la case.
+const reasonSlug = computed(() => maxFillReasonSlug(groupedFiles.value, { canEdit: !props.readonly }))
 
 const showQuantityHint = computed(
     () => !props.readonly && allQuantitiesAtOne(props.projectFiles, processingType.done)

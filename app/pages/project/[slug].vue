@@ -1135,7 +1135,7 @@ const minSheetEdgeMax = computed(() => {
 const edgeOverhangMax = computed(() => {
     const e = unref(edgeRequestedMm)
     if (e === null || !(e < 0)) return null
-    const max = Number(maxOverhangMm(projectFiles.value || []))
+    const max = Number(maxOverhangMm(fitFiles.value))
     if (!Number.isFinite(max)) return null
     // Plafond arrondi vers le bas à la précision affichée : jamais une valeur
     // annoncée que l'utilisateur ne pourrait pas retaper.

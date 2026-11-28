@@ -477,7 +477,8 @@
         if (n === null || !(n < 0)) return ''
         // Valeur tapée, au séparateur de la langue et sans arrondi (6 décimales).
         const x = fmtLengthValue(displayToMm(Math.abs(n)), 6)
-        const maxMm = Number(maxOverhangMm(unref(getters.projectFiles) || []))
+        // Une fiche cochée part avec au moins 1 pièce, même si sa quantité gardée est 0.
+        const maxMm = Number(maxOverhangMm((unref(getters.projectFiles) || []).map((f) => (f.ratio != null && !(Number(f.count) > 0) ? { ...f, count: 1 } : f))))
         if (!Number.isFinite(maxMm)) return t('settings.edgeNegativeNoParts', { x, unit: unitLabel.value })
         return t('settings.edgeNegative', { x, max: fmtLengthMax(maxMm), unit: unitLabel.value })
     })
