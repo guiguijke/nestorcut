@@ -349,21 +349,27 @@ const poseOf = (pi) => {
         holes: (part.holes || []).map((h) => shiftRing(place(h, rot, tx, ty))),
     }
 }
+// Vraie tôle : le contour d'origine à distance au bord, sinon celui du moteur.
+const realSheet = (l) => {
+    const bin = payload.instance.bins[l.container_id]
+    const frame = shift ? payload.sheetFrames?.[l.container_id] : null
+    return {
+        outer: frame ? (frame.outer || [[0, 0], [frame.width, 0], [frame.width, frame.height], [0, frame.height], [0, 0]]) : bin.shape.data.outer,
+        inner: frame ? (frame.inner || []) : (bin.shape.data.inner || []),
+    }
+}
+// Décalage vers la vraie tôle d'un layout : d pour un layout moteur, 0 pour un layout déjà réel
+// (la finalisation livre des layouts `edgeReal`).
+const realShiftOf = (l) => (shift && !l.edgeReal ? shift : 0)
 const tickedSlugs = new Set(payload.maxFill.fiches.map((f) => f.slug))
 const alternatives = (outcome.result?.alternatives || []).map((alt) => ({
     bias: alt.bias,
     maxFill: alt.maxFill,
-    sheets: alt.solution.layouts.map((l) => {
-        const bin = payload.instance.bins[l.container_id]
-        const frame = shift ? payload.sheetFrames?.[l.container_id] : null
-        return {
-            container_id: l.container_id,
-            // Vraie tôle : le contour d'origine à distance au bord, sinon celui du moteur.
-            outer: frame ? (frame.outer || [[0, 0], [frame.width, 0], [frame.width, frame.height], [0, frame.height], [0, 0]]) : bin.shape.data.outer,
-            inner: frame ? (frame.inner || []) : (bin.shape.data.inner || []),
-            pieces: l.placed_items.map(poseOf),
-        }
-    }),
+    sheets: alt.solution.layouts.map((l) => ({
+        container_id: l.container_id,
+        ...realSheet(l),
+        pieces: l.placed_items.map(poseOf),
+    })),
 }))
 
 // --- finalisation réelle (passe des trous comprise) : les pièces cochées ne bougent pas ---------
@@ -371,10 +377,13 @@ let finalCheck = null
 if (args.finalize && outcome.ok) {
     const { assembleBrowserArtifacts } = await mod('app/composables/finalizeLocal.js')
     const key = (slug, rot, tx, ty) => `${slug}|${Math.round(rot)}|${tx.toFixed(3)}|${ty.toFixed(3)}`
+    // Poses comparées sur la vraie tôle : avant (moteur) et après (finalisation, déjà réelle).
     const tickedKeys = (alt, resolved) => alt.solution.layouts.map((l) => l.placed_items
         .map((pi) => {
             const slug = partsById.get(resolved && idMap ? idMap[pi.item_id] : pi.item_id)?.file_slug
-            return tickedSlugs.has(slug) ? key(slug, pi.transformation.rotation, ...pi.transformation.translation) : null
+            const [tx, ty] = pi.transformation.translation
+            const dx = realShiftOf(l)
+            return tickedSlugs.has(slug) ? key(slug, pi.transformation.rotation, tx + dx, ty + dx) : null
         })
         .filter(Boolean).sort())
     const before = new Map(outcome.result.alternatives.map((a) => [a.bias, tickedKeys(a, true)]))
@@ -400,15 +409,17 @@ if (args.finalize && outcome.ok) {
         bias: a.strategy ?? a.bias, overlapFree: a.report?.overlapFree, insideSheet: a.report?.insideSheet,
         unplaced: a.report?.unplaced, holesFilled: a.report?.verify?.holesFilled, maxFill: a.report?.maxFill ?? null,
     }))
-    // Pièces finales (après la passe des trous) pour le contrôle de géométrie indépendant.
+    // Pièces finales (après la passe des trous) pour le contrôle de géométrie indépendant, sur la
+    // vraie tôle (distance au bord : la finalisation rend des poses réelles, pas celles du moteur).
     finalCheck.alternatives = (out.result?.alternatives || []).map((alt) => ({
         bias: alt.bias,
         sheets: alt.solution.layouts.map((l) => ({
-            outer: payload.instance.bins[l.container_id].shape.data.outer,
-            inner: payload.instance.bins[l.container_id].shape.data.inner || [],
+            ...realSheet(l),
             pieces: l.placed_items.map((pi) => {
                 const part = partsById.get(pi.item_id)
-                const [tx, ty] = pi.transformation.translation
+                const [x, y] = pi.transformation.translation
+                const dx = realShiftOf(l)
+                const [tx, ty] = [x + dx, y + dx]
                 return {
                     id: pi.item_id, card: part.file_slug,
                     ring: place(part.coords, pi.transformation.rotation, tx, ty),

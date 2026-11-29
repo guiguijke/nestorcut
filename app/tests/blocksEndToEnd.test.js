@@ -8,6 +8,8 @@
  *
  *  - tole 420 x 320, carre a trou (1) et eventail (5) coches : quatre eventails
  *    nichés dans chaque carre ;
+ *  - meme job, tole 440 x 340 a distance au bord 10 : blocs deplies sur la vraie
+ *    tole, chaque piece a 10 mm au moins des bords ;
  *  - hote allonge 400 x 150 a trou, rotations {0, 90}, tole 320 x 420 : il ne
  *    tient qu'a 90 degres ; eventail libre : bloc, aucun refus ; eventail a la
  *    seule rotation 0 : pas de bloc, aucun refus.
@@ -98,11 +100,14 @@ const deps = {
 }
 
 /** Constructeur, orchestrateur sur le vrai pool, finalisation. */
-async function runJob(files, sheet, { exact = false } = {}) {
+async function runJob(files, sheet, { exact = false, edgeDistance = null } = {}) {
     const built = await buildLocalPayload(
         {
             files,
-            params: { sheets: [{ ...sheet, count: 1 }], space: 2, directions: ['left'], maxFill: { exact } },
+            params: {
+                sheets: [{ ...sheet, count: 1 }], space: 2, directions: ['left'], maxFill: { exact },
+                ...(edgeDistance != null ? { edgeDistance } : {}),
+            },
             profile: { timeBudgetSec: 2 },
         },
         deps,
@@ -213,6 +218,47 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
             expect(alt.report.overlapFree).toBe(true)
             expectSpacing(alt.report)
         }
+    })
+
+    it('distance au bord 10 (tole 440 x 340) : blocs deplies sur la vraie tole, chaque piece a 10 mm au moins des quatre bords', async () => {
+        const W = 440
+        const H = 340
+        const { payload, outcome, out } = await runJob(
+            [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 5, { ratio: 5 })], { width: W, height: H }, { edgeDistance: 10 })
+        // Le moteur travaille sur la tole reduite (d = 10 - 2) ; la finalisation rend le repere reel.
+        expect(payload.edgeShift).toBe(8)
+        expect(payload.maxFill.blocks).toHaveLength(1)
+        expect(outcome.ok, String(outcome.error)).toBe(true)
+        expect(out.allAlternativesInvalid).toBe(false)
+        expect(out.alternatives.length).toBeGreaterThan(0)
+        const byId = partsById(payload)
+        const squareId = idOfSlug(payload, 'carre')
+        out.alternatives.forEach((alt, k) => {
+            const layouts = out.result.alternatives[k].solution.layouts
+            const squares = countOf(layouts, squareId)
+            expect(squares).toBeGreaterThan(0)
+            expect(nestedPerHost(payload, layouts, squareId)).toEqual(Array(squares).fill(4))
+            // Boite de chaque piece posee (repere reel) : a 10 mm au moins des quatre bords de la vraie tole.
+            let gap = Infinity
+            for (const l of layouts) {
+                expect(l.edgeReal).toBe(true)
+                for (const pi of l.placed_items) {
+                    const t = pi.transformation
+                    const a = (t.rotation * Math.PI) / 180
+                    const pts = byId.get(String(pi.item_id)).coords.map(([x, y]) => [
+                        x * Math.cos(a) - y * Math.sin(a) + t.translation[0], x * Math.sin(a) + y * Math.cos(a) + t.translation[1]])
+                    const xs = pts.map((p) => p[0])
+                    const ys = pts.map((p) => p[1])
+                    gap = Math.min(gap, Math.min(...xs), Math.min(...ys), W - Math.max(...xs), H - Math.max(...ys))
+                }
+            }
+            expect(gap).toBeGreaterThanOrEqual(10 - 0.01)
+            expect(alt.report.insideSheet).toBe(true)
+            expect(alt.report.overlapFree).toBe(true)
+            expect(alt.report.edgeOk).toBe(true)
+            expect(alt.report.edgeGapMm).toBeGreaterThanOrEqual(10 - 0.05)
+            expectSpacing(alt.report)
+        })
     })
 
     describe('hote allonge qui ne tient qu\'a 90 degres (400 x 150, tole 320 x 420)', () => {
