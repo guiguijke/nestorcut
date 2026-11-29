@@ -56,6 +56,7 @@
 import { buildPartRefs, labelPoint, ringsBox, cutStats } from './sheetSvgReport.js'
 import { showSheetOffcutColumn } from './reportLayout.js'
 import { supplyColumn } from './reportSupply.js'
+import { maxFillRequestedBySlug } from './maxFillReport.js'
 
 const arr = (v) => (Array.isArray(v) ? v : [])
 const clean = (v) => (v == null ? '' : String(v).trim())
@@ -141,6 +142,10 @@ export function buildReportPdfModel(input) {
     const figures = []
     figures.push({ label: t('reportPdf.fig.placed'), value: `${placed} / ${requested}` })
     if (unplaced > 0) figures.push({ label: t('reportPdf.fig.unplaced'), value: String(unplaced) })
+    // Remplissage maximum : le nombre de lots complets (sans nom de fiche, valable en base).
+    if (report?.maxFill && Number.isFinite(Number(report.maxFill.lots))) {
+        figures.push({ label: t('reportPdf.fig.lots'), value: String(Number(report.maxFill.lots)) })
+    }
     const density = totals?.densityPct ?? inp.densityPct ?? null
     if (density != null) figures.push({ label: t('result.densityFull'), value: inp.fmtPercent(density) })
     if (totals?.partsAreaMm2 != null) figures.push({ label: t('reportPdf.fig.partsArea'), value: inp.fmtArea(totals.partsAreaMm2) })
@@ -181,6 +186,13 @@ export function buildReportPdfModel(input) {
 
     // ---- remarques -----------------------------------------------------------------
     const notes = []
+    // Remplissage maximum : « Remplissage maximum : 60 lots : … », puis les autres phrases.
+    // Les noms de fiches font partie du contenu avancé : le PDF de base ne garde que le
+    // nombre de lots (chiffre clé).
+    const mfLines = advanced ? arr(inp.maxFillLines) : []
+    if (mfLines.length) {
+        notes.push(t('report.text.maxFill', { text: mfLines[0].text }), ...mfLines.slice(1).map((l) => l.text))
+    }
     if (anyShaped) notes.push(t('reportPdf.note.shaped'))
     const plansReadable = previews.filter((p, i) => images[i] && p).length
     if (!sheetCount || plansReadable === 0) notes.push(t('reportPdf.note.noPlans'))
@@ -314,7 +326,10 @@ export function buildReportPdfModel(input) {
                     sheetsOf.get(e.slug).push((Number(rows[i].index) || i) + 1)
                 }
             })
-            const wanted = inp.requestedBySlug && typeof inp.requestedBySlug === 'object' ? inp.requestedBySlug : null
+            // Remplissage maximum : le demandé est celui du calcul (report.maxFill), jamais les
+            // quantités actuelles des fiches, qui ont pu changer depuis.
+            const wanted = maxFillRequestedBySlug(report?.maxFill)
+                || (inp.requestedBySlug && typeof inp.requestedBySlug === 'object' ? inp.requestedBySlug : null)
             const cols = [
                 { key: 'ref', label: t('reportPdf.col.ref'), align: 'left' },
                 { key: 'name', label: t('reportPdf.col.name'), align: 'left' },

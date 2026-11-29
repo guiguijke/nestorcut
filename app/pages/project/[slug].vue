@@ -420,6 +420,8 @@ const localReveal = ref(null);
 // null → compteur et ×N cœurs jamais visibles).
 const localLiveFrame = ref(null);
 const localEvals = ref(null);
+// Remplissage maximum : dernière progression { lots, cible, phase } (null sinon).
+const localMaxFill = ref(null);
 // J-093 : taille effective du pool de walks (injectée dans les frames live).
 const localWalks = ref(1);
 const localElapsed = localModeCtl.elapsed;
@@ -430,6 +432,7 @@ const localLive = computed(() => {
         compute: { vcores: localWalks.value },
         progress: {
             evals: localEvals.value,
+            ...(localMaxFill.value ? { maxFill: localMaxFill.value } : {}),
             elapsed_sec: localElapsed.value,
             // P4 : le champion lock ignore une frame `finalizing` (même
             // géométrie) — porter le stage ici pour que LiveNestingView
@@ -609,6 +612,7 @@ watch(
         }
         localWalks.value = p.walks || 1;
         localEvals.value = p.evals ?? null;
+        localMaxFill.value = p.maxFill ?? null;
         localZonePhase.value = p.zone ?? null;
         localLiveFrame.value = p.frame
             ? {

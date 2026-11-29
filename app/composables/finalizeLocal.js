@@ -14,6 +14,7 @@ import {
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf } from '../utils/dxfEntities.js'
+import { maxFillRequested } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
 
 /** Contour d'une tôle importée (repère de la tôle : la tôle ENTIÈRE, la
@@ -286,6 +287,10 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
     let alternatives = []
     let liveLayout = null
     let placed = 0
+    // Remplissage maximum : { placed, unplaced, requested } de la même proposition que
+    // `placed` (null sans fiche cochée). Le demandé y vaut le posé, plus les pièces fixes
+    // qui manquent.
+    let maxFillStats = null
     let allAlternativesInvalid = false
     // Tôles du `.job` de chaque alternative AFFICHÉE (même rang qu'`alternatives`).
     let jobSheets = []
@@ -351,8 +356,13 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             const enginePlaced = artCounts && Object.keys(artCounts).length
                 ? new Map(Object.entries(artCounts).map(([k, v]) => [k, v]))
                 : preEngineCounts[i]
-            const referenceById = enginePlaced && enginePlaced.size ? enginePlaced : requestedById
-            if (art?.containers?.length
+            // Remplissage maximum : une fiche cochée vaut sa proportion dans `parts.count`, pas
+            // ce qui est posé ; le repli sur les quantités n'a pas de sens, la garde ne juge
+            // alors que contre les comptes du moteur.
+            const referenceById = enginePlaced && enginePlaced.size
+                ? enginePlaced
+                : (payload?.maxFill ? null : requestedById)
+            if (referenceById && art?.containers?.length
                 && !perClassCountsMatch(art.containers, referenceById)) {
                 localDiscarded.push({ reason: 'class_mismatch', strategy })
                 return
@@ -421,6 +431,11 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         const bestRaw = result.alternatives[0]
         placed = normalizeLayouts(bestRaw?.solution)
             .reduce((n, l) => n + (l.placed_items?.length || 0), 0)
+        if (payload?.maxFill) {
+            maxFillStats = maxFillRequested({
+                layouts: normalizeLayouts(bestRaw?.solution), parts: payload.parts, maxFill: payload.maxFill,
+            })
+        }
         // Index de chaque alternative rendue dans `result.alternatives` (une
         // alternative sans layout est sautée : jamais d'appariement par rang).
         const sourceIndex = []
@@ -501,6 +516,7 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         alternatives,
         liveLayout,
         placed,
+        maxFillStats,
         allAlternativesInvalid,
         localDiscarded,
         // `result.alternatives` dans l'ordre d'`alternatives` (alternatives rendues).

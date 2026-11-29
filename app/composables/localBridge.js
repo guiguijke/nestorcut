@@ -19,6 +19,7 @@
 import { geoExportSvgSheet, geoComputeReport, geoExportDxfSheet } from './geometryClient'
 import { withSheetShapeSvg, shortHash } from '~~/app/utils/sheetDraw.js'
 import { sortStockFirst, unlimitedLayoutTest } from '~~/app/utils/sheetStock.js'
+import { maxFillCounts } from '../utils/maxFillReport.js'
 import { ringCentroid } from './structureClient'
 
 const degToRad = (deg) => (deg * Math.PI) / 180
@@ -2195,12 +2196,24 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
                 report.verify.holesFilled = filled
                 report.verify.holesOverflow = overflow
             }
+            // Remplissage maximum : les comptes par fiche, lus sur les poses FINALES (après
+            // expansion et passes des trous). Clé absente sans fiche cochée.
+            const maxFillReport = payload?.maxFill
+                ? maxFillCounts({
+                    layouts,
+                    parts,
+                    maxFill: payload.maxFill,
+                    fixedIncomplete: alt.maxFill?.fixedIncomplete === true,
+                    topUp: alt.maxFill?.topUp?.status ?? null,
+                })
+                : null
             out.push({
                 sheets,
                 svgSlugs,
                 svgPoses,
                 containers,
                 report: report && !report.error ? report : null,
+                ...(maxFillReport ? { maxFill: maxFillReport } : {}),
                 postPass,
                 engineCounts,
                 // GARDE ANTI-PERTE (lot J4-bis) : ce que la réduction avait
@@ -2370,12 +2383,18 @@ export function toServerShapeAlternatives(result, payload, artifacts, sourceInde
                 // Y3 (vérif tour 5) : unplaced explicite en solution
                 // partielle (miroir main.py) — demandé moins posé moteur.
                 unplaced: (() => {
+                    // Remplissage maximum : seules les pièces fixes peuvent manquer (une
+                    // fiche cochée se pose autant qu'elle tient, jamais « demandée »).
+                    if (art.maxFill) return art.maxFill.unplaced
                     const requested = parts.reduce(
                         (n, p2) => n + (Number(p2.count) || 0), 0)
                     const placedEngine = layouts.reduce(
                         (n, l) => n + (l.placed_items?.length || 0), 0)
                     return Math.max(0, requested - placedEngine)
                 })(),
+                // Remplissage maximum : lots, pièces en plus, pièces fixes (additif, absent
+                // d'un job sans fiche cochée).
+                ...(art.maxFill ? { maxFill: art.maxFill } : {}),
                 // A5 : observabilité des post-pass (additif — miroir du
                 // champ report.postPass serveur).
                 postPass: art.postPass ?? null,

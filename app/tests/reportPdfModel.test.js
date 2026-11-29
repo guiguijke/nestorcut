@@ -233,3 +233,40 @@ describe('buildReportPdfModel : cas dégradés', () => {
         checkPdfStructure(buildReportPdf(m))
     })
 })
+
+describe('buildReportPdfModel : remplissage maximum', () => {
+    // Comptes du calcul : A est cochée (3 posées), B est fixe (1). Les fiches du projet ont
+    // changé depuis (quantités 99), le PDF suit report.maxFill.
+    const maxFill = {
+        exact: false,
+        lots: 3,
+        fiches: [{ slug: 'a', proportion: 1, posees: 3, enPlus: 0 }],
+        fixes: [{ slug: 'b', demandees: 1, posees: 1, manquantes: 0 }],
+        unplaced: 0,
+    }
+    const report = { unplaced: 0, maxFill }
+
+    it('le tableau des pièces lit report.maxFill, pas les quantités actuelles des fiches', () => {
+        const m = buildReportPdfModel(input({ report, requestedBySlug: { a: 99, b: 99 }, requested: 4, placed: 4 }))
+        expect(m.partsTable.rows).toEqual([
+            { ref: '1', name: 'fichier-a.dxf', placed: '3', requested: '3', missing: '0', sheets: '1, 2' },
+            { ref: '2', name: 'fichier-b.dxf', placed: '1', requested: '1', missing: '0', sheets: '1' },
+        ])
+    })
+
+    it('sans fiche actuelle (carte supprimée) la colonne « demandé » reste, lue du calcul', () => {
+        const m = buildReportPdfModel(input({ report, requestedBySlug: null }))
+        expect(m.partsTable.columns.map((c) => c.key)).toEqual(['ref', 'name', 'placed', 'requested', 'missing', 'sheets'])
+    })
+
+    it('une ligne « Remplissage maximum » avec la phrase de l\'écran, en remarque', () => {
+        const m = buildReportPdfModel(input({ report, maxFillLines: [{ kind: 'lots', text: '3 lots : 3 A' }, { kind: 'fixed', text: 'Quantités fixes : 1 B, toutes placées' }] }))
+        expect(m.notes).toEqual(expect.arrayContaining(['report.text.maxFill{"text":"3 lots : 3 A"}', 'Quantités fixes : 1 B, toutes placées']))
+    })
+
+    it('sans remplissage maximum : rien de plus, le tableau lit les fiches comme avant', () => {
+        const m = buildReportPdfModel(input())
+        expect(m.notes.some((n) => n.includes('maxFill'))).toBe(false)
+        expect(m.partsTable.rows[0]).toMatchObject({ requested: '3' })
+    })
+})

@@ -48,8 +48,35 @@
             <div class="result-report__state" data-testid="result-state">
                 <!-- E4-a : le badge compte les BLOCS demandés ; le décompte
                      des pièces du dessin voyage en annotation (§8.1.3). -->
+                <!-- Remplissage maximum : les lots, les pièces en plus et les pièces fixes
+                     (lus de report.maxFill) remplacent « Toutes les pièces sont placées ». -->
+                <template v-if="maxFillLines.length">
+                    <UiBadge
+                        :tone="isPartial ? 'warn' : 'ok'"
+                        dot
+                        data-testid="badge-max-fill"
+                    >
+                        {{ maxFillLines[0].text }}
+                    </UiBadge>
+                    <span
+                        v-for="line in maxFillLines.slice(1)"
+                        :key="line.kind"
+                        class="result-report__state-note"
+                        :data-testid="`max-fill-${line.kind}`"
+                    >
+                        {{ line.text }}
+                    </span>
+                    <template v-if="isPartial">
+                        <UiBadge tone="warn" dot data-testid="badge-partial-placed">
+                            {{ t('result.placed', { n: resultModalData.placed }) }}
+                        </UiBadge>
+                        <span class="result-report__state-note">
+                            {{ t('result.neededToPlace', { n: resultModalData.requested }) }}
+                        </span>
+                    </template>
+                </template>
                 <UiBadge
-                    v-if="resultModalData.requested === resultModalData.placed"
+                    v-else-if="resultModalData.requested === resultModalData.placed"
                     tone="ok"
                     dot
                     data-testid="badge-all-placed"
@@ -529,6 +556,8 @@ const activeReport = computed(() => props.d.activeReport)
 const activeReportOffcut = computed(() => props.d.activeReportOffcut)
 // E4-a : décompte blocs/pièces du rapport (« N blocs (M pièces) »).
 const blocksInfo = computed(() => props.d.activeReport?.blocks ?? null)
+// Remplissage maximum : phrases du résultat ([] sans fiche cochée).
+const maxFillLines = computed(() => props.d.maxFillLines || [])
 const activeOffcut = computed(() => props.d.activeOffcut)
 const activeAltSeed = computed(() => props.d.activeAltSeed)
 const densityPct = computed(() => props.d.densityPct)

@@ -71,6 +71,7 @@ function entry(jobSlug, projectSlug, itemMap) {
             result: null,
             phase: 'queued',
             frame: null,
+            maxFill: null,
             evals: null,
             zone: null,
             walks: 1,
@@ -119,6 +120,12 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 if (!j) return
                 if (evt.type === 'evals') { j.evals = evt.evals; return }
                 if (evt.type === 'zone') { j.zone = evt; return }
+                // Remplissage maximum : la progression de la recherche (lots acquis, cible,
+                // phase) est une ligne de texte, jamais une frame à dessiner.
+                if (evt.type === 'progress') {
+                    if (evt.stage === 'maxfill') j.maxFill = { lots: evt.lots, cible: evt.cible ?? null, phase: evt.phase ?? 'search' }
+                    return
+                }
                 if (evt.stage === 'finalizing') {
                     j.phase = 'finalizing'
                     if (j.frame) j.frame = { ...j.frame, stage: 'finalizing' }
@@ -133,7 +140,10 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 // pass) est LA conclusion — elle remplace toujours le
                 // champion, même si un champion moteur brut semble mieux
                 // classé (c'est lui que le modal va afficher en option 1).
-                if (evt.stage === 'final' || !j.frame || liveFrameBetter(evt, j.frame)) j.frame = evt
+                // Remplissage maximum : entre deux images finales qui portent des lots, celle
+                // qui en a le plus reste (l'écran ne recule pas, piège 7).
+                const lotsCompared = evt.lots != null && j.frame?.lots != null
+                if ((evt.stage === 'final' && !lotsCompared) || !j.frame || liveFrameBetter(evt, j.frame)) j.frame = evt
             },
         })
         job.result = res || null

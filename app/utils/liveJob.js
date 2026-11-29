@@ -166,6 +166,14 @@ export function frameIsBetter(a, b) {
     if (!fa && isPartialBppFrame(a) && isPartialBppFrame(b) && a.unplaced !== b.unplaced) {
         return a.unplaced < b.unplaced
     }
+    // Remplissage maximum : entre deux images qui portent chacune des LOTS (frames finales
+    // de l'orchestrateur), plus de lots d'abord. Le moteur ne classe pas les lots (il
+    // compte les pièces non posées), la vue ne peut donc pas les déduire de la bande, du
+    // remnant ou de la densité : une image à plus de lots peut avoir une chute moins propre.
+    // Une image sans lots (job ordinaire, image finale d'un résultat) : l'ordre d'avant.
+    if (fa && Number.isFinite(a.lots) && Number.isFinite(b.lots) && a.lots !== b.lots) {
+        return a.lots > b.lots
+    }
     const aw = a.strip_width ?? Infinity, bw = b.strip_width ?? Infinity
     if (aw !== bw) {
         const tie = a.isSpp && b.isSpp && Math.abs(aw - bw) <= SPP_TIE_WINDOW_MM
@@ -204,6 +212,44 @@ export function frameIsBetter(a, b) {
     // Égalité parfaite : BPP accepte la frame fraîche ; SPP garde
     // l'incumbent (stabilité du corridor phase 2).
     return a.isSpp === false && b.isSpp === false
+}
+
+/**
+ * Remplissage maximum : les classes (sens de rangement) qu'une image finale à LOTS peut
+ * remplacer. Contrairement à l'image finale d'un résultat (qui remplace tout), une image à
+ * lots est le meilleur résultat d'UN sens : une classe ne la prend que si elle bat son
+ * champion actuel (plus de lots), et chaque classe garde sinon sa meilleure image.
+ * `currentOf(cls)` : le champion (ou l'image en attente) de la classe.
+ */
+export function lotsFrameClasses(frame, classes, currentOf) {
+    if (!frame || !Number.isFinite(frame.lots)) return []
+    return classes.filter((cls) => frameIsBetter(frame, currentOf(cls)))
+}
+
+/**
+ * Ligne du remplissage maximum de l'en-tête live, ou null : « {lots} lots tiennent, essai à
+ * {target} lots », puis « ajout des pièces qui rentrent encore ». `maxFill` : la dernière
+ * progression `{ type: 'progress', stage: 'maxfill', lots, cible, phase }` (le registre la garde).
+ */
+export function liveMaxFillText(t, maxFill) {
+    if (!maxFill || typeof maxFill !== 'object') return null
+    if (maxFill.phase === 'topup') return t('live.maxFillTopUp')
+    const lots = Number(maxFill.lots)
+    const target = Number(maxFill.cible)
+    if (!Number.isFinite(lots) || !Number.isFinite(target) || maxFill.cible == null) return null
+    return t('live.maxFillSearch', { lots, target })
+}
+
+/**
+ * « {placed} sur {total} pièces posées » de la disposition partielle, ou null. Jamais sous
+ * remplissage maximum : une fiche cochée n'a pas de quantité demandée, la ligne des lots
+ * (`liveMaxFillText`) la remplace.
+ */
+export function livePartialText(t, { total, placed, maxFill = null }) {
+    if (maxFill) return null
+    const n = Number(total)
+    if (!Number.isFinite(n) || n <= 0) return null
+    return Number(placed) > 0 ? t('live.partial', { placed, total: n }) : null
 }
 
 /**

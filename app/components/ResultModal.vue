@@ -89,6 +89,7 @@ import {
 } from '~/utils/sheetDownloadGate'
 import { isOnJobProject } from '~/utils/resultNav'
 import { csvCell } from '~/utils/partPositions'
+import { maxFillLines } from '~/utils/maxFillReport'
 import { DXF_ORIGIN_UNSUPPORTED } from '~/utils/dxfOrigin'
 import { effectiveOrigin, originChoiceOffered } from '~/utils/originChoice'
 import { createLockedClickGuard, guardedLockedClick, resolveLockedClick, runLockedDownload } from '~/utils/userRefresh'
@@ -540,6 +541,9 @@ const buildReportText = () => {
             pct: totals.densityPct != null ? fmtNumber(totals.densityPct) : '—',
         }),
     ]
+    // Remplissage maximum : la même phrase que l'écran (lots, pièces en plus, pièces fixes).
+    const [mfHead, ...mfRest] = unref(maxFillSentences)
+    if (mfHead) lines.push(t('report.text.maxFill', { text: mfHead.text }), ...mfRest.map((s) => s.text))
     for (const s of unref(reportSheets)) {
         lines.push(t('report.text.sheetLine', {
             i: s.index + 1,
@@ -633,6 +637,8 @@ const exportCsv = () => {
             ...(supply ? [''] : []),
         ])
     }
+    // Remplissage maximum : une ligne par phrase, sous le tableau.
+    for (const [i, s] of unref(maxFillSentences).entries()) rows.push([i === 0 ? t('report.maxFillTitle') : '', s.text])
     // BOM: Excel opens UTF-8 (French accents) correctly.
     const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')
     const slug = String(unref(resultModalData).slug || 'job').replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -709,7 +715,9 @@ const reportPdfInput = () => {
         sheets: unref(reportSheets),
         totals: unref(reportTotals),
         materialFormats: unref(materialFormats),
-        badges: unref(reportBadges),
+        // Remplissage maximum : les lots passent en remarque, pas en coche.
+        badges: unref(reportBadges).filter((b) => !b.maxFill),
+        maxFillLines: unref(maxFillSentences),
         unfit: unref(isUnfit),
         edgeMm,
         slugs: Array.isArray(recAlt?.svgSlugs) ? recAlt.svgSlugs : null,
@@ -804,6 +812,16 @@ const thinPartsLine = computed(() => {
     return composeThinPartsLine(list, filesStore.getters.projectFiles, t, unref(resultModalData)?.thinCount)
 })
 
+// Nom d'une fiche : celui gardé avec le résultat, sinon celui du projet à l'écran, sinon le slug.
+const cardNameOf = (slug) => {
+    const names = unref(localRecord)?.alternatives?.[unref(activeAlt)]?.fileNames || {}
+    const projectFiles = unref(onJobProject) ? (filesStore.getters.projectFiles || []) : []
+    return names[slug] || projectFiles.find((f) => f.slug === slug)?.name || slug
+}
+// Remplissage maximum : les phrases du résultat (lots, pièces en plus, pièces fixes, plafond),
+// lues de report.maxFill — jamais des quantités actuelles des fiches. [] sans fiche cochée.
+const maxFillSentences = computed(() => maxFillLines(unref(activeReport)?.maxFill, { t, tp, nameOf: cardNameOf }))
+
 const reportBadges = computed(() => {
     const r = unref(activeReport)
     if (!r) return []
@@ -869,11 +887,20 @@ const reportBadges = computed(() => {
     // « Post-pass … rollback ».
     // §1.2c : « All parts placed » n'est JAMAIS vert quand le verdict est
     // unfit (pièces posées mais hors tôle = pas découpables).
-    const allPlaced = unref(resultModalData).requested === unref(resultModalData).placed
-    badges.push({
-        ok: allPlaced && !unref(isUnfit),
-        label: tp('report.allPlaced', unref(resultModalData).placed),
-    })
+    // Remplissage maximum : « 60 lots : 60 A, 120 B, + 11 B » remplace « Les {n} pièces sont
+    // placées », suivi des quantités fixes ; le plafond se dit en note (pas un verdict).
+    const sentences = unref(maxFillSentences).filter((s) => s.kind !== 'ceiling')
+    if (sentences.length) {
+        for (const s of sentences) {
+            badges.push({ ok: !(r.unplaced > 0) && !unref(isUnfit), label: s.text, maxFill: true })
+        }
+    } else {
+        const allPlaced = unref(resultModalData).requested === unref(resultModalData).placed
+        badges.push({
+            ok: allPlaced && !unref(isUnfit),
+            label: tp('report.allPlaced', unref(resultModalData).placed),
+        })
+    }
     // X2 (vérif tour 4) : solution partielle — le compte non placé est un
     // badge visible, jamais un job en erreur.
     const unplaced = r.unplaced || 0
@@ -1301,6 +1328,7 @@ const bundle = computed(() => ({
     reportTotals: unref(reportTotals),
     reportSheets: unref(reportSheets),
     reportBadges: unref(reportBadges),
+    maxFillLines: unref(maxFillSentences),
     // Lot E2 : « pièces plus fines que l'espacement » — le job les nomme
     // (champ additif `thinParts`), la ligne est composée ici.
     thinPartsLine: unref(thinPartsLine),

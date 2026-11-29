@@ -8,6 +8,7 @@
                 {{ badgeText }}
             </span>
             <span v-if="partialLine" class="live__partial" data-testid="live-partial">{{ partialLine }}</span>
+            <span v-if="maxFillLine" class="live__partial" data-testid="live-maxfill">{{ maxFillLine }}</span>
             <span class="live__spacer" />
             <!-- U3 passe 3 (plan U2 reporté deux fois) : les statistiques de
                  l'en-tête live sont des `UiStat` — valeur en chiffres
@@ -257,7 +258,7 @@ import { drawingLeadShapes } from '~~/shared/sheetcamReserve.js';
 // Champion live partagé avec le registre de solves (R-6 audit 2026-08-31) :
 // une seule définition de « meilleure frame » — la couche registre filtrait
 // en égalité stricte et la vue ne voyait plus que des frames déjà meilleures.
-import { frameFitsSheet as fitsSheet, frameIsBetter as isBetter, resolveLiveStage, liveBadgeKind, liveUsedLength, liveDensity, isPartialBppFrame, partialPlacedCount, PARTIAL_DELAY_SEC } from '~/utils/liveJob';
+import { frameFitsSheet as fitsSheet, frameIsBetter as isBetter, resolveLiveStage, liveBadgeKind, liveUsedLength, liveDensity, isPartialBppFrame, partialPlacedCount, livePartialText, liveMaxFillText, lotsFrameClasses, PARTIAL_DELAY_SEC } from '~/utils/liveJob';
 import { formatElapsed } from '~/utils/elapsedFormat';
 import { overhangMarginMm, viewBoxWithMargin } from '~/utils/overhangView';
 import { ZONE_RED, livePaneShape, liveHatchId, liveHatchPitch } from '~/utils/sheetDraw';
@@ -472,6 +473,25 @@ function offerChampion(live) {
     // (selected = 'left') : le panneau vivait « Optimizing sheets » sur
     // une frame moteur dentelée pendant que le modal montrait le final.
     const isFinal = live.stage === 'final' || live.stage === 'reveal';
+    // Remplissage maximum : une image finale à lots est le meilleur résultat d'UN sens, pas
+    // la conclusion du calcul. Elle ne remplace pas les autres sens : chaque sens garde
+    // sa meilleure image, et une classe ne passe que sur une image à PLUS de lots.
+    if (live.lots != null) {
+        const better = lotsFrameClasses(live, [...DIRECTION_CLASSES, 'best'], (cls) => pendingChamps[cls] || champions.value[cls]);
+        if (!better.length) return;
+        for (const cls of better) pendingChamps[cls] = live;
+        if (champTimer) return;
+        champTimer = setTimeout(() => {
+            champTimer = null;
+            const next = { ...champions.value };
+            for (const [k, v] of Object.entries(pendingChamps)) {
+                if (isBetter(v, next[k])) next[k] = v;
+            }
+            champions.value = next;
+            pendingChamps = {};
+        }, 150);
+        return;
+    }
     if (isFinal) {
         for (const cls of [...DIRECTION_CLASSES, 'best']) {
             pendingChamps[cls] = live;
@@ -584,13 +604,20 @@ const partialBest = computed(() => {
 const isPartialView = computed(() => !fittingBest.value && !!partialBest.value);
 const best = computed(() => fittingBest.value || partialBest.value || null);
 
+// Remplissage maximum : la progression du calcul (lots acquis, cible), ou null.
+const maxFillProgress = computed(() => props.result?.progress?.maxFill || null);
+const maxFillLine = computed(() => liveMaxFillText(t, maxFillProgress.value));
+
 const partialLine = computed(() => {
     if (!isPartialView.value) return null;
-    const total = Number(props.partialTotal);
-    if (!Number.isFinite(total) || total <= 0) return null;
-    const placed = partialPlacedCount(best.value, props.result?.itemMap, geometryCache.value);
     // 0 = géométrie pas encore chargée : rien n'est dessiné, pas de « 0 sur m ».
-    return placed > 0 ? t('live.partial', { placed, total }) : null;
+    // Sous remplissage maximum (images à lots ou progression), jamais « sur {total} ».
+    const maxFill = maxFillProgress.value || (best.value?.lots != null ? { lots: best.value.lots } : null);
+    return livePartialText(t, {
+        total: props.partialTotal,
+        placed: partialPlacedCount(best.value, props.result?.itemMap, geometryCache.value),
+        maxFill,
+    });
 });
 
 const liveStage = computed(() => resolveLiveStage(props.result, best.value?.stage));

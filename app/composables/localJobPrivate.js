@@ -22,6 +22,7 @@ import {
     edgeShiftOf,
     shiftLiveItems,
     liveFrameToReal,
+    maxFillPinnedIds,
 } from './localBridge'
 import { assembleBrowserArtifactsOffThread } from './finalizeClient'
 import { dropPositionsUnlessBrowserBuilt } from './finalizeLocal'
@@ -706,7 +707,11 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // gardé stable d'une frame à l'autre, par walk. Job à un seul format ou
     // sans tôle importée : rien n'est ajouté, la frame est celle d'avant.
     const formatHints = new Map()
-    const requestedTotal = (payload?.parts || []).reduce((n, p) => n + (p.count || 0), 0)
+    // Remplissage maximum : pas de « posées sur demandées » (une fiche cochée n'a pas de
+    // quantité demandée), la vue dit les lots à la place.
+    const requestedTotal = payload?.maxFill
+        ? 0
+        : (payload?.parts || []).reduce((n, p) => n + (p.count || 0), 0)
     const liveHandler = !onLive
         ? undefined
         : (evt) => {
@@ -842,7 +847,9 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     }
     // Total réel demandé = somme des quantités d'origine (payload.parts porte
     // les counts complets, indépendamment de l'instance réduite meta).
-    const requested = (payload?.parts || []).reduce((n, p) => n + (p.count || 0), 0)
+    // Remplissage maximum : le demandé vaut le posé, plus les pièces fixes qui manquent
+    // (le calcul d'avant lirait une fiche cochée comme sa proportion).
+    let requested = (payload?.parts || []).reduce((n, p) => n + (p.count || 0), 0)
 
     // Pass structurel (grille canonique) — miroir de core/structure.py :
     // SPP, item rectangulaire dominant + petites pièces → alternative
@@ -909,6 +916,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         alternatives = assembled.alternatives || []
         liveLayout = assembled.liveLayout || null
         placed = assembled.placed || 0
+        if (assembled.maxFillStats) requested = assembled.maxFillStats.requested
         allAlternativesInvalid = !!assembled.allAlternativesInvalid
         if (assembled.localDiscarded?.length) {
             localDiscarded.push(...assembled.localDiscarded)
@@ -977,7 +985,13 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 : [{ width: sheetWidth, height: sheetHeight, count: 1 }]
             const spaceMm = Number(payload?.engineConfig?.min_item_separation) || 0
             const requestedMm = Number(payload?.requestedSpace ?? spaceMm) || 0
-            const capParts = (payload?.parts || []).map((p) => ({ coords: p.coords, count: p.count }))
+            // Remplissage maximum : les leviers parlent des pièces fixes (une fiche cochée
+            // n'a pas de quantité à tenir).
+            const tickedIds = maxFillPinnedIds(payload)
+            const capParts = (payload?.parts || []).map((p) => ({
+                coords: p.coords,
+                count: tickedIds?.has(String(p.id)) ? 0 : p.count,
+            }))
             const cap = edgeD
                 ? capacityReport(capParts, sheets, spaceMm,
                     { edge: Number(payload.requestedEdge) + (spaceMm - requestedMm) })

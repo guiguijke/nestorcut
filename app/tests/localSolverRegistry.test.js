@@ -262,3 +262,52 @@ describe('localSolverRegistry — exception non gérée du solve', () => {
         expect(mod.progressFor('p1')).toMatchObject({ phase: 'error', error: 'crash' })
     })
 })
+
+// Remplissage maximum : la progression n'est jamais une image, et une image finale à
+// moins de lots ne remplace pas celle qui en a plus (piège 7 : l'écran ne recule pas).
+describe('localSolverRegistry : remplissage maximum', () => {
+    const lotsFrame = (lots, bias = 'left') => ({
+        type: 'layout', stage: 'final', feasible: true, isSpp: false, bins: 1, lots, bias, sheets: [[1000, 2000]], items: [[0, 0, 0, 1, 1]],
+    })
+
+    it('un événement de progression est gardé à part : il n\'est jamais la frame', async () => {
+        let emit
+        const mod = await freshRegistry(async (slug, opts) => {
+            emit = opts.onLive
+            opts.onLive({ type: 'progress', stage: 'maxfill', lots: 54, cible: 62, phase: 'search' })
+            await new Promise((r) => setTimeout(r, 30))
+            return { ok: true }
+        })
+        mod.ensureJob(job('jm'), { projectSlug: 'pm', maxConcurrent: 1 })
+        await new Promise((r) => setTimeout(r, 10))
+        const p = mod.progressFor('pm')
+        expect(p.frame).toBeNull()
+        expect(p.maxFill).toEqual({ lots: 54, cible: 62, phase: 'search' })
+        emit({ type: 'progress', stage: 'maxfill', lots: 58, cible: null, phase: 'topup' })
+        expect(mod.progressFor('pm').maxFill).toEqual({ lots: 58, cible: null, phase: 'topup' })
+        await new Promise((r) => setTimeout(r, 40))
+    })
+
+    it('une image finale à moins de lots ne remplace pas la meilleure', async () => {
+        let emit
+        let release
+        const gate = new Promise((r) => { release = r })
+        const mod = await freshRegistry(async (slug, opts) => {
+            emit = opts.onLive
+            await gate
+            return { ok: true }
+        })
+        mod.ensureJob(job('jl'), { projectSlug: 'pl', maxConcurrent: 1 })
+        await new Promise((r) => setTimeout(r, 10))
+        emit(lotsFrame(60, 'bottom'))
+        emit(lotsFrame(54, 'left'))
+        expect(mod.progressFor('pl').frame.lots).toBe(60)
+        emit(lotsFrame(61, 'balanced'))
+        expect(mod.progressFor('pl').frame.lots).toBe(61)
+        // Une image finale sans lots (job ordinaire) remplace toujours : le comportement d'avant.
+        emit({ ...lotsFrame(0), lots: undefined, stage: 'final' })
+        expect(mod.progressFor('pl').frame.lots).toBeUndefined()
+        release()
+        await new Promise((r) => setTimeout(r, 20))
+    })
+})

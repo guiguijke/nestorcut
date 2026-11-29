@@ -10,6 +10,9 @@ import {
     isPartialBppFrame,
     partialPlacedCount,
     liveBadgeKind,
+    liveMaxFillText,
+    lotsFrameClasses,
+    livePartialText,
     liveJobDone,
     liveUsedLength,
     resolveLiveStage,
@@ -321,5 +324,73 @@ describe('partialPlacedCount : pièces posées, comptées comme le résultat fin
         expect(partialPlacedCount(null, itemMap, cache)).toBe(0)
         expect(partialPlacedCount(frame([0]), undefined, cache)).toBe(0)
         expect(partialPlacedCount({ items: [] }, itemMap, cache)).toBe(0)
+    })
+})
+
+// ---------------------------------------------------------------------------
+// Remplissage maximum : la vue préfère PLUS DE LOTS, et ne dit jamais « sur {total} ».
+// ---------------------------------------------------------------------------
+describe("frameIsBetter : remplissage maximum, plus de lots d'abord", () => {
+    // L'image à 61 lots est construite pour PERDRE selon l'ordre d'avant : même nombre de
+    // tôles, remnant plus petit (la chute est moins propre), densité plus basse.
+    const f60 = bpp({ lots: 60, bins: 1, remnant: 0.8, density: 0.6, stage: 'final' })
+    const f61 = bpp({ lots: 61, bins: 1, remnant: 0.4, density: 0.5, stage: 'final' })
+
+    it('61 lots battent 60 lots malgré le remnant et la densité', () => {
+        expect(frameIsBetter(f61, f60)).toBe(true)
+        expect(frameIsBetter(f60, f61)).toBe(false)
+    })
+    it('le même verdict dans les deux sens, même avec plus de tôles pour 61 lots', () => {
+        expect(frameIsBetter({ ...f61, bins: 2 }, f60)).toBe(true)
+        expect(frameIsBetter(f60, { ...f61, bins: 2 })).toBe(false)
+    })
+    it("à lots égaux : l'ordre d'avant (remnant)", () => {
+        expect(frameIsBetter({ ...f61, lots: 60, remnant: 0.9 }, f60)).toBe(true)
+        expect(frameIsBetter({ ...f61, lots: 60 }, f60)).toBe(false)
+    })
+    it("une seule des deux images porte des lots : l'ordre d'avant, inchangé", () => {
+        const old = bpp({ bins: 1, remnant: 0.8, density: 0.6 })
+        expect(frameIsBetter(f61, old)).toBe(false)
+        expect(frameIsBetter(old, f61)).toBe(true)
+    })
+    it('une image qui ne tient pas ne gagne jamais par ses lots', () => {
+        expect(frameIsBetter({ ...f61, feasible: false }, f60)).toBe(false)
+    })
+})
+
+describe('vue en direct : chaque sens garde sa meilleure image à lots', () => {
+    const f = (lots, bias) => bpp({ lots, bias, stage: 'final', bins: 1 })
+    const classes = ['left', 'bottom', 'balanced', 'best']
+
+    it('une image finale à lots ne remplace jamais une classe qui en a plus', () => {
+        const champs = { left: f(60, 'left'), bottom: f(54, 'bottom') }
+        // Le sens `bottom` trouve 58 lots : il dépasse sa propre image (54) et celle des classes
+        // sans image, pas le 60 de `left`.
+        expect(lotsFrameClasses(f(58, 'bottom'), classes, (c) => champs[c])).toEqual(['bottom', 'balanced', 'best'])
+        // 61 lots : toutes les classes passent.
+        expect(lotsFrameClasses(f(61, 'balanced'), classes, (c) => champs[c])).toEqual(classes)
+        // 50 lots : seules les classes encore vides la prennent.
+        expect(lotsFrameClasses(f(50, 'bottom'), classes, (c) => champs[c])).toEqual(['balanced', 'best'])
+    })
+    it("une image sans lots n'est pas concernée", () => {
+        expect(lotsFrameClasses(bpp({ stage: 'final' }), classes, () => null)).toEqual([])
+        expect(lotsFrameClasses(null, classes, () => null)).toEqual([])
+    })
+})
+
+describe('vue en direct : remplissage maximum', () => {
+    const t = (key, p) => `${key}${JSON.stringify(p ?? {})}`
+
+    it('jamais « sur {total} » sous remplissage maximum, même avec une disposition partielle', () => {
+        expect(livePartialText(t, { total: 200, placed: 150, maxFill: { lots: 54, cible: 62, phase: 'search' } })).toBeNull()
+        expect(livePartialText(t, { total: 200, placed: 150, maxFill: null })).toBe('live.partial{"placed":150,"total":200}')
+        expect(livePartialText(t, { total: 200, placed: 0, maxFill: null })).toBeNull()
+        expect(livePartialText(t, { total: null, placed: 5, maxFill: null })).toBeNull()
+    })
+    it('la ligne suit la recherche, puis la recharge', () => {
+        expect(liveMaxFillText(t, { lots: 54, cible: 62, phase: 'search' })).toBe('live.maxFillSearch{"lots":54,"target":62}')
+        expect(liveMaxFillText(t, { lots: 60, cible: null, phase: 'topup' })).toBe('live.maxFillTopUp{}')
+        expect(liveMaxFillText(t, null)).toBeNull()
+        expect(liveMaxFillText(t, { lots: 3, cible: undefined, phase: 'search' })).toBeNull()
     })
 })

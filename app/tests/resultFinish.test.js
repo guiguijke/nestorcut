@@ -104,3 +104,56 @@ describe('thème sombre : texte tertiaire lisible', () => {
         expect(ratio(fg, tok('--surface'))).toBeGreaterThanOrEqual(4.5)
     })
 })
+
+describe('remplissage maximum : textes et branchements du lot 4', () => {
+    const KEYS = [
+        'live.maxFillSearch', 'live.maxFillTopUp', 'report.maxFillTitle', 'report.lots.one', 'report.lots.other',
+        'report.lotsExtra', 'report.maxFillSingle', 'report.fixedPlaced', 'report.maxFillCeiling', 'report.text.maxFill', 'reportPdf.fig.lots',
+    ]
+    it.each(LOCALES.map((l) => l.code || l))('les clés existent dans %s', (code) => {
+        for (const k of KEYS) expect(DICTS[code][k], `${code}:${k}`).toBeTruthy()
+    })
+
+    it('les textes français sont ceux du propriétaire (espaces du fichier)', () => {
+        const fr = DICTS.fr
+        const NB = '\u00a0'
+        expect(fr['live.maxFillSearch']).toBe(`Remplissage maximum${NB}: {lots} lots tiennent, essai à {target} lots`)
+        expect(fr['live.maxFillTopUp']).toBe(`Remplissage maximum${NB}: ajout des pièces qui rentrent encore`)
+        expect(fr['report.maxFillTitle']).toBe('Remplissage maximum')
+        expect(fr['report.lots.one']).toBe(`{n} lot${NB}: {list}`)
+        expect(fr['report.lots.other']).toBe(`{n} lots${NB}: {list}`)
+        expect(fr['report.lotsExtra']).toBe('+ {list}')
+        expect(fr['report.maxFillSingle']).toBe(`Maximum posé${NB}: {list}`)
+        expect(fr['report.fixedPlaced']).toBe(`Quantités fixes${NB}: {list}, toutes placées`)
+        expect(fr['failure.maxFillNone']).toContain('Aucun lot complet')
+    })
+
+    it('les guillemets et les paramètres suivent la langue', () => {
+        for (const code of LOCALES.map((l) => l.code || l)) {
+            const d = DICTS[code]
+            expect(d['live.maxFillSearch']).toContain('{lots}')
+            expect(d['live.maxFillSearch']).toContain('{target}')
+            expect(d['report.lots.other']).toContain('{n}')
+            expect(d['report.lots.other']).toContain('{list}')
+            expect(d['report.fixedPlaced']).toContain('{list}')
+        }
+    })
+
+    it('les écrans lisent report.maxFill (résultat, rapport, carte, texte copié, CSV)', () => {
+        const modal = read('../components/ResultModal.vue')
+        expect(modal).toContain('maxFillLines')
+        expect(modal).toContain("t('report.text.maxFill'")
+        const report = read('../components/ResultReport.vue')
+        expect(report).toContain('maxFillLines')
+        expect(report).toContain('data-testid="badge-max-fill"')
+        const live = read('../components/LiveNestingView.vue')
+        expect(live).toContain('livePartialText')
+        expect(live).toContain('liveMaxFillText')
+        expect(live).not.toContain("t('live.partial'")
+    })
+
+    it('une carte « Partiel » ne vient pas de pièces cochées : requested = placed sous remplissage maximum', () => {
+        const src = read('../composables/localJobPrivate.js')
+        expect(src).toContain('maxFillStats')
+    })
+})

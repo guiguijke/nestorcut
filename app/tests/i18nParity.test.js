@@ -44,6 +44,8 @@ const IDENTICAL_OK = [
     // texte d'attente du champ « distance au bord » : « = 2 mm », même gabarit partout
     // (le champ est étroit ; la ligne d'aide dessous le dit en toutes lettres).
     '= {v} {unit}',
+    // remplissage maximum : « + 11 B », la pièce en plus, même gabarit partout.
+    '+ {list}',
 ]
 const identicalAllowed = (v) => {
     const s = String(v).trim()
