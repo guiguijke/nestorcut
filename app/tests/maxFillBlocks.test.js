@@ -47,7 +47,28 @@ describe('packHole : options', () => {
         const b = packHole(hole400, cand(1000), 2, null, { greedy: 'always', maxTries: 40 })
         expect(a).toEqual(b)
         expect(a.length).toBeGreaterThan(0)
-        expect(a.length).toBeLessThan(65)
+        const free = packHole(hole400, cand(1000), 2, null, { greedy: 'always' })
+        expect(free).toHaveLength(65)
+        expect(a.length).toBeLessThan(free.length)
+    })
+
+    it('work : budget partagé, débité par pose (sommets x sommets), déterministe', () => {
+        const run = (left) => {
+            const work = { left }
+            const poses = packHole(hole400, cand(1000), 2, null, { greedy: 'always', work })
+            return { n: poses.length, spent: left - work.left }
+        }
+        const free = run(1e12)
+        expect(free.n).toBe(65)
+        const small = run(free.spent / 4)
+        expect(small.n).toBeGreaterThan(0)
+        expect(small.n).toBeLessThan(free.n)
+        expect(run(free.spent / 4)).toEqual(small)
+        // Le budget épuisé par un premier appel arrête le second : il est partagé.
+        const shared = { left: free.spent / 4 }
+        packHole(hole400, cand(1000), 2, null, { greedy: 'always', work: shared })
+        expect(shared.left).toBeLessThanOrEqual(0)
+        expect(packHole(hole400, cand(1000), 2, null, { greedy: 'always', work: shared })).toHaveLength(1)
     })
 
     it('greedy always sur le cas du propriétaire garde le moulinet (4 poses au centre)', () => {
@@ -107,6 +128,29 @@ describe('planBlockTemplates', () => {
         expect(planBlockTemplates([h, f], 2.02, none())[0].fills).toHaveLength(4)
         // 2 pour 1 : plancher à 0, pas de gabarit en exact.
         expect(planBlockTemplates([host({ count: 2 }), fanIt(1, { count: 1 })], 2.02, { exact: true, packedHostIds: new Set() })).toEqual([])
+    })
+
+    it("exact, deux types d'hôte cochés, une pièce : la somme p_h x k ne dépasse pas p_f", () => {
+        const h1 = host({ count: 1 })
+        const h2 = it0(2, holedSquare('h2', 1), { maxFill: true, count: 1 })
+        const f = fanIt(1, { count: 2 })
+        const plan = planBlockTemplates([h1, h2, f], 2.02, { exact: true, packedHostIds: new Set() })
+        const total = plan.reduce((n, p) => n + p.fills.length, 0)
+        expect(total).toBeLessThanOrEqual(2)
+        expect(plan.map((p) => p.hostId)).toEqual([0])
+        // Assez de besoin pour les deux : chacun garde son gabarit.
+        const rich = planBlockTemplates([h1, h2, fanIt(1, { count: 8 })], 2.02, { exact: true, packedHostIds: new Set() })
+        expect(rich.map((p) => p.fills.length)).toEqual([4, 4])
+    })
+
+    it('gros trou rond, trois candidates : le travail est borné (peu de poses essayées)', () => {
+        const big = file('hb', 1, centered(900, 900), { ratio: 1 }, [circle(0, 0, 300, 128)])
+        const h = it0(0, big, { maxFill: true })
+        const small = [fanIt(1), it0(2, file('d', 5, circle(0, 0, 12), { ratio: 5 }), { maxFill: true }), it0(3, square('q', 5, 20, { ratio: 5 }), { maxFill: true })]
+        const t0 = Date.now()
+        const plan = planBlockTemplates([h, ...small], 2.02, none())
+        expect(Date.now() - t0).toBeLessThan(5000)
+        expect(planBlockTemplates([h, ...small], 2.02, none())).toEqual(plan)
     })
 
     it('exact, hôte fixe : gabarit à stock illimité', () => {
@@ -287,10 +331,18 @@ describe('constructeur : plafond de 10 000 pièces livrées', () => {
         expect(payload.maxFill.ceilingHit).toBe(true)
         expect(payload.maxFill.nUb).toBe(2000)
     })
-    it('exact : la somme des proportions', async () => {
-        const { payload } = await build([holedSquare('h', 1, { ratio: 1 }), fan('f', 5, { ratio: 5 })], { sheets: HUGE, maxFill: { exact: true } })
+    it('exact : la somme des proportions (1 : 2, là où le surplus hors exact donnerait 1 / 5)', async () => {
+        const { payload } = await build([holedSquare('h', 1, { ratio: 1 }), fan('f', 2, { ratio: 2 })], { sheets: HUGE, maxFill: { exact: true } })
+        expect(payload.maxFill.blocks).toHaveLength(1)
         expect(payload.maxFill.ceilingHit).toBe(true)
-        expect(payload.maxFill.nUb).toBe(Math.floor(10000 / 6))
+        expect(payload.maxFill.nUb).toBe(Math.floor(10000 / 3))
+    })
+    it("exact, hôte fixe : ses pièces de gabarit ne s'ajoutent pas à la part fixe", async () => {
+        const files = [holedSquare('h', 1000), fan('f', 1, { ratio: 1 }), square('s', 1, 20, { ratio: 1 })]
+        const { payload } = await build(files, { sheets: HUGE, maxFill: { exact: true } })
+        expect(payload.maxFill.blocks).toHaveLength(1)
+        expect(payload.maxFill.nUb).toBe(Math.floor((10000 - 1000) / 2))
+        expect(payload.maxFill.ceilingHit).toBe(true)
     })
     it('hôte fixe : ses pièces de gabarit comptent dans la part fixe', async () => {
         const { payload } = await build([holedSquare('h', 10), fan('f', 1, { ratio: 1 }), square('s', 1, 20, { ratio: 1 })], { sheets: HUGE })

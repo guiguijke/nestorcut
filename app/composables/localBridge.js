@@ -362,6 +362,10 @@ const PACK_BUDGET_MS = 400
 // essayées), pas d'horloge, pour que le gabarit soit le même sur tout appareil et
 // à tout palier. Un trou de 400 x 400 en carrés de 20 en use un peu plus de 4 000.
 const BLOCK_MAX_TRIES = 20000
+// Budget de travail d'UN type d'hôte (tous ses anneaux, les deux calculs) : sommets de la pièce
+// x sommets du trou et des pièces posées, par pose essayée. Le nombre de poses ne dit pas le
+// coût (un trou rond de 128 sommets en petits disques coûtait plus de 15 s) : ceci le borne.
+export const BLOCK_WORK_BUDGET = 3_000_000
 // Stock « illimité » d'une pièce dans un gabarit : la grille de poses du glouton en
 // borne déjà le nombre (PACK_GRID^2 + 1).
 const BLOCK_STOCK_UNLIMITED = 1000
@@ -413,16 +417,27 @@ function _jsPinwheelCapacity(holeRing, fillerCoords, space, allowed) {
  * `opts` (facultatif, sans lui le comportement est celui d'avant au bit près) :
  * - `greedy: 'always'` : le glouton est essayé même avec un seul type de pièce ;
  * - `maxTries` : borne de TRAVAIL (poses essayées), qui arrête le glouton comme
- *   l'échéance d'horloge, mais sans dépendre de la vitesse du poste. */
+ *   l'échéance d'horloge, mais sans dépendre de la vitesse du poste ;
+ * - `work` : `{ left }`, budget de travail PARTAGÉ entre appels. Chaque pose essayée le
+ *   débite de sommets de la pièce x (sommets du trou + sommets des pièces déjà posées),
+ *   soit le coût des tests de distance ; à zéro, le glouton s'arrête. */
 export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
     const margin = Math.max(0, Number(space) || 0)
     const c = _centroid(holeRing)
     const maxTries = Number.isFinite(opts?.maxTries) ? opts.maxTries : null
+    const work = opts?.work && Number.isFinite(opts.work.left) ? opts.work : null
     let tries = 0
-    const timedOut = () => (deadlineMs != null && Date.now() > deadlineMs) || (maxTries != null && tries >= maxTries)
+    const timedOut = () => (deadlineMs != null && Date.now() > deadlineMs)
+        || (maxTries != null && tries >= maxTries)
+        || (work != null && work.left <= 0)
 
     const tryPose = (coords, rot, tx, ty, placed) => {
         tries += 1
+        if (work) {
+            let verts = holeRing.length
+            for (const q of placed) verts += q.length
+            work.left -= coords.length * verts
+        }
         const cand = _placedPoly(coords, rot, tx, ty)
         if (!cand.every((v) => _pin(v, holeRing))) return null
         if (margin > 0 && _polyRingDist(cand, holeRing) < margin - _SPACE_EPS) return null
@@ -629,7 +644,7 @@ export function planHoleFills(allItems, space, budgetMs = PACK_BUDGET_MS) {
 
 // Gabarit d'un hôte : un `packHole` par anneau, le stock de chaque pièce partagé entre les
 // anneaux (comme `_planGeneric`). Glouton toujours essayé, borné en travail (jamais en horloge).
-function _packTemplate(host, cands, space, stockOf) {
+function _packTemplate(host, cands, space, stockOf, work) {
     const stock = {}
     for (const c of cands) stock[c.it.id] = stockOf(c.it)
     const poses = []
@@ -641,7 +656,7 @@ function _packTemplate(host, cands, space, stockOf) {
             pool.push({ id: c.it.id, coords: _itemCoords(c.it), rotations: c.rots, remaining, area: _partArea(c.it) })
         }
         if (!pool.length) break
-        for (const pose of packHole(ring, pool, space, null, { greedy: 'always', maxTries: BLOCK_MAX_TRIES })) {
+        for (const pose of packHole(ring, pool, space, null, { greedy: 'always', maxTries: BLOCK_MAX_TRIES, work })) {
             if ((stock[pose.fillId] || 0) <= 0) continue
             stock[pose.fillId] -= 1
             poses.push(pose)
@@ -678,6 +693,9 @@ export function planBlockTemplates(items, space, { exact = false, packedHostIds 
     const fills = list.filter((i) => i.maxFill && !(i.holes || []).length && !i.block)
     if (!fills.length) return []
     const out = []
+    // Exact : reste du besoin d'un lot (p_f) de chaque pièce, partagé entre les hôtes cochés.
+    const budget = new Map()
+    const coordsCount = new Map(fills.map((f) => [f.id, f.count || 0]))
     for (const host of list) {
         if (!(host.holes || []).length || host.block) continue
         if (!host.maxFill && packedHostIds?.has(host.id)) continue
@@ -692,7 +710,8 @@ export function planBlockTemplates(items, space, { exact = false, packedHostIds 
             if (rots.length) cands.push({ it: f, rots })
         }
         if (!cands.length) continue
-        const unlimited = _packTemplate(host, cands, space, () => BLOCK_STOCK_UNLIMITED)
+        const work = { left: BLOCK_WORK_BUDGET }
+        const unlimited = _packTemplate(host, cands, space, () => BLOCK_STOCK_UNLIMITED, work)
         if (!unlimited.length) continue
         const coordsById = new Map(fills.map((f) => [f.id, _itemCoords(f)]))
         const holeArea = (host.holes || []).reduce((n, ring) => n + _ringArea(ring), 0)
@@ -701,8 +720,13 @@ export function planBlockTemplates(items, space, { exact = false, packedHostIds 
         let poses = unlimited
         if (exact && host.maxFill) {
             const ph = Math.max(1, host.count || 1)
-            poses = _packTemplate(host, cands, space, (f) => Math.floor((f.count || 0) / ph))
+            // Le besoin d'un lot (p_f) est PARTAGÉ entre les types d'hôte cochés : chaque type
+            // en prend ⌊reste / p_h⌋ par pièce, puis son gabarit retire p_h x k du reste.
+            poses = _packTemplate(host, cands, space, (f) => Math.floor((budget.get(f.id) ?? (f.count || 0)) / ph), work)
             if (!poses.length) continue
+            const used = new Map()
+            for (const p of poses) used.set(p.fillId, (used.get(p.fillId) || 0) + 1)
+            for (const [id, k] of used) budget.set(id, (budget.get(id) ?? (coordsCount.get(id) || 0)) - ph * k)
         }
         out.push({ hostId: host.id, fills: poses })
     }

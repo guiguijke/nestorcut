@@ -2029,7 +2029,9 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
             for (const plan of blockPlans) {
                 const host = byId.get(plan.hostId)
                 if (!host.maxFill) {
-                    deliveredFixed += (host.count || 0) * plan.fills.length
+                    // Exact : ces pièces comptent dans N x p_f de leur fiche (l'excédent est rogné),
+                    // elles ne s'ajoutent pas à la part fixe.
+                    if (!maxFillExact) deliveredFixed += (host.count || 0) * plan.fills.length
                 } else if (!maxFillExact) {
                     for (const f of plan.fills) perFill.set(f.fillId, (perFill.get(f.fillId) || 0) + (host.count || 0))
                 }
