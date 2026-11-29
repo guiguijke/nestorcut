@@ -223,7 +223,9 @@ export function frameIsBetter(a, b) {
  */
 export function lotsFrameClasses(frame, classes, currentOf) {
     if (!frame || !Number.isFinite(frame.lots)) return []
-    return classes.filter((cls) => frameIsBetter(frame, currentOf(cls)))
+    // Une image à lots est le résultat d'UN sens : sa classe propre et la meilleure globale,
+    // jamais les autres sens (sinon les trois cartes montreraient la même disposition).
+    return classes.filter((cls) => (cls === 'best' || cls === frame.bias) && frameIsBetter(frame, currentOf(cls)))
 }
 
 /**

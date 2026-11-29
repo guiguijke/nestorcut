@@ -363,14 +363,15 @@ describe('vue en direct : chaque sens garde sa meilleure image à lots', () => {
     const classes = ['left', 'bottom', 'balanced', 'best']
 
     it('une image finale à lots ne remplace jamais une classe qui en a plus', () => {
-        const champs = { left: f(60, 'left'), bottom: f(54, 'bottom') }
-        // Le sens `bottom` trouve 58 lots : il dépasse sa propre image (54) et celle des classes
-        // sans image, pas le 60 de `left`.
-        expect(lotsFrameClasses(f(58, 'bottom'), classes, (c) => champs[c])).toEqual(['bottom', 'balanced', 'best'])
-        // 61 lots : toutes les classes passent.
-        expect(lotsFrameClasses(f(61, 'balanced'), classes, (c) => champs[c])).toEqual(classes)
-        // 50 lots : seules les classes encore vides la prennent.
-        expect(lotsFrameClasses(f(50, 'bottom'), classes, (c) => champs[c])).toEqual(['balanced', 'best'])
+        const champs = { left: f(60, 'left'), bottom: f(54, 'bottom'), best: f(60, 'left') }
+        // Le sens `bottom` trouve 58 lots : il dépasse sa propre image (54) ; la classe
+        // `balanced` (autre sens) ne la prend jamais, `best` (60 de `left`) non plus.
+        expect(lotsFrameClasses(f(58, 'bottom'), classes, (c) => champs[c])).toEqual(['bottom'])
+        // (la classe `best` garde le 60 de `left` : 58 ne la bat pas)
+        // 61 lots du sens `balanced` : sa classe et la meilleure globale, pas `left` ni `bottom`.
+        expect(lotsFrameClasses(f(61, 'balanced'), classes, (c) => champs[c])).toEqual(['balanced', 'best'])
+        // 50 lots de `bottom` (déjà 54) : aucune classe ne la prend.
+        expect(lotsFrameClasses(f(50, 'bottom'), classes, (c) => champs[c])).toEqual([])
     })
     it("une image sans lots n'est pas concernée", () => {
         expect(lotsFrameClasses(bpp({ stage: 'final' }), classes, () => null)).toEqual([])

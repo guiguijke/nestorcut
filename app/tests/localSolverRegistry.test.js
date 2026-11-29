@@ -288,6 +288,25 @@ describe('localSolverRegistry : remplissage maximum', () => {
         await new Promise((r) => setTimeout(r, 40))
     })
 
+    it("la ligne du remplissage maximum disparaît à la finalisation", async () => {
+        let emit
+        let release
+        const gate = new Promise((r) => { release = r })
+        const mod = await freshRegistry(async (slug, opts) => {
+            emit = opts.onLive
+            await gate
+            return { ok: true }
+        })
+        mod.ensureJob(job('jf'), { projectSlug: 'pf', maxConcurrent: 1 })
+        await new Promise((r) => setTimeout(r, 10))
+        emit({ type: 'progress', stage: 'maxfill', lots: 60, cible: 61, phase: 'search' })
+        expect(mod.progressFor('pf').maxFill).toMatchObject({ lots: 60, cible: 61 })
+        emit({ type: 'layout', stage: 'finalizing' })
+        expect(mod.progressFor('pf').maxFill).toBeNull()
+        release()
+        await new Promise((r) => setTimeout(r, 20))
+    })
+
     it('une image finale à moins de lots ne remplace pas la meilleure', async () => {
         let emit
         let release
@@ -300,8 +319,13 @@ describe('localSolverRegistry : remplissage maximum', () => {
         mod.ensureJob(job('jl'), { projectSlug: 'pl', maxConcurrent: 1 })
         await new Promise((r) => setTimeout(r, 10))
         emit(lotsFrame(60, 'bottom'))
+        // Le sens `left` n'a encore aucune image : la sienne passe, sous la meilleure globale,
+        // pour que sa carte la montre.
         emit(lotsFrame(54, 'left'))
-        expect(mod.progressFor('pl').frame.lots).toBe(60)
+        expect(mod.progressFor('pl').frame).toMatchObject({ lots: 54, bias: 'left' })
+        // Mais une image qui ne bat pas celle de son propre sens est ignorée.
+        emit(lotsFrame(50, 'left'))
+        expect(mod.progressFor('pl').frame.lots).toBe(54)
         emit(lotsFrame(61, 'balanced'))
         expect(mod.progressFor('pl').frame.lots).toBe(61)
         // Une image finale sans lots (job ordinaire) remplace toujours : le comportement d'avant.

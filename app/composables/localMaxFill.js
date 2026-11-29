@@ -653,11 +653,13 @@ function forwardLive(ctx, st, k, evt) {
 
 /** Nouveau meilleur résultat complet d'un sens ; image finale si l'écran gagne des lots (piège 7). */
 function noteBest(ctx, st, alt, lots) {
+    const ownBefore = st.bestLots
     st.best = alt
     st.bestLots = lots
     ctx.bestLots.set(st.bias, lots)
-    if (!ctx.onLive || ctx.cancelled || !(lots > ctx.displayedLots) || !placedTotal(alt)) return
-    ctx.displayedLots = lots
+    // Une image finale par progrès d'un sens : chaque carte de la vue garde SON meilleur résultat.
+    if (!ctx.onLive || ctx.cancelled || !(lots > ownBefore) || !placedTotal(alt)) return
+    ctx.displayedLots = Math.max(ctx.displayedLots, lots)
     ctx.onLive(finalFrame(ctx.payload, alt, { lots, bias: st.bias, worker: st.index }))
 }
 

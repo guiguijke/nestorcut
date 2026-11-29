@@ -143,3 +143,12 @@ export function maxFillLines(mf, { t, tp, nameOf }) {
     if (mf.ceilingHit === true) out.push({ kind: 'ceiling', text: t('report.maxFillCeiling') })
     return out
 }
+
+/** Slugs de toutes les fiches nommées par un rapport de lots (cochées et fixes) et par le plan du builder. */
+export function maxFillSlugs(reportMaxFill, payloadMaxFill = null) {
+    return [
+        ...(reportMaxFill?.fiches || []).map((f) => f?.slug),
+        ...(reportMaxFill?.fixes || []).map((f) => f?.slug),
+        ...(payloadMaxFill?.fiches || []).map((f) => f?.slug),
+    ].filter(Boolean)
+}

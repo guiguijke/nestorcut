@@ -259,11 +259,17 @@ describe('trois sens', () => {
                 },
             },
         })
+        const live = []
         const out = await runMaxFill('job-3d', payload, {
-            runPool: engine.runPool, now: () => 0, walks: 8, concurrency: 4,
+            runPool: engine.runPool, now: () => 0, walks: 8, concurrency: 4, onLive: (e) => live.push(e),
         })
         expect(out.ok).toBe(true)
         expect(out.result.alternatives.map((a) => a.bias)).toEqual(['left', 'bottom', 'balanced'])
+        // Chaque sens livre SA meilleure image à la vue, même quand un autre sens a déjà autant de lots.
+        const finals = live.filter((e) => e.stage === 'final' && e.lots != null)
+        for (const bias of ['left', 'bottom', 'balanced']) {
+            expect(Math.max(...finals.filter((e) => e.bias === bias).map((e) => e.lots))).toBe(60)
+        }
         // Un seul essai N = 0, pour tous les sens, à la forme du pool d'aujourd'hui.
         const zero = engine.calls.filter((c) => c.stage === 'zero')
         expect(zero).toHaveLength(1)

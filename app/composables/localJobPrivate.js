@@ -36,6 +36,7 @@ import { serverRefusalCode } from '~/utils/failureReason'
 import { liveShapeFields, withLiveShapes } from '~~/app/utils/sheetDraw.js'
 import { liveFormatFields } from '~~/app/utils/liveSheetFormats.js'
 import { perimeterSplitOf } from '~~/app/utils/sheetShape.js'
+import { maxFillSlugs } from '~~/app/utils/maxFillReport.js'
 
 /**
  * Lot J4 : un `.job` SheetCam par tôle pour chaque alternative AFFICHÉE ; MUTE
@@ -1053,6 +1054,9 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             const used = new Set([
                 ...(alt.positions || []).flatMap((s) => s.rows.map((r) => r.fileSlug)),
                 ...(alt.svgSlugs || []).flatMap((l) => l || []),
+                // Remplissage maximum : toute fiche nommée par le rapport des lots (même à 0 pièce
+                // posée) garde son nom dans le record.
+                ...maxFillSlugs(alt.report?.maxFill, payload?.maxFill),
             ])
             const names = Object.fromEntries([...used].filter((k) => fileNames[k]).map((k) => [k, fileNames[k]]))
             if (Object.keys(names).length) alt.fileNames = names

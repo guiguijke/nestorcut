@@ -264,6 +264,14 @@ describe('buildReportPdfModel : remplissage maximum', () => {
         expect(m.notes).toEqual(expect.arrayContaining(['report.text.maxFill{"text":"3 lots : 3 A"}', 'Quantités fixes : 1 B, toutes placées']))
     })
 
+    it("« posées / demandées » suit l'option montrée, pas les scalaires de l'option 1", () => {
+        const opt2 = { ...maxFill, lots: 2, fiches: [{ slug: 'a', proportion: 1, posees: 2, enPlus: 0 }] }
+        const m = buildReportPdfModel(input({ report: { unplaced: 0, maxFill: opt2 }, requested: 194, placed: 194 }))
+        const fig = m.figures.find((f) => f.label.includes('fig.placed'))
+        expect(fig.value).toBe('3 / 3')
+        expect(m.figures.some((f) => f.label.includes('fig.unplaced'))).toBe(false)
+    })
+
     it('sans remplissage maximum : rien de plus, le tableau lit les fiches comme avant', () => {
         const m = buildReportPdfModel(input())
         expect(m.notes.some((n) => n.includes('maxFill'))).toBe(false)

@@ -128,6 +128,8 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 }
                 if (evt.stage === 'finalizing') {
                     j.phase = 'finalizing'
+                    // plus d'essai en cours : la ligne du remplissage maximum disparaît
+                    j.maxFill = null
                     if (j.frame) j.frame = { ...j.frame, stage: 'finalizing' }
                     return
                 }
@@ -142,7 +144,19 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 // classé (c'est lui que le modal va afficher en option 1).
                 // Remplissage maximum : entre deux images finales qui portent des lots, celle
                 // qui en a le plus reste (l'écran ne recule pas, piège 7).
+                // Chaque sens garde sa meilleure image : une image à lots passe si elle bat
+                // l'image de son propre sens, même sous la meilleure globale (la vue range
+                // chaque image dans sa classe).
                 const lotsCompared = evt.lots != null && j.frame?.lots != null
+                if (evt.lots != null && evt.bias) {
+                    j.dirFrames = j.dirFrames || {}
+                    const own = j.dirFrames[evt.bias]
+                    if (!own || liveFrameBetter(evt, own)) {
+                        j.dirFrames[evt.bias] = evt
+                        j.frame = evt
+                    }
+                    return
+                }
                 if ((evt.stage === 'final' && !lotsCompared) || !j.frame || liveFrameBetter(evt, j.frame)) j.frame = evt
             },
         })
@@ -220,6 +234,8 @@ export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
         existing.phase = 'queued'
         existing.result = null
         existing.frame = null
+        existing.maxFill = null
+        existing.dirFrames = null
         existing.evals = null
         existing.zone = null
         existing.error = null

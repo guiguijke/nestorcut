@@ -344,3 +344,12 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
         expect(alt.report.maxFill).toMatchObject({ lots: 0, fixedIncomplete: true })
     })
 })
+
+describe('maxFillSlugs : noms des fiches du rapport des lots', () => {
+    it('cochées (même à 0 posée), fixes et plan du builder, sans doublon ni vide', async () => {
+        const { maxFillSlugs } = await import('../utils/maxFillReport')
+        const report = { fiches: [{ slug: 'a', posees: 0 }, { slug: 'b', posees: 0 }], fixes: [{ slug: 'c' }, {}] }
+        expect(new Set(maxFillSlugs(report, { fiches: [{ slug: 'a' }] }))).toEqual(new Set(['a', 'b', 'c']))
+        expect(maxFillSlugs(undefined, null)).toEqual([])
+    })
+})

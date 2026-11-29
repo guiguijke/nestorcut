@@ -136,8 +136,15 @@ export function buildReportPdfModel(input) {
     const cutComplete = sheetCount > 0 && cutKnown === sheetCount
 
     // ---- chiffres clés ---------------------------------------------------------
-    const placed = Number(inp.placed) || 0
-    const requested = Number(inp.requested) || 0
+    // Remplissage maximum : chaque option livre ses propres lots, donc son propre posé. Les
+    // scalaires du job (`inp.placed`) sont ceux de l'option 1 : on lit le rapport de l'option montrée.
+    const mf = report?.maxFill
+    const mfPlaced = mf
+        ? (mf.fiches || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
+            + (mf.fixes || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
+        : null
+    const placed = mf ? mfPlaced : (Number(inp.placed) || 0)
+    const requested = mf ? mfPlaced + (Number(mf.unplaced) || 0) : (Number(inp.requested) || 0)
     const unplaced = Math.max(Number(report?.unplaced) || 0, requested - placed, 0)
     const figures = []
     figures.push({ label: t('reportPdf.fig.placed'), value: `${placed} / ${requested}` })
