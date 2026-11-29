@@ -15,10 +15,13 @@ import { buildLocalPayload } from '../composables/localPayloadBuilder'
 import { applyHoleFill, decorateLiveLayout } from '../composables/localBridge'
 import { effectiveWalks } from '../composables/localPool'
 import { engineInstanceOf } from '../utils/sheetHull'
+import { netInflatedArea } from '../utils/maxFillBound'
+import * as BS from './helpers/blockShapes'
 import {
     MAX_FILL_BUDGETS,
     assembleDirections,
     buildTopUp,
+    expandBlocks,
     isComplete,
     lotsOf,
     mapIdsBack,
@@ -30,6 +33,7 @@ import {
     renumberSubRun,
     runMaxFill,
     searchBudgetSec,
+    topUpLots,
     trialDemands,
     trimToLots,
 } from '../composables/localMaxFill'
@@ -1013,5 +1017,450 @@ describe('marque d\'annulation du pool', () => {
         await expect(runPool('job-mark-mf3', payload, { walks: 1, concurrency: 1 })).resolves.toEqual({ ok: false, error: 'cancelled' })
         await expect(runPool('job-mark', payload, { walks: 1, concurrency: 1 })).resolves.toEqual({ ok: false, error: 'cancelled' })
         expect(spawned).toHaveLength(0)
+    })
+})
+
+// ---------------------------------------------------------------------------
+// Les trous remplis par blocs, lot 2 : l'orchestrateur déplie chaque hôte fermé
+// en hôte + pièces de son gabarit, juste après chaque sous-calcul. Formes de
+// synthèse : carré 100 x 100 centré à trou r 35 (H), éventail de 90 degrés de
+// rayon 28 (F, boîte 40 x 28), carré de 50 trop grand pour le trou (Q).
+// ---------------------------------------------------------------------------
+describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
+    const { fan, holedSquare, square, openHoles, S1000 } = BS
+    const OWNER = (pf = 5) => [holedSquare('h', 1, { ratio: 1 }), fan('f', pf, { ratio: pf })]
+    const FIXED_HOST = () => [holedSquare('h', 3), fan('f', 5, { ratio: 5 }), square('q', 1, 50, { ratio: 1 })]
+    const HF = { 0: 'H', 1: 'F', 2: 'Q' }
+
+    async function blockPayload(files, { exact = false, nUb = null } = {}) {
+        const { payload } = await buildLocalPayload({
+            files,
+            params: { sheets: S1000, space: 2, maxFill: { exact }, directions: ['left'] },
+            profile: { timeBudgetSec: 600 },
+        }, { openHoles })
+        if (nUb != null) payload.maxFill.nUb = nUb
+        return payload
+    }
+
+    const KINDS = { '100x100': 'H', '40x28': 'F', '220x100': 'H2', '50x50': 'Q' }
+    function blockKind(item) {
+        const pts = item.shape.data
+        const xs = pts.map((p) => p[0])
+        const ys = pts.map((p) => p[1])
+        const key = `${Math.round(Math.max(...xs) - Math.min(...xs))}x${Math.round(Math.max(...ys) - Math.min(...ys))}`
+        return KINDS[key] || key
+    }
+
+    /** Faux `runPool` des blocs : `answer(call)` rend la réponse ; un appel connaît ses formes et leurs ids. */
+    function blockEngine(answer) {
+        const calls = []
+        async function runPool(slug, payload, opts = {}) {
+            const items = payload.instance.items
+            const kinds = items.map(blockKind)
+            const idOf = Object.fromEntries(items.map((it, i) => [kinds[i], it.id]))
+            const demand = Object.fromEntries(items.map((it, i) => [kinds[i], it.demand]))
+            const run = payload.maxFillRun || {}
+            const call = { slug, payload, opts, stage: run.stage, n: run.n ?? null, demand, kinds, idOf }
+            calls.push(call)
+            await Promise.resolve()
+            return answer(call)
+        }
+        return { runPool, calls }
+    }
+
+    /** Réponse du moteur : poses [forme, rot, x, y] (une tôle) ou tôles { container_id, placed }. */
+    const reply = (poses, idOf, { unplaced = 0, bias = 'left' } = {}) => {
+        const layouts = poses.length && poses[0].placed ? poses : [{ container_id: 0, placed: poses }]
+        return { ok: true, result: { problem: 'bpp', alternatives: [altOf(layouts, idOf, { bias, unplaced })] } }
+    }
+    /** n poses de la forme `k`, rangées 8 par ligne au pas de 110 mm à partir de `y0`. */
+    const grid = (k, n, y0 = 60) => Array.from({ length: n }, (_, i) => [k, 0, 60 + (i % 8) * 110, y0 + Math.floor(i / 8) * 110])
+    const P = (id, x, y, rotation = 0) => ({ item_id: id, transformation: { rotation, translation: [x, y] } })
+    const space = (payload) => payload.engineConfig.min_item_separation
+    const areaOf = (payload, id) => netInflatedArea(payload.maxFill.closedOuterById[String(id)], [], space(payload))
+    const usableOf = (payload) => payload.instance.bins.reduce((n, b) => {
+        const xs = b.shape.data.outer.map((p) => p[0])
+        const ys = b.shape.data.outer.map((p) => p[1])
+        return n + (Math.max(...xs) - Math.min(...xs) - space(payload)) * (Math.max(...ys) - Math.min(...ys) - space(payload)) * b.stock
+    }, 0)
+    const allPlaced = (alt) => alt.solution.layouts.flatMap((l) => l.placed_items)
+
+    describe('maxFillPlan et demandes d\'un essai', () => {
+        it('maxFillPlan : blocs lus, plafond en pièces livrées (1 pour 1, gabarit de 4 : 2 000 lots)', async () => {
+            const plan = maxFillPlan(await blockPayload(OWNER(1)))
+            expect(plan.blocks).toHaveLength(1)
+            const b = plan.blockOf.get(0)
+            expect(b.hostId).toBe(0)
+            expect(b.fills).toHaveLength(4)
+            expect(b.fills.every((f) => f.itemId === 1)).toBe(true)
+            expect(b.fills.map((f) => f.rot).sort((x, y) => x - y)).toEqual([0, 90, 180, 270])
+            expect(plan.maxLots).toBe(2000)
+            // Proportion exacte : jamais plus que la demande, la somme des proportions (gabarit d'une pièce).
+            const exact = maxFillPlan(await blockPayload(OWNER(1), { exact: true }))
+            expect(exact.blockOf.get(0).fills).toHaveLength(1)
+            expect(exact.maxLots).toBe(5000)
+        })
+
+        it('trialDemands, cas du propriétaire : N = 10, 10 hôtes et 10 éventails dehors, dans les deux modes', async () => {
+            for (const exact of [false, true]) {
+                const plan = maxFillPlan(await blockPayload(OWNER(), { exact }))
+                expect(plan.blockOf.get(0).fills).toHaveLength(4)
+                expect([...trialDemands(plan, 10)]).toEqual([[0, 10], [1, 10]])
+            }
+        })
+
+        it('proportion 1 pour 2 : aucun éventail dehors (gabarit de 4 hors exact, de 2 en exact)', async () => {
+            for (const [exact, k] of [[false, 4], [true, 2]]) {
+                const plan = maxFillPlan(await blockPayload(OWNER(2), { exact }))
+                expect(plan.blockOf.get(0).fills).toHaveLength(k)
+                expect([...trialDemands(plan, 10)]).toEqual([[0, 10], [1, 0]])
+            }
+        })
+
+        it('hôte fixe F = 3, gabarit de 4, éventail coché à 5 : 13 éventails dehors à N = 5, aucun à N = 2', async () => {
+            // Q (50 x 50, coché à 1) ne tient pas dans le trou ; deux fiches cochées gardent la proportion 5.
+            const plan = maxFillPlan(await blockPayload(FIXED_HOST()))
+            expect(plan.blockOf.get(0).fills).toHaveLength(4)
+            expect([...trialDemands(plan, 5)]).toEqual([[0, 3], [1, 13], [2, 5]])
+            expect([...trialDemands(plan, 2)]).toEqual([[0, 3], [1, 0], [2, 2]])
+            // Pièces livrées : 3 hôtes x 4 pièces de trou s'ajoutent à la part fixe.
+            expect(plan.maxLots).toBe(Math.floor((10000 - 3 - 12) / 6))
+        })
+
+        it('témoin, sans bloc (hôte coché, éventail fixe) : demandes, plafond et recharge d\'aujourd\'hui', async () => {
+            const payload = await blockPayload([holedSquare('h', 1, { ratio: 1 }), fan('f', 4)])
+            const plan = maxFillPlan(payload)
+            expect(payload.maxFill.blocks).toBeUndefined()
+            expect([...trialDemands(plan, 7)]).toEqual([[0, 7], [1, 4]])
+            expect(plan.maxLots).toBe(10000 - 4)
+            // La recharge compte toute pièce posée, même celle que le moteur a logée dans un trou ouvert.
+            const base = { solution: { layouts: [{ container_id: 0, placed_items: [P(0, 500, 500), P(1, 500, 500), P(1, 100, 900)] }] } }
+            const expected = Math.max(2, Math.ceil((usableOf(payload) - areaOf(payload, 0) - 2 * areaOf(payload, 1)) / areaOf(payload, 0)) + 2)
+            expect(topUpLots(payload, plan, base, plan.fiches)).toBe(expected)
+            const tu = buildTopUp(payload, base, plan, plan.fiches)
+            expect([...tu.demands]).toEqual([[0, expected]])
+        })
+    })
+
+    describe('dépliage', () => {
+        it('expandBlocks : hôte fermé posé à (90°, (500 ; 300)) : l\'hôte, puis ses 4 éventails à (90 + r) mod 360, R(90°)·(lx, ly) + t', async () => {
+            const plan = maxFillPlan(await blockPayload(OWNER()))
+            const raw = {
+                seed: '7', bias: 'left', cost_detail: { unplaced: 0 },
+                solution: { layouts: [{ container_id: 0, placed_items: [P(0, 500, 300, 90)] }] },
+            }
+            const out = expandBlocks(raw, plan)
+            const placed = out.solution.layouts[0].placed_items
+            expect(placed.map((p) => p.item_id)).toEqual([0, 1, 1, 1, 1])
+            plan.blockOf.get(0).fills.forEach((f, i) => {
+                const p = placed[i + 1]
+                expect(p.transformation.rotation).toBe((90 + f.rot) % 360)
+                expect(p.transformation.translation[0]).toBeCloseTo(500 - f.ly, 9)
+                expect(p.transformation.translation[1]).toBeCloseTo(300 + f.lx, 9)
+                expect(p._block).toEqual({ host: 0, role: 'fill' })
+            })
+            expect(new Set(placed.slice(1).map((p) => p.transformation.rotation))).toEqual(new Set([0, 90, 180, 270]))
+            expect(out).toMatchObject({ seed: '7', bias: 'left', cost_detail: { unplaced: 0 } })
+            // L'alternative brute reste intacte.
+            expect(raw.solution.layouts[0].placed_items).toHaveLength(1)
+        })
+
+        it('deux trous (lx = ±55), plusieurs tôles : chaque pièce dans la tôle de son hôte, juste après lui', async () => {
+            const two = BS.file('h2', 1, BS.centered(220, 100), { ratio: 1 }, [BS.circle(-55, 0, 35), BS.circle(55, 0, 35)])
+            const plan = maxFillPlan(await blockPayload([two, fan('f', 8, { ratio: 8 })]))
+            const fills = plan.blockOf.get(0).fills
+            expect(fills).toHaveLength(8)
+            expect(new Set(fills.map((f) => Math.sign(Math.round(f.lx))))).toEqual(new Set([-1, 1]))
+            const raw = { solution: { layouts: [
+                { container_id: 0, placed_items: [P(1, 900, 900)] },
+                { container_id: 0, placed_items: [P(1, 50, 50), P(0, 400, 200, 270)] },
+            ] } }
+            const out = expandBlocks(raw, plan)
+            expect(out.solution.layouts[0].placed_items).toHaveLength(1)
+            const second = out.solution.layouts[1].placed_items
+            expect(second.map((p) => p.item_id)).toEqual([1, 0, ...fills.map(() => 1)])
+            fills.forEach((f, i) => {
+                const p = second[i + 2]
+                // R(270°) : (x, y) -> (y, -x).
+                expect(p.transformation.rotation).toBe((270 + f.rot) % 360)
+                expect(p.transformation.translation[0]).toBeCloseTo(400 + f.ly, 9)
+                expect(p.transformation.translation[1]).toBeCloseTo(200 - f.lx, 9)
+                expect(p._block).toEqual({ host: 1, role: 'fill' })
+            })
+        })
+
+        it('runSub : un essai est jugé sur les poses brutes (pièces du dehors absentes ou hôte manquant : raté)', async () => {
+            const payload = await blockPayload(OWNER(), { nUb: 10 })
+            const engine = blockEngine((c) => {
+                if (c.stage === 'topUp') return reply([], c.idOf)
+                const n = c.n
+                // Le faux moteur ne dit rien des pièces manquantes (unplaced 0) : seuls les comptes jugent.
+                if (n <= 11) return reply([...grid('H', n), ...grid('F', n, 1200)], c.idOf)
+                if (n === 12) return reply([...grid('H', n - 1), ...grid('F', 16, 1200)], c.idOf)
+                return reply(grid('H', n), c.idOf)
+            })
+            const out = await runMaxFill('job-raw', payload, { runPool: engine.runPool, now: () => 0 })
+            expect(engine.calls[0].demand).toEqual({ H: 10, F: 10 })
+            const trials = out.result.alternatives[0].maxFill.search.filter((s) => s.stage === 'trial').map((s) => [s.n, s.complete])
+            // 13 : 13 hôtes et aucun éventail dehors, alors que les 52 éventails dépliés couvriraient la demande.
+            expect(trials).toEqual([[13, false], [11, true], [12, false]])
+            expect(out.result.alternatives[0].maxFill.lots).toBe(11)
+            expect(byKind(out.result.alternatives[0], HF)).toEqual({ H: 11, F: 55 })
+        })
+
+        it('image de l\'étape 1 : ids du constructeur et 4 éventails par hôte (1 pour 2, éventail retiré, ids décalés)', async () => {
+            const payload = await blockPayload([fan('f', 2, { ratio: 2 }), holedSquare('h', 1, { ratio: 1 })], { nUb: 2 })
+            const plan = maxFillPlan(payload)
+            expect(plan.blockOf.get(1).fills.every((f) => f.itemId === 0)).toBe(true)
+            const engine = blockEngine((c) => {
+                if (c.stage === 'step1') {
+                    // L'éventail est à 0 : seul l'hôte reste, renuméroté 0.
+                    expect(c.kinds).toEqual(['H'])
+                    c.opts.onLive({ type: 'layout', bias: 'left', feasible: true, items: [[0, 0, 90, 500, 300], [0, 1, 0, 200, 200]] })
+                    return reply([{ container_id: 0, placed: [['H', 90, 500, 300]] }, { container_id: 0, placed: [['H', 0, 200, 200]] }], c.idOf)
+                }
+                if (c.stage === 'trial') return reply(grid('H', 2), c.idOf, { unplaced: 1 })
+                return reply([], c.idOf)
+            })
+            const live = []
+            await runMaxFill('job-live', payload, { runPool: engine.runPool, now: () => 0, onLive: (e) => live.push(e) })
+            const frame = live.find((e) => e.type === 'layout' && e.stage !== 'final')
+            expect(frame.worker).toBe(0)
+            expect(frame.items.filter((it) => it[0] === 1).map((it) => it.slice(1))).toEqual([[0, 90, 500, 300], [1, 0, 200, 200]])
+            for (const rank of [0, 1]) {
+                const fans = frame.items.filter((it) => it[0] === 0 && it[1] === rank)
+                expect(fans).toHaveLength(4)
+                const h = rank === 0 ? 90 : 0
+                expect(new Set(fans.map((it) => it[2]))).toEqual(new Set(plan.blockOf.get(1).fills.map((f) => (h + f.rot) % 360)))
+            }
+            // Ordre : chaque hôte suivi de ses pièces de trou.
+            expect(frame.items.map((it) => it[0])).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+        })
+    })
+
+    describe('trimToLots avec blocs', () => {
+        it('170 hôtes, 168 éventails libres, 169 lots : un hôte retiré avec 3 de ses éventails, le 4e reste', async () => {
+            const plan = maxFillPlan(await blockPayload(OWNER()))
+            const hosts = (n, y) => Array.from({ length: n }, (_, i) => P(0, 60 + (i % 8) * 110, y + Math.floor(i / 8) * 110))
+            const fans = (n) => Array.from({ length: n }, (_, i) => P(1, 30 + (i % 30) * 30, 1900))
+            const raw = { cost_detail: { unplaced: 3 }, solution: { layouts: [
+                { container_id: 0, placed_items: [...hosts(100, 60), ...fans(100)] },
+                { container_id: 0, placed_items: [...hosts(69, 60), P(0, 9000, 9000), ...fans(68)] },
+            ] } }
+            const alt = expandBlocks(raw, plan)
+            expect(lotsOf(placedCounts(alt), plan)).toBe(169)
+            const t = trimToLots(alt, 169, plan)
+            const c = placedCounts(t)
+            expect([c.get(0), c.get(1)]).toEqual([169, 845])
+            const near = allPlaced(t).filter((p) => Math.abs(p.transformation.translation[0] - 9000) < 1)
+            expect(near.map((p) => p.item_id)).toEqual([1])
+            expect(near[0]._block.host).toBeNull()
+            // Les autres pièces de trou désignent toujours leur hôte, dans leur tôle.
+            for (const l of t.solution.layouts) {
+                for (const p of l.placed_items) {
+                    if (p._block && p._block.host != null) expect(l.placed_items[p._block.host].item_id).toBe(0)
+                }
+            }
+            expect(t.cost_detail.unplaced).toBe(0)
+        })
+
+        it('ordre : hôtes en trop avec leurs pièces en trop, puis pièces libres ; la tôle vidée est retirée', async () => {
+            const plan = maxFillPlan(await blockPayload(OWNER()))
+            const loose = (n) => Array.from({ length: n }, (_, j) => P(1, 100 + 50 * j, 600))
+            const raw = { solution: { layouts: [
+                { container_id: 0, placed_items: [P(0, 100, 100), P(0, 210, 100), P(0, 320, 100), ...loose(4)] },
+                { container_id: 0, placed_items: [P(0, 100, 100), ...loose(2)] },
+            ] } }
+            const alt = expandBlocks(raw, plan)
+            expect(lotsOf(placedCounts(alt), plan)).toBe(4)
+            const t = trimToLots(alt, 2, plan)
+            expect(t.layout_count).toBe(1)
+            expect(t.solution.layouts).toHaveLength(1)
+            const placed = t.solution.layouts[0].placed_items
+            expect(placed.map((p) => p.item_id)).toEqual([0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1])
+            // Les deux pièces libres gardées sont les premières.
+            expect(placed.slice(-2).map((p) => p.transformation.translation[0])).toEqual([100, 150])
+            expect(placed.slice(-2).every((p) => !p._block)).toBe(true)
+        })
+
+        it('ordre : les pièces libres partent avant les pièces de trou (le trou reste en partie vide)', async () => {
+            const plan = maxFillPlan(await blockPayload(OWNER(3)))
+            expect(plan.blockOf.get(0).fills).toHaveLength(4)
+            const raw = { solution: { layouts: [
+                { container_id: 0, placed_items: [P(0, 100, 100), P(1, 500, 500)] },
+                { container_id: 0, placed_items: [P(0, 100, 100), P(1, 500, 500)] },
+            ] } }
+            const alt = expandBlocks(raw, plan)
+            expect(lotsOf(placedCounts(alt), plan)).toBe(2)
+            const t = trimToLots(alt, 2, plan)
+            expect(t.solution.layouts.map((l) => l.placed_items.map((p) => p.item_id))).toEqual([[0, 1, 1, 1, 1], [0, 1, 1]])
+            expect(allPlaced(t).every((p) => p.item_id === 0 || p._block)).toBe(true)
+            const c = placedCounts(t)
+            expect([c.get(0), c.get(1)]).toEqual([2, 6])
+        })
+    })
+
+    describe('recharge avec blocs', () => {
+        it('hôte encore posable, 1 pour 2 : l\'hôte à L lots, les éventails à ⌈aire libre / aire⌉ + 2, trous non déduits', async () => {
+            const payload = await blockPayload(OWNER(2))
+            const plan = maxFillPlan(payload)
+            const raw = { solution: { layouts: [{ container_id: 0, placed_items: [
+                ...Array.from({ length: 10 }, (_, i) => P(0, 60 + (i % 8) * 110, 60 + Math.floor(i / 8) * 110)),
+                P(1, 100, 1500), P(1, 150, 1500), P(1, 200, 1500),
+            ] }] } }
+            const base = expandBlocks(raw, plan)
+            const free = usableOf(payload) - 10 * areaOf(payload, 0) - 3 * areaOf(payload, 1)
+            const L = Math.max(2, Math.ceil(free / (areaOf(payload, 0) + 2 * areaOf(payload, 1))) + 2)
+            // Les 40 éventails des trous ne comptent pas dans l'aire posée.
+            expect(topUpLots(payload, plan, base, plan.fiches)).toBe(L)
+            expect(topUpLots(payload, plan, raw, plan.fiches)).toBe(L)
+            const tu = buildTopUp(payload, base, plan, plan.fiches)
+            expect(tu.demands.get(0)).toBe(L)
+            expect(tu.demands.get(1)).toBe(Math.ceil(free / areaOf(payload, 1)) + 2)
+            expect(tu.demands.get(1)).toBeGreaterThan(2 * L)
+            // L'hôte part fermé, sans trou pour le moteur ; les poses posées deviennent des trous de la tôle (pas les nichées).
+            expect(tu.payload.instance.items[0].shape.data).toHaveLength(5)
+            expect(tu.payload.engineConfig.raw_holes).toBeUndefined()
+            expect(tu.payload.instance.bins[0].shape.data.inner).toHaveLength(13)
+        })
+
+        it('place sous le plafond de 10 000 : un hôte fermé y compte 5 (1 + ses 4 pièces de trou), ses pièces ensuite', async () => {
+            const payload = await blockPayload(OWNER(2))
+            payload.instance.bins[0].stock = 100
+            const plan = maxFillPlan(payload)
+            const total = 10000 - 12
+            const layouts = Array.from({ length: 10 }, (_, r) => ({
+                container_id: 0,
+                placed_items: Array.from({ length: Math.ceil(total / 10) - (r < 2 ? 1 : 0) }, (_, i) => P(1, 30 + (i % 30) * 30, 30 + Math.floor(i / 30) * 40)),
+            }))
+            const base = { solution: { layouts } }
+            expect(allPlaced(base)).toHaveLength(total)
+            const tu = buildTopUp(payload, base, plan, plan.fiches)
+            // 12 places : 2 lots x 5 pièces livrées, puis 2 éventails libres.
+            expect([...tu.demands]).toEqual([[0, 2], [1, 2]])
+        })
+
+        it('item_unplaceable:<hôte> retire la fiche de l\'hôte ; la relance demande les éventails libres', async () => {
+            const payload = await blockPayload(OWNER(2), { nUb: 4 })
+            const engine = blockEngine((c) => {
+                if (c.stage === 'step1') return reply(grid('H', 4), c.idOf)
+                if (c.stage === 'trial') return reply(grid('H', 4), c.idOf, { unplaced: 1 })
+                if (c.kinds.includes('H')) return { ok: false, error: `item_unplaceable:${c.idOf.H}: item ${c.idOf.H} does not fit in any empty sheet` }
+                return reply([['F', 0, 100, 1500], ['F', 0, 150, 1500]], c.idOf)
+            })
+            const out = await runMaxFill('job-tu', payload, { runPool: engine.runPool, now: () => 0 })
+            const [first, second] = engine.calls.filter((c) => c.stage === 'topUp')
+            const freeFans = Math.ceil((usableOf(payload) - 4 * areaOf(payload, 0)) / areaOf(payload, 1)) + 2
+            expect(first.kinds).toEqual(['H', 'F'])
+            expect(first.demand.F).toBe(freeFans)
+            expect(first.demand.H).toBeGreaterThan(0)
+            expect(second.kinds).toEqual(['F'])
+            expect(second.demand.F).toBe(freeFans)
+            const alt = out.result.alternatives[0]
+            expect(alt.maxFill.topUp).toEqual({ status: 'done', added: 2, dropped: ['h'] })
+            expect(byKind(alt, HF)).toEqual({ H: 4, F: 18 })
+        })
+    })
+
+    describe('résultat de runMaxFill', () => {
+        it('aucune marque _block ; les comptes et les images finales comptent les éventails des trous', async () => {
+            const payload = await blockPayload(OWNER(), { nUb: 6 })
+            const engine = blockEngine((c) => {
+                if (c.stage === 'step1') return reply([...grid('H', 6), ...grid('F', 6, 1200)], c.idOf)
+                if (c.stage === 'trial') {
+                    return c.n <= 7
+                        ? reply([...grid('H', c.n), ...grid('F', c.n, 1200)], c.idOf)
+                        : reply([...grid('H', 7), ...grid('F', c.n, 1200)], c.idOf, { unplaced: 1 })
+                }
+                return reply([['F', 0, 100, 1800], ['F', 0, 150, 1800], ['F', 0, 200, 1800]], c.idOf)
+            })
+            const live = []
+            const out = await runMaxFill('job-res', payload, { runPool: engine.runPool, now: () => 0, onLive: (e) => live.push(e) })
+            expect(engine.calls.map((c) => [c.stage, c.n])).toEqual([['step1', 6], ['trial', 8], ['trial', 7], ['topUp', null]])
+            expect(engine.calls[0].demand).toEqual({ H: 6, F: 6 })
+            const alt = out.result.alternatives[0]
+            expect(allPlaced(alt).some((p) => '_block' in p)).toBe(false)
+            expect(byKind(alt, HF)).toEqual({ H: 7, F: 38 })
+            expect(alt.maxFill).toMatchObject({
+                lots: 7,
+                fiches: [
+                    { slug: 'h', proportion: 1, posees: 7, enPlus: 0 },
+                    { slug: 'f', proportion: 5, posees: 38, enPlus: 3 },
+                ],
+                topUp: { status: 'done', added: 3 },
+            })
+            expect(live.filter((e) => e.stage === 'final').map((f) => [f.lots, f.items.length])).toEqual([[6, 36], [7, 42]])
+        })
+
+        it('hôte fixe à gabarit, N = 2 : 0 éventail dehors ; en exact, le résultat noté garde 10 éventails sur les 12 des trous', async () => {
+            const answer = (c) => {
+                if (c.stage === 'step1') return reply([...grid('H', 3), ...grid('Q', c.demand.Q, 1200)], c.idOf)
+                if (c.stage === 'trial') return reply(grid('H', 3), c.idOf, { unplaced: 3 })
+                return reply([], c.idOf)
+            }
+            const exact = blockEngine(answer)
+            const live = []
+            const outX = await runMaxFill('job-fx2', await blockPayload(FIXED_HOST(), { exact: true, nUb: 2 }), {
+                runPool: exact.runPool, now: () => 0, onLive: (e) => live.push(e),
+            })
+            expect(exact.calls[0].kinds).toEqual(['H', 'Q'])
+            expect(exact.calls[0].demand).toEqual({ H: 3, Q: 2 })
+            expect(exact.calls.map((c) => c.stage)).toEqual(['step1', 'trial'])
+            expect(byKind(outX.result.alternatives[0], HF)).toEqual({ H: 3, F: 10, Q: 2 })
+            expect(outX.result.alternatives[0].maxFill).toMatchObject({
+                lots: 2, fiches: [{ slug: 'f', posees: 10, enPlus: 0 }, { slug: 'q', posees: 2, enPlus: 0 }],
+            })
+            expect(live.filter((e) => e.stage === 'final').map((f) => [f.lots, f.items.length])).toEqual([[2, 15]])
+            // Hors exact : les 12 éventails des trous restent, 2 en plus.
+            const free = blockEngine(answer)
+            const out = await runMaxFill('job-f2', await blockPayload(FIXED_HOST(), { nUb: 2 }), { runPool: free.runPool, now: () => 0 })
+            expect(free.calls.map((c) => c.stage)).toEqual(['step1', 'trial', 'topUp'])
+            expect(byKind(out.result.alternatives[0], HF)).toEqual({ H: 3, F: 12, Q: 2 })
+            expect(out.result.alternatives[0].maxFill).toMatchObject({ lots: 2, fiches: [{ slug: 'f', posees: 12, enPlus: 2 }, { slug: 'q', posees: 2 }] })
+        })
+
+        it('essai N = 0 : l\'hôte fixe à gabarit part fermé ; ses pièces de trou sont en plus (retirées en exact)', async () => {
+            const files = FIXED_HOST
+            const answer = (c) => {
+                // L'étape 1 perd un hôte fixe ; les essais ne posent jamais les Q.
+                if (c.stage === 'step1') return reply([...grid('H', 2), ...grid('F', c.demand.F, 600), ...grid('Q', c.demand.Q, 1200)], c.idOf, { unplaced: 1 })
+                if (c.stage === 'zero') return reply(grid('H', 3), c.idOf)
+                if (c.stage === 'trial') return reply(grid('H', 3), c.idOf, { unplaced: c.n })
+                return reply([], c.idOf)
+            }
+            for (const exact of [false, true]) {
+                const payload = await blockPayload(files(), { exact, nUb: 4 })
+                expect(payload.maxFill.blocks[0].fills).toHaveLength(4)
+                const engine = blockEngine(answer)
+                const out = await runMaxFill(`job-z-${exact}`, payload, { runPool: engine.runPool, now: () => 0, walks: 8, concurrency: 1 })
+                const zero = engine.calls.find((c) => c.stage === 'zero')
+                expect(zero.kinds).toEqual(['H'])
+                expect(zero.payload.instance.items.map((i) => [i.id, i.demand, i.shape.data.length])).toEqual([[0, 3, 5]])
+                expect(zero.payload.engineConfig.raw_holes).toBeUndefined()
+                const alt = out.result.alternatives[0]
+                expect(alt.maxFill.lots).toBe(0)
+                expect(byKind(alt, HF)).toEqual(exact ? { H: 3 } : { H: 3, F: 12 })
+                expect(allPlaced(alt).some((p) => '_block' in p)).toBe(false)
+            }
+        })
+
+        it('essai N = 0 qui perd un hôte fixe : résultat partiel livré ; en exact, sans ses pièces de trou', async () => {
+            const answer = (c) => {
+                if (c.stage === 'step1') return reply(grid('H', 2), c.idOf, { unplaced: 5 })
+                if (c.stage === 'zero') return reply(grid('H', 2), c.idOf, { unplaced: 1 })
+                return reply([], c.idOf)
+            }
+            for (const exact of [false, true]) {
+                const engine = blockEngine(answer)
+                const out = await runMaxFill(`job-zp-${exact}`, await blockPayload(FIXED_HOST(), { exact, nUb: 4 }), {
+                    runPool: engine.runPool, now: () => 0, walks: 8, concurrency: 1,
+                })
+                expect(engine.calls.map((c) => c.stage)).toEqual(['step1', 'zero'])
+                const alt = out.result.alternatives[0]
+                expect(alt.maxFill).toMatchObject({ lots: 0, fixedIncomplete: true })
+                expect(byKind(alt, HF)).toEqual(exact ? { H: 2 } : { H: 2, F: 8 })
+                expect(alt.cost_detail.unplaced).toBe(1)
+            }
+        })
     })
 })

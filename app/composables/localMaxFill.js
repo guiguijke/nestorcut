@@ -41,6 +41,13 @@
  * nommés reviennent aux ids de l'instance du CONSTRUCTEUR (que la finalisation
  * passe ensuite par `meta.idMap`). Une tôle s'identifie par son rang dans
  * `layouts`, jamais par `container_id` (pièges 51 et 52).
+ *
+ * Trous remplis par blocs (`payload.maxFill.blocks`) : chaque type d'hôte à
+ * gabarit est FERMÉ dans l'instance du moteur. Juste après chaque sous-calcul,
+ * `runSub` déplie chaque pose d'hôte fermé en hôte + pièces de son gabarit
+ * (`expandBlocks`) : comptes, lots, réduction, images, recharge et assemblage
+ * voient de vraies pièces. Seul le jugement « l'essai a tout posé » lit les
+ * poses brutes (la demande du moteur ne compte pas les pièces des trous).
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
@@ -136,9 +143,38 @@ export function topUpSkipReason(placedCount, space, rules = MAX_FILL_TOPUP_SKIP)
 // ---------------------------------------------------------------------------
 
 /**
+ * Gabarits des hôtes fermés (`payload.maxFill.blocks`, ids de l'instance résolue),
+ * réduits à ceux dont l'hôte et toutes les pièces sont dans l'instance :
+ * `{ hostId, fills: [{ itemId, rot, lx, ly }], k: Map(id de pièce -> nombre dans le gabarit) }`.
+ */
+function readBlocks(mf, present) {
+    const out = []
+    for (const b of Array.isArray(mf?.blocks) ? mf.blocks : []) {
+        const hostId = Number(b?.hostItemId)
+        const fills = (Array.isArray(b?.fills) ? b.fills : []).map((f) => ({
+            itemId: Number(f?.itemId),
+            rot: Number(f?.rot) || 0,
+            lx: Number(f?.lx) || 0,
+            ly: Number(f?.ly) || 0,
+        }))
+        if (!present.has(hostId) || !fills.length || fills.some((f) => !present.has(f.itemId))) continue
+        const k = new Map()
+        for (const f of fills) k.set(f.itemId, (k.get(f.itemId) || 0) + 1)
+        out.push({ hostId, fills, k })
+    }
+    return out
+}
+
+/**
  * Ce que l'orchestrateur lit de `payload.maxFill` et de l'instance : fiches
  * cochées (ids de l'instance résolue), proportion par item, demandes fixes,
- * sens canoniques.
+ * sens canoniques, gabarits des hôtes fermés (`blocks`, `blockOf` : id d'hôte -> gabarit).
+ *
+ * `maxLots` compte les pièces LIVRÉES (plafond de 10 000, plan 3.2) : avec des
+ * blocs et hors exact, un lot livre en plus les pièces des gabarits des hôtes
+ * cochés au-delà de la proportion de leur fiche, et un hôte fixe livre F x son
+ * gabarit. En exact, jamais plus que la demande : la somme des proportions.
+ * Même règle que le constructeur (`nUb`, `ceilingHit`).
  */
 export function maxFillPlan(payload) {
     const mf = payload?.maxFill || {}
@@ -155,8 +191,24 @@ export function maxFillPlan(payload) {
     for (const it of items) if (!propById.has(it.id)) fixed.set(it.id, Math.max(0, Math.trunc(Number(it.demand)) || 0))
     const fixedTotal = [...fixed.values()].reduce((n, d) => n + d, 0)
     const ratioSum = [...propById.values()].reduce((n, p) => n + p, 0)
+    const exact = mf.exact === true
+    const blocks = readBlocks(mf, present)
+    let deliveredRatio = ratioSum
+    let deliveredFixed = fixedTotal
+    if (blocks.length && !exact) {
+        const perFill = new Map()
+        for (const b of blocks) {
+            if (!propById.has(b.hostId)) {
+                deliveredFixed += (fixed.get(b.hostId) || 0) * b.fills.length
+                continue
+            }
+            const ph = propById.get(b.hostId)
+            for (const [id, k] of b.k) perFill.set(id, (perFill.get(id) || 0) + ph * k)
+        }
+        for (const [id, total] of perFill) deliveredRatio += Math.max(0, total - (propById.get(id) || 0))
+    }
     return {
-        exact: mf.exact === true,
+        exact,
         nUb: Math.max(0, Math.trunc(Number(mf.nUb)) || 0),
         ceilingHit: Boolean(mf.ceilingHit),
         single: fiches.length === 1,
@@ -165,17 +217,29 @@ export function maxFillPlan(payload) {
         fixed,
         fixedTotal,
         ratioSum,
-        maxLots: ratioSum > 0 ? Math.max(0, Math.floor((MAX_FILL_TOTAL_CEILING - fixedTotal) / ratioSum)) : 0,
+        maxLots: deliveredRatio > 0 ? Math.max(0, Math.floor((MAX_FILL_TOTAL_CEILING - deliveredFixed) / deliveredRatio)) : 0,
         itemIds: items.map((it) => it.id),
         directions: dirBiases(payload?.engineConfig?.biases),
+        blocks,
+        blockOf: new Map(blocks.map((b) => [b.hostId, b])),
     }
 }
 
-/** Demandes d'un essai à `n` lots : N x proportion par fiche cochée, fiches fixes à leur quantité. */
+/**
+ * Demandes d'un essai à `n` lots : N x proportion par fiche cochée, fiches fixes
+ * à leur quantité. Blocs : une pièce de gabarit n'est demandée dehors qu'à
+ * max(0, N x p_f - somme des H_h x k_hf), H_h = hôtes demandés du type h (N x p_h
+ * s'il est coché, sa quantité s'il est fixe). Même règle dans les deux modes.
+ */
 export function trialDemands(plan, n) {
     const out = new Map()
     for (const id of plan.itemIds) {
         out.set(id, plan.propById.has(id) ? n * plan.propById.get(id) : plan.fixed.get(id) || 0)
+    }
+    for (const b of plan.blocks || []) {
+        const hosts = out.get(b.hostId) || 0
+        if (!(hosts > 0)) continue
+        for (const [id, k] of b.k) if (out.has(id)) out.set(id, Math.max(0, out.get(id) - hosts * k))
     }
     return out
 }
@@ -235,6 +299,79 @@ export function mapPlacementsBack(alt, toResolved) {
     return { ...alt, solution: { ...(alt?.solution || {}), layouts } }
 }
 
+const normDeg = (deg) => ((deg % 360) + 360) % 360
+
+/** Pose d'une pièce de gabarit (rot, lx, ly dans le repère de l'hôte) pour un hôte posé à (h, tx, ty) : rotation (h + r) mod 360, translation R(h)·(lx, ly) + t (comme `expandPacks`). */
+function composeFill(h, tx, ty, f) {
+    const deg = Number(h) || 0
+    const [c, s] = rotCosSin(deg)
+    return { rot: normDeg(deg + f.rot), x: c * f.lx - s * f.ly + tx, y: s * f.lx + c * f.ly + ty }
+}
+
+/**
+ * Blocs : chaque pose d'hôte fermé est suivie, dans SA tôle (pièges 51 et 52), des
+ * pièces de son gabarit, marquées `_block = { host: rang de la pose d'hôte dans la
+ * tôle, role: 'fill' }`. `cost_detail`, `seed`, `bias` recopiés ; l'alternative
+ * reçue n'est pas modifiée. Sans bloc : l'alternative telle quelle.
+ */
+export function expandBlocks(alt, plan) {
+    const blockOf = plan?.blockOf
+    if (!blockOf?.size) return alt
+    const layouts = layoutsOf(alt).map((l) => {
+        const placed = []
+        for (const pi of l.placed_items || []) {
+            placed.push(pi)
+            const b = blockOf.get(pi.item_id)
+            if (!b) continue
+            const host = placed.length - 1
+            const t = pi.transformation || {}
+            const tx = t.translation?.[0] ?? 0
+            const ty = t.translation?.[1] ?? 0
+            for (const f of b.fills) {
+                const p = composeFill(t.rotation ?? 0, tx, ty, f)
+                placed.push({ item_id: f.itemId, transformation: { rotation: p.rot, translation: [p.x, p.y] }, _block: { host, role: 'fill' } })
+            }
+        }
+        return { ...l, placed_items: placed }
+    })
+    return { ...alt, solution: { ...(alt?.solution || {}), layouts } }
+}
+
+/** Image de l'étape 1 (`[id, rang, rot, x, y]`, ou `[id, rot, x, y]`) : ids ramenés à ceux du constructeur, hôtes fermés dépliés. */
+function liveItemsBack(items, toResolved, plan) {
+    const out = []
+    for (const raw of items) {
+        if (!Array.isArray(raw)) {
+            out.push(raw)
+            continue
+        }
+        const id = toResolved?.[raw[0]] ?? raw[0]
+        out.push([id, ...raw.slice(1)])
+        const b = plan?.blockOf?.get(id)
+        if (!b) continue
+        const five = raw.length >= 5
+        const [h, x, y] = five ? [raw[2], raw[3], raw[4]] : [raw[1], raw[2], raw[3]]
+        for (const f of b.fills) {
+            const p = composeFill(h, Number(x) || 0, Number(y) || 0, f)
+            out.push(five ? [f.itemId, raw[1], p.rot, p.x, p.y] : [f.itemId, p.rot, p.x, p.y])
+        }
+    }
+    return out
+}
+
+/** Marques `_block` retirées (rien de nouveau n'arrive à la finalisation ni à l'enregistrement). */
+function withoutBlockMarks(alt) {
+    const layouts = layoutsOf(alt).map((l) => ({
+        ...l,
+        placed_items: (l.placed_items || []).map((pi) => {
+            if (!pi?._block) return pi
+            const { _block, ...rest } = pi
+            return rest
+        }),
+    }))
+    return { ...alt, solution: { ...(alt?.solution || {}), layouts } }
+}
+
 /** Ids d'un sous-calcul (thin_items...) ramenés aux ids du constructeur. */
 export function mapIdsBack(ids, toResolved) {
     return (Array.isArray(ids) ? ids : [])
@@ -288,20 +425,74 @@ function fixedPlaced(counts, plan) {
     return true
 }
 
-/** Ramené à `lots` lots complets : les pièces cochées en trop sont retirées (les dernières tôles d'abord, dans l'ordre des poses), les fixes gardées, les tôles devenues vides retirées. */
+/**
+ * Ramené à `lots` lots complets : exactement lots x proportion pièces par item
+ * coché ; les pièces en trop sont retirées des dernières tôles vers les premières
+ * (dernière pose d'abord), les fixes gardées, les tôles devenues vides retirées.
+ * Ordre de retrait (blocs) : 1. les hôtes cochés en trop, avec leurs pièces de trou
+ * tant que la fiche de chaque pièce reste au-dessus de son compte (les autres
+ * restent posées) ; 2. les pièces cochées libres ; 3. les pièces de trou (le trou
+ * reste en partie vide). Retirer une pièce posée ne crée jamais de chevauchement.
+ * Sans bloc, seule l'étape 2 joue : les premières poses de chaque item sont gardées.
+ */
 export function trimToLots(alt, lots, plan) {
-    const left = new Map([...plan.propById].map(([id, p]) => [id, lots * p]))
+    const counts = placedCounts(alt)
+    const extra = new Map([...plan.propById].map(([id, p]) => [id, Math.max(0, (counts.get(id) || 0) - lots * p)]))
+    const take = (id) => {
+        const e = extra.get(id) || 0
+        if (e <= 0) return false
+        extra.set(id, e - 1)
+        return true
+    }
+    const src = layoutsOf(alt).map((l) => l.placed_items || [])
+    const gone = src.map((placed) => new Array(placed.length).fill(false))
+    const blockOf = plan.blockOf || new Map()
+    if (blockOf.size) {
+        for (let r = src.length - 1; r >= 0; r--) {
+            const placed = src[r]
+            const fillsOf = new Map()
+            placed.forEach((pi, j) => {
+                const h = pi._block?.host
+                if (h == null) return
+                if (!fillsOf.has(h)) fillsOf.set(h, [])
+                fillsOf.get(h).push(j)
+            })
+            for (let i = placed.length - 1; i >= 0; i--) {
+                const pi = placed[i]
+                if (pi._block || !blockOf.has(pi.item_id) || !plan.propById.has(pi.item_id) || !take(pi.item_id)) continue
+                gone[r][i] = true
+                for (const j of fillsOf.get(i) || []) if (take(placed[j].item_id)) gone[r][j] = true
+            }
+        }
+    }
+    for (const holeStage of [false, true]) {
+        for (let r = src.length - 1; r >= 0; r--) {
+            for (let i = src[r].length - 1; i >= 0; i--) {
+                const pi = src[r][i]
+                if (gone[r][i] || Boolean(pi._block) !== holeStage || !extra.has(pi.item_id)) continue
+                if (take(pi.item_id)) gone[r][i] = true
+            }
+        }
+    }
     const layouts = layoutsOf(alt)
-        .map((l) => ({
-            ...l,
-            placed_items: (l.placed_items || []).filter((pi) => {
-                if (!left.has(pi.item_id)) return true
-                const r = left.get(pi.item_id)
-                if (r <= 0) return false
-                left.set(pi.item_id, r - 1)
-                return true
-            }),
-        }))
+        .map((l, r) => {
+            // Rang des poses gardées : la marque d'une pièce de trou suit son hôte (null s'il est parti).
+            const rank = new Array(src[r].length)
+            let k = 0
+            src[r].forEach((_, i) => { if (!gone[r][i]) rank[i] = k++ })
+            const placed = []
+            src[r].forEach((pi, i) => {
+                if (gone[r][i]) return
+                const h = pi._block?.host
+                if (h === undefined) {
+                    placed.push(pi)
+                    return
+                }
+                const nh = h != null && !gone[r][h] && rank[h] != null ? rank[h] : null
+                placed.push(nh === h ? pi : { ...pi, _block: { ...pi._block, host: nh } })
+            })
+            return { ...l, placed_items: placed }
+        })
         .filter((l) => l.placed_items.length)
     return {
         ...alt,
@@ -330,17 +521,16 @@ export function perCardCounts(alt, plan) {
 
 const QUARTER = [[1, 0], [0, 1], [-1, 0], [0, -1]]
 
+/** Cosinus et sinus d'une rotation en degrés, exacts aux quarts de tour. */
+function rotCosSin(deg) {
+    const q = Math.round(deg / 90)
+    if (Math.abs(deg - q * 90) < 1e-9) return QUARTER[((q % 4) + 4) % 4]
+    return [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)]
+}
+
 /** Rotation (degrés) autour de l'origine de la forme, puis translation (convention du moteur). */
 function transformRing(ring, rotation, tx, ty) {
-    const deg = Number(rotation) || 0
-    const q = Math.round(deg / 90)
-    let c
-    let s
-    if (Math.abs(deg - q * 90) < 1e-9) [c, s] = QUARTER[((q % 4) + 4) % 4]
-    else {
-        c = Math.cos((deg * Math.PI) / 180)
-        s = Math.sin((deg * Math.PI) / 180)
-    }
+    const [c, s] = rotCosSin(Number(rotation) || 0)
     return ring.map(([x, y]) => [x * c - y * s + tx, x * s + y * c + ty])
 }
 
@@ -410,6 +600,12 @@ function bboxOf(ring) {
  * trous : centroïde dans le trou posé, trou plus grand que la pièce.
  */
 export function placedOutlines(payload, layout) {
+    const { placed, nested } = placedShapes(payload, layout)
+    return placed.filter((_, i) => !nested[i]).map((p) => closeRing(p.ring))
+}
+
+/** Contours posés d'une tôle (repère de la tôle) et, pour chacun, s'il est logé dans le trou d'une autre pièce posée. */
+function placedShapes(payload, layout) {
     const outers = payload?.maxFill?.closedOuterById || {}
     const items = new Map((payload?.instance?.items || []).map((it) => [it.id, it]))
     const idMap = Array.isArray(payload?.meta?.idMap) ? payload.meta.idMap : null
@@ -429,15 +625,14 @@ export function placedOutlines(payload, layout) {
         return { ring, area: ringArea(ring), holes }
     })
     const hosts = placed.filter((p) => p.holes.length)
-    return placed
-        .filter((p) => {
-            if (!hosts.length) return true
-            const c = ringCentroid(p.ring)
-            return !hosts.some((q) => q !== p && q.holes.some((h) => h.area > p.area
-                && c[0] >= h.box[0] && c[0] <= h.box[2] && c[1] >= h.box[1] && c[1] <= h.box[3]
-                && pointInRing(c, h.ring)))
-        })
-        .map((p) => closeRing(p.ring))
+    const nested = placed.map((p) => {
+        if (!hosts.length) return false
+        const c = ringCentroid(p.ring)
+        return hosts.some((q) => q !== p && q.holes.some((h) => h.area > p.area
+            && c[0] >= h.box[0] && c[0] <= h.box[2] && c[1] >= h.box[1] && c[1] <= h.box[3]
+            && pointInRing(c, h.ring)))
+    })
+    return { placed, nested }
 }
 
 /** Aire utile d'une tôle du moteur à l'espacement s (même règle que la borne d'aire). */
@@ -451,11 +646,11 @@ function binUsableArea(payload, bin, space) {
 }
 
 /**
- * Demande gonflée de la recharge, en lots des fiches gardées (formule de l'essai
- * du 28/11) : (aire utile du stock - aire gonflée des pièces posées) / aire d'un
- * lot, arrondi par excès, plus deux ; au moins deux.
+ * Aire libre de la recharge : aire utile du stock - aire gonflée des pièces posées.
+ * Blocs : seules les pièces non nichées comptent (même filtre que `placedOutlines`),
+ * sinon les pièces des trous compteraient deux fois. Sans bloc : toutes, comme avant.
  */
-export function topUpLots(payload, plan, baseAlt, fiches) {
+function topUpArea(payload, plan, baseAlt) {
     const space = Math.max(0, Number(payload?.engineConfig?.min_item_separation) || 0)
     const outers = payload?.maxFill?.closedOuterById || {}
     const items = new Map((payload?.instance?.items || []).map((it) => [it.id, it]))
@@ -465,12 +660,31 @@ export function topUpLots(payload, plan, baseAlt, fiches) {
         return memo.get(id)
     }
     const usable = (payload?.instance?.bins || []).reduce((n, b) => n + binUsableArea(payload, b, space) * (Number(b.stock) || 0), 0)
+    const nestedAware = Boolean(plan?.blocks?.length)
     let placedArea = 0
-    for (const l of layoutsOf(baseAlt)) for (const pi of l.placed_items || []) placedArea += areaOf(pi.item_id)
+    for (const l of layoutsOf(baseAlt)) {
+        const placed = l.placed_items || []
+        const nested = nestedAware ? placedShapes(payload, l).nested : null
+        for (let i = 0; i < placed.length; i++) if (!nested?.[i]) placedArea += areaOf(placed[i].item_id)
+    }
+    return { free: Math.max(0, usable - placedArea), areaOf }
+}
+
+function lotsForArea({ free, areaOf }, fiches) {
     let perLot = 0
     for (const f of fiches) for (const id of f.itemIds) perLot += f.proportion * areaOf(id)
     if (!(perLot > 0)) return 0
-    return Math.max(2, Math.ceil(Math.max(0, usable - placedArea) / perLot) + 2)
+    return Math.max(2, Math.ceil(free / perLot) + 2)
+}
+
+/**
+ * Demande gonflée de la recharge, en lots des fiches gardées (formule de l'essai
+ * du 28/11) : (aire utile du stock - aire gonflée des pièces posées) / aire d'un
+ * lot, arrondi par excès, plus deux ; au moins deux. Blocs : les pièces nichées
+ * dans un trou ne comptent pas dans l'aire posée (`topUpArea`).
+ */
+export function topUpLots(payload, plan, baseAlt, fiches) {
+    return lotsForArea(topUpArea(payload, plan, baseAlt), fiches)
 }
 
 /**
@@ -481,6 +695,13 @@ export function topUpLots(payload, plan, baseAlt, fiches) {
  * Tôle importée : entrées `shapedSheets` aux nouveaux ids (la substitution
  * enveloppe + poches d'une tôle concave se fait par id, `sheetHull.js`).
  * Seules les fiches `fiches` sont demandées, à demande gonflée.
+ *
+ * Blocs (plan 3.2) : les hôtes à gabarit sont demandés fermés à L x p_h ; les
+ * pièces d'un gabarit sont demandées libres à ⌈aire libre / leur aire gonflée⌉ + 2,
+ * sans rien déduire pour les trous (sinon la recharge n'en demanderait que
+ * L x max(0, p_f - k_f p_h), souvent 0) ; les autres pièces à L x p. Place sous le
+ * plafond, en pièces LIVRÉES : un hôte fermé y compte 1 + ses pièces de trou ;
+ * L d'abord, les pièces de gabarit ensuite.
  */
 export function buildTopUp(payload, baseAlt, plan, fiches) {
     const bins = payload?.instance?.bins || []
@@ -515,11 +736,34 @@ export function buildTopUp(payload, baseAlt, plan, fiches) {
         const free = (Number(src.stock) || 0) - used
         if (free > 0) add(src, free, [], null)
     }
-    const kept = fiches.reduce((n, f) => n + f.proportion * f.itemIds.length, 0)
     const room = Math.max(0, MAX_FILL_TOTAL_CEILING - placedTotal(baseAlt))
-    const lots = Math.min(topUpLots(payload, plan, baseAlt, fiches), kept > 0 ? Math.floor(room / kept) : 0)
     const demands = new Map()
-    for (const f of fiches) for (const id of f.itemIds) demands.set(id, lots * f.proportion)
+    const fillIds = new Set((plan.blocks || []).flatMap((b) => [...b.k.keys()]))
+    if (!fillIds.size) {
+        const kept = fiches.reduce((n, f) => n + f.proportion * f.itemIds.length, 0)
+        const lots = Math.min(topUpLots(payload, plan, baseAlt, fiches), kept > 0 ? Math.floor(room / kept) : 0)
+        for (const f of fiches) for (const id of f.itemIds) demands.set(id, lots * f.proportion)
+    } else {
+        const area = topUpArea(payload, plan, baseAlt)
+        let kept = 0
+        for (const f of fiches) {
+            for (const id of f.itemIds) if (!fillIds.has(id)) kept += f.proportion * (1 + (plan.blockOf.get(id)?.fills.length || 0))
+        }
+        const lots = Math.min(lotsForArea(area, fiches), kept > 0 ? Math.floor(room / kept) : 0)
+        let left = room - lots * kept
+        for (const f of fiches) {
+            for (const id of f.itemIds) {
+                if (!fillIds.has(id)) {
+                    demands.set(id, lots * f.proportion)
+                    continue
+                }
+                const a = area.areaOf(id)
+                const d = Math.max(0, Math.min(a > 0 ? Math.ceil(area.free / a) + 2 : 0, left))
+                left -= d
+                demands.set(id, d)
+            }
+        }
+    }
     const renum = renumberSubRun(payload, demands)
     const engineConfig = { ...(payload?.engineConfig || {}), finish_partial_sheet: false }
     if (renum.rawHoles) engineConfig.raw_holes = renum.rawHoles
@@ -531,15 +775,20 @@ export function buildTopUp(payload, baseAlt, plan, fiches) {
     return { payload: out, binMap, toResolved: renum.toResolved, demands, renum }
 }
 
-/** Poses de la recharge (déjà aux ids du constructeur) ajoutées tôle par tôle, par rang. */
+/** Poses de la recharge (déjà aux ids du constructeur, blocs dépliés) ajoutées tôle par tôle, par rang. */
 export function mergeTopUp(baseAlt, topAlt, binMap) {
     const layouts = layoutsOf(baseAlt).map((l) => ({ ...l, placed_items: [...(l.placed_items || [])] }))
     const extra = []
     for (const tl of layoutsOf(topAlt)) {
         const m = binMap[tl.container_id]
         if (!m || !(tl.placed_items || []).length) continue
-        if (m.rank != null && layouts[m.rank]) layouts[m.rank].placed_items.push(...tl.placed_items)
-        else extra.push({ ...tl, container_id: m.bin, placed_items: [...tl.placed_items] })
+        if (m.rank != null && layouts[m.rank]) {
+            // Marque d'une pièce de trou : rang de son hôte décalé des poses déjà sur la tôle.
+            const at = layouts[m.rank].placed_items.length
+            layouts[m.rank].placed_items.push(...tl.placed_items.map((pi) => (pi._block?.host != null
+                ? { ...pi, _block: { ...pi._block, host: pi._block.host + at } }
+                : pi)))
+        } else extra.push({ ...tl, container_id: m.bin, placed_items: [...tl.placed_items] })
     }
     const all = [...layouts, ...extra]
     return { ...baseAlt, layout_count: all.length, solution: { ...(baseAlt?.solution || {}), layouts: all } }
@@ -635,8 +884,12 @@ function finishEvals(ctx, k, out) {
     sendEvals(ctx)
 }
 
-/** Images de l'étape 1 telles qu'aujourd'hui (re-taguées par sens) ; compteur banqué. */
-function forwardLive(ctx, st, k, evt) {
+/**
+ * Images de l'étape 1 (re-taguées par sens) ; compteur banqué. Les ids de l'image
+ * sont ramenés à ceux du constructeur (`toResolved` : une pièce de gabarit à
+ * demande nulle est retirée de l'instance, piège 3b) et les hôtes fermés dépliés.
+ */
+function forwardLive(ctx, st, k, evt, toResolved) {
     if (ctx.cancelled || !ctx.onLive || !evt) return
     if (evt.type === 'evals') {
         const n = Number(evt.evals) || 0
@@ -648,11 +901,15 @@ function forwardLive(ctx, st, k, evt) {
     }
     // Étapes internes du pool (fin de tôle d'une fusion) : jamais montrées ici.
     if (evt.type === 'progress') return
-    ctx.onLive({ ...evt, worker: st.index })
+    if (Array.isArray(evt.items)) ctx.onLive({ ...evt, items: liveItemsBack(evt.items, toResolved, ctx.plan), worker: st.index })
+    else ctx.onLive({ ...evt, worker: st.index })
 }
 
 /** Nouveau meilleur résultat complet d'un sens ; image finale si l'écran gagne des lots (piège 7). */
 function noteBest(ctx, st, alt, lots) {
+    // Proportion exacte avec blocs : jamais plus que la demande (les pièces de trou d'un
+    // hôte fixe au-delà de lots x p_f sont retirées). Sans hôte fixe à gabarit, sans effet.
+    if (ctx.plan.exact && ctx.plan.blocks.length) alt = trimToLots(alt, lots, ctx.plan)
     const ownBefore = st.bestLots
     st.best = alt
     st.bestLots = lots
@@ -690,7 +947,10 @@ function prepare(ctx, demands, n) {
 
 /**
  * Un sous-calcul à une recherche. Rend `{ stop: 'cancelled' | 'time' }`,
- * `{ ok: false, error }` (ids du constructeur) ou `{ ok: true, alt }`.
+ * `{ ok: false, error }` (ids du constructeur) ou `{ ok: true, alt, raw }` :
+ * `raw` les poses du moteur ramenées aux ids du constructeur, `alt` la même avec
+ * les hôtes fermés dépliés (blocs ; sans bloc, la même alternative). Le jugement
+ * « l'essai a tout posé » lit `raw`, tout le reste `alt`.
  */
 async function runSub(ctx, st, stage, prepared) {
     // L'essai N = 0 attend ou tourne : il a tous les workers du palier.
@@ -730,7 +990,7 @@ async function runSub(ctx, st, stage, prepared) {
         maxFillRun: { stage, bias: st.bias, n: prepared.n ?? null, index },
     }
     const k = ctx.counter++
-    const onLive = live ? (evt) => forwardLive(ctx, st, k, evt) : undefined
+    const onLive = live ? (evt) => forwardLive(ctx, st, k, evt, prepared.renum.toResolved) : undefined
     ctx.active += 1
     let out
     try {
@@ -745,14 +1005,14 @@ async function runSub(ctx, st, stage, prepared) {
         return { stop: 'cancelled' }
     }
     if (!out.ok) return { ok: false, error: remapErrorIds(out.error || 'engine error', prepared.renum.toResolved) }
-    const raw = out.result?.alternatives?.[0]
-    if (!raw) return { ok: false, error: 'no_alternative' }
-    const alt = mapPlacementsBack(raw, prepared.renum.toResolved)
+    const first = out.result?.alternatives?.[0]
+    if (!first) return { ok: false, error: 'no_alternative' }
+    const raw = mapPlacementsBack(first, prepared.renum.toResolved)
     // Graine 63 bits en STRING (piège 16b) : celle de la recherche interne du walk.
-    alt.seed = deriveSeed(seed, 0).toString()
-    alt.bias = st.bias
+    raw.seed = deriveSeed(seed, 0).toString()
+    raw.bias = st.bias
     for (const id of mapIdsBack(out.result?.thin_items, prepared.renum.toResolved)) ctx.thin.add(id)
-    return { ok: true, alt }
+    return { ok: true, alt: expandBlocks(raw, ctx.plan), raw }
 }
 
 /**
@@ -792,8 +1052,9 @@ function zeroTrial(ctx) {
             }
             if (!out.ok) return { ok: false, error: remapErrorIds(out.error || 'engine error', renum.toResolved) }
             for (const id of mapIdsBack(out.result?.thin_items, renum.toResolved)) ctx.thin.add(id)
-            const alts = (out.result?.alternatives || []).map((a) => mapPlacementsBack(a, renum.toResolved))
-            return { ok: true, alts, demands }
+            // Un hôte fixe à gabarit part fermé ici aussi : ses pièces de trou, dépliées, sont des pièces en plus.
+            const raws = (out.result?.alternatives || []).map((a) => mapPlacementsBack(a, renum.toResolved))
+            return { ok: true, alts: raws.map((a) => expandBlocks(a, ctx.plan)), raws, demands }
         } finally {
             ctx.zeroMs += ctx.now() - ctx.zeroSince
             ctx.zeroSince = null
@@ -804,12 +1065,13 @@ function zeroTrial(ctx) {
     return ctx.zero
 }
 
+/** Alternative de l'essai N = 0 pour un sens : `{ alt (dépliée), raw }`, ou null. */
 function zeroAltFor(zero, bias) {
-    const alts = zero.alts || []
-    return alts.find((a) => a.bias === bias)
-        || alts.find((a) => isComplete(a, zero.demands))
-        || alts[0]
-        || null
+    const raws = zero.raws || []
+    let i = raws.findIndex((a) => a.bias === bias)
+    if (i < 0) i = raws.findIndex((a) => isComplete(a, zero.demands))
+    if (i < 0) i = raws.length ? 0 : -1
+    return i < 0 ? null : { alt: zero.alts[i], raw: raws[i] }
 }
 
 async function trial(ctx, st, n) {
@@ -818,7 +1080,7 @@ async function trial(ctx, st, n) {
     const demands = trialDemands(ctx.plan, n)
     const r = await runSub(ctx, st, 'trial', prepare(ctx, demands, n))
     if (r.stop) return r
-    const complete = Boolean(r.ok) && isComplete(r.alt, demands)
+    const complete = Boolean(r.ok) && isComplete(r.raw, demands)
     st.log.push({ stage: 'trial', n, complete, ...(r.ok ? {} : { failed: true }) })
     return { complete, alt: r.alt }
 }
@@ -919,7 +1181,7 @@ async function step1Attempts(ctx, st, d1, n1) {
             break
         }
         const counts = placedCounts(r.alt)
-        const complete = isComplete(r.alt, d1)
+        const complete = isComplete(r.raw, d1)
         const fixedOk = fixedPlaced(counts, plan)
         const lots = lotsOf(counts, plan)
         st.log.push({ stage: 'step1', n: n1, attempt: a, complete, fixedOk, lots })
@@ -957,7 +1219,7 @@ async function runSteps(ctx, st) {
     }
     const alt1 = r1.alt
     const c1 = placedCounts(alt1)
-    const all1 = isComplete(alt1, d1)
+    const all1 = isComplete(r1.raw, d1)
     const fixed1 = fixedPlaced(c1, plan)
     if (!r1.logged) st.log.push({ stage: 'step1', n: n1, complete: all1, fixedOk: fixed1, lots: lotsOf(c1, plan) })
     let lo
@@ -1001,15 +1263,22 @@ async function runSteps(ctx, st) {
             else ctx.errors.push(z.error)
             return null
         }
-        const zalt = zeroAltFor(z, bias)
-        if (!zalt) {
+        const zpick = zeroAltFor(z, bias)
+        if (!zpick) {
             ctx.errors.push('pool_failed')
             return null
         }
-        const za = { ...zalt, bias }
-        st.log.push({ stage: 'zero', complete: isComplete(za, z.demands) })
-        // Les fiches fixes ne tiennent pas seules : ce résultat partiel, comme aujourd'hui, 0 lot.
-        if (!isComplete(za, z.demands)) return deliver(za, { status: 'none' }, { fixedIncomplete: true })
+        const za = { ...zpick.alt, bias }
+        const zComplete = isComplete(zpick.raw, z.demands)
+        st.log.push({ stage: 'zero', complete: zComplete })
+        if (!zComplete) {
+            // Les fiches fixes ne tiennent pas seules : ce résultat partiel, comme aujourd'hui, 0 lot.
+            // Exact avec blocs : sans les pièces de trou d'un hôte fixe (0 lot), garde d'embouchure gardée.
+            const partial = plan.exact && plan.blocks.length
+                ? { ...trimToLots(za, 0, plan), ...(za.cost_detail ? { cost_detail: za.cost_detail } : {}) }
+                : za
+            return deliver(partial, { status: 'none' }, { fixedIncomplete: true })
+        }
         lo = 0
         noteBest(ctx, st, za, 0)
         hi = n1
@@ -1114,7 +1383,7 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         summary.push({ bias, lots: counts.lots, nStar: o.nStar, topUp: o.topUp, search: o.log })
         if (!placedTotal(o.alt)) return
         byBias.set(bias, {
-            ...o.alt,
+            ...(plan.blocks.length ? withoutBlockMarks(o.alt) : o.alt),
             bias,
             maxFill: {
                 exact: plan.exact,
