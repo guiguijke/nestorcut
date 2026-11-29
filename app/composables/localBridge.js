@@ -20,6 +20,7 @@ import { geoExportSvgSheet, geoComputeReport, geoExportDxfSheet } from './geomet
 import { withSheetShapeSvg, shortHash } from '~~/app/utils/sheetDraw.js'
 import { sortStockFirst, unlimitedLayoutTest } from '~~/app/utils/sheetStock.js'
 import { maxFillCounts } from '../utils/maxFillReport.js'
+import { netInflatedArea } from '../utils/maxFillBound.js'
 import { ringCentroid } from './structureClient'
 
 const degToRad = (deg) => (deg * Math.PI) / 180
@@ -357,6 +358,17 @@ const PINWHEEL = [0, 90, 180, 270]
 const CAPACITY = 4
 const PACK_GRID = 8
 const PACK_BUDGET_MS = 400
+// Gabarits des blocs (remplissage maximum) : borne de TRAVAIL du glouton (poses
+// essayées), pas d'horloge, pour que le gabarit soit le même sur tout appareil et
+// à tout palier. Un trou de 400 x 400 en carrés de 20 en use un peu plus de 4 000.
+const BLOCK_MAX_TRIES = 20000
+// Stock « illimité » d'une pièce dans un gabarit : la grille de poses du glouton en
+// borne déjà le nombre (PACK_GRID^2 + 1).
+const BLOCK_STOCK_UNLIMITED = 1000
+// Un gabarit dont l'aire GONFLÉE de pièces, à stock illimité, est sous cette part de l'aire
+// du trou n'est pas gardé : un trou ouvert, où le moteur reste libre, peut mieux faire.
+// Départ 0,5, à régler au banc.
+export const BLOCK_MIN_FILL = 0.5
 const _SPACE_EPS = 1e-6
 
 function _itemCoords(item) {
@@ -396,13 +408,21 @@ function _jsPinwheelCapacity(holeRing, fillerCoords, space, allowed) {
 }
 
 /** Maximise l'aire de fillers dans un trou. Repli pinwheel si le glouton
- * n'améliore pas ou si `deadlineMs` est dépassé. */
-export function packHole(holeRing, candidates, space, deadlineMs) {
+ * n'améliore pas ou si `deadlineMs` est dépassé.
+ *
+ * `opts` (facultatif, sans lui le comportement est celui d'avant au bit près) :
+ * - `greedy: 'always'` : le glouton est essayé même avec un seul type de pièce ;
+ * - `maxTries` : borne de TRAVAIL (poses essayées), qui arrête le glouton comme
+ *   l'échéance d'horloge, mais sans dépendre de la vitesse du poste. */
+export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
     const margin = Math.max(0, Number(space) || 0)
     const c = _centroid(holeRing)
-    const timedOut = () => deadlineMs != null && Date.now() > deadlineMs
+    const maxTries = Number.isFinite(opts?.maxTries) ? opts.maxTries : null
+    let tries = 0
+    const timedOut = () => (deadlineMs != null && Date.now() > deadlineMs) || (maxTries != null && tries >= maxTries)
 
     const tryPose = (coords, rot, tx, ty, placed) => {
+        tries += 1
         const cand = _placedPoly(coords, rot, tx, ty)
         if (!cand.every((v) => _pin(v, holeRing))) return null
         if (margin > 0 && _polyRingDist(cand, holeRing) < margin - _SPACE_EPS) return null
@@ -429,7 +449,7 @@ export function packHole(holeRing, candidates, space, deadlineMs) {
     // Un seul type de filler + pinwheel déjà utile : le glouton grille
     // n'améliore pas (cas x4) et coûte trop sur N hôtes.
     const activeTypes = (candidates || []).filter((c) => (c.remaining || 0) > 0)
-    if (activeTypes.length <= 1 && best.length > 0) return best
+    if (opts?.greedy !== 'always' && activeTypes.length <= 1 && best.length > 0) return best
 
     let minX = Infinity
     let minY = Infinity
@@ -605,6 +625,88 @@ export function planHoleFills(allItems, space, budgetMs = PACK_BUDGET_MS) {
     }
     if (_packsArea(legacy) > _packsArea(generic) + 1e-9) return legacy
     return generic || legacy
+}
+
+// Gabarit d'un hôte : un `packHole` par anneau, le stock de chaque pièce partagé entre les
+// anneaux (comme `_planGeneric`). Glouton toujours essayé, borné en travail (jamais en horloge).
+function _packTemplate(host, cands, space, stockOf) {
+    const stock = {}
+    for (const c of cands) stock[c.it.id] = stockOf(c.it)
+    const poses = []
+    for (const ring of host.holes || []) {
+        const pool = []
+        for (const c of cands) {
+            const remaining = stock[c.it.id] || 0
+            if (remaining <= 0) continue
+            pool.push({ id: c.it.id, coords: _itemCoords(c.it), rotations: c.rots, remaining, area: _partArea(c.it) })
+        }
+        if (!pool.length) break
+        for (const pose of packHole(ring, pool, space, null, { greedy: 'always', maxTries: BLOCK_MAX_TRIES })) {
+            if ((stock[pose.fillId] || 0) <= 0) continue
+            stock[pose.fillId] -= 1
+            poses.push(pose)
+        }
+    }
+    return poses
+}
+
+const _normRot = (r) => ((r % 360) + 360) % 360
+const _isQuarterTurn = (r) => Number.isFinite(r) && _normRot(r) % 90 === 0
+// Rotations de l'instance du moteur : une liste vide vaut [0] (même règle que le constructeur).
+const _engineRotations = (it) => (it.rotations?.length ? it.rotations : [0])
+
+/** Remplissage maximum, les trous remplis par blocs : UN gabarit par type de pièce à trou.
+ *
+ * Hôtes : pièces à trou, sans `block`, cochées, ou fixes absentes de `packedHostIds` (types
+ * d'hôte déjà servis par les paquets : un seul mécanisme par type). Candidates : pièces cochées
+ * sans trou et sans `block`. Les rotations des candidates sont filtrées par hôte : une
+ * rotation r (dans le repère de l'hôte) reste si `(h + r) mod 360` est permise pour la pièce
+ * pour TOUTE rotation h de l'hôte (l'hôte fermé garde toutes les siennes). Quarts de tour
+ * seulement. Une candidate sans rotation restante est écartée.
+ *
+ * Le gabarit est calculé à stock illimité ; si l'aire gonflée de ses pièces est sous
+ * `BLOCK_MIN_FILL` de l'aire du trou, pas de gabarit. En proportion exacte et pour un hôte
+ * coché, il est ensuite recalculé avec un stock de ⌊p_f / p_h⌋ par pièce (p = `count`) : jamais
+ * plus que le besoin d'un lot ; plancher à 0 partout, pas de gabarit. Déterministe (borne de
+ * travail, pas d'horloge).
+ *
+ * @returns {{hostId: number, fills: {fillId: number, rot: number, lx: number, ly: number, area: number}[]}[]}
+ *   poses dans le repère de l'hôte, ids d'origine (`items`).
+ */
+export function planBlockTemplates(items, space, { exact = false, packedHostIds = new Set() } = {}) {
+    const list = items || []
+    const fills = list.filter((i) => i.maxFill && !(i.holes || []).length && !i.block)
+    if (!fills.length) return []
+    const out = []
+    for (const host of list) {
+        if (!(host.holes || []).length || host.block) continue
+        if (!host.maxFill && packedHostIds?.has(host.id)) continue
+        const hostRots = _engineRotations(host)
+        if (!hostRots.every(_isQuarterTurn)) continue
+        const cands = []
+        for (const f of fills) {
+            const fr = _engineRotations(f)
+            if (!fr.every(_isQuarterTurn)) continue
+            const allowed = new Set(fr.map(_normRot))
+            const rots = PINWHEEL.filter((r) => hostRots.every((h) => allowed.has(_normRot(h + r))))
+            if (rots.length) cands.push({ it: f, rots })
+        }
+        if (!cands.length) continue
+        const unlimited = _packTemplate(host, cands, space, () => BLOCK_STOCK_UNLIMITED)
+        if (!unlimited.length) continue
+        const coordsById = new Map(fills.map((f) => [f.id, _itemCoords(f)]))
+        const holeArea = (host.holes || []).reduce((n, ring) => n + _ringArea(ring), 0)
+        const filled = unlimited.reduce((n, p) => n + netInflatedArea(coordsById.get(p.fillId), [], space), 0)
+        if (!(holeArea > 0) || filled < BLOCK_MIN_FILL * holeArea) continue
+        let poses = unlimited
+        if (exact && host.maxFill) {
+            const ph = Math.max(1, host.count || 1)
+            poses = _packTemplate(host, cands, space, (f) => Math.floor((f.count || 0) / ph))
+            if (!poses.length) continue
+        }
+        out.push({ hostId: host.id, fills: poses })
+    }
+    return out
 }
 
 export function reduceForSolve(inputItems, jaguarItems, packs, space = 0) {

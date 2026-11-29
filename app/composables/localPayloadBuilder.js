@@ -1791,8 +1791,12 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     let solveInstance = instance
     // §19.3 : hôtes dont la réduction ferme les trous (donc sans canal).
     const closedHostIds = new Set()
+    // Remplissage maximum, trous remplis par blocs : un gabarit par type de pièce à trou
+    // (ids d'origine, repère de l'hôte) et sa forme pour le moteur (ids de l'instance résolue).
+    let blockPlans = []
+    const blocks = []
     if (hasHoles) {
-        const { planHoleFills, reduceForSolve } = await import('./localBridge')
+        const { planHoleFills, reduceForSolve, planBlockTemplates } = await import('./localBridge')
         let packs = null
         try {
             packs = planHoleFills(inputItems, space)
@@ -1862,6 +1866,42 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
                     : { name, items: reduced.reduced, bins: instance.bins }
             } else {
                 meta = null
+            }
+        }
+        // Les hôtes ci-dessus sont ceux des paquets (types servis : un seul mécanisme par type).
+        // Pour les autres hôtes, un gabarit rempli de pièces cochées : l'hôte est FERMÉ sur place
+        // (même item, même id, même demande, aucun item de plus) et l'orchestrateur déplie le
+        // gabarit après chaque sous-calcul. Sans fiche cochée, rien de ce bloc ne s'exécute.
+        if (maxFillOn) {
+            try {
+                blockPlans = planBlockTemplates(inputItems, space, {
+                    exact: maxFillExact,
+                    packedHostIds: new Set(closedHostIds),
+                })
+            } catch {
+                blockPlans = []
+            }
+            if (blockPlans.length) {
+                const idMap = Array.isArray(meta?.idMap) ? meta.idMap : null
+                const resolved = (oldId) => (idMap ? idMap.indexOf(oldId) : oldId)
+                const items = solveInstance.items.slice()
+                const kept = []
+                for (const plan of blockPlans) {
+                    const hostItemId = resolved(plan.hostId)
+                    const fills = plan.fills.map((f) => ({
+                        itemId: resolved(f.fillId), partId: f.fillId, rot: f.rot, lx: f.lx, ly: f.ly,
+                    }))
+                    if (hostItemId < 0 || fills.some((f) => f.itemId < 0)) continue
+                    const host = inputItems.find((it) => it.id === plan.hostId)
+                    // Le contour extérieur seul, comme les hôtes fermés de la réduction : l'entrée garde
+                    // son id, ses rotations (toutes celles de l'hôte) et sa demande.
+                    items[hostItemId] = { ...items[hostItemId], shape: { type: 'simple_polygon', data: host.coords } }
+                    closedHostIds.add(plan.hostId)
+                    blocks.push({ hostItemId, hostPartId: plan.hostId, fills })
+                    kept.push(plan)
+                }
+                blockPlans = kept
+                if (blocks.length) solveInstance = { ...solveInstance, items }
             }
         }
     }
@@ -1978,8 +2018,26 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
                 fixedDemand += it.count || 0
             }
         }
+        // Plafond de 10 000 : il compte les pièces LIVRÉES, pas la demande du moteur. Avec des blocs, un
+        // lot livre en plus les pièces des gabarits des hôtes cochés au-delà de la proportion de leur fiche
+        // (hors exact : en exact, jamais plus que la demande) ; les hôtes fixes livrent F x leur gabarit.
+        let deliveredRatio = ratioSum
+        let deliveredFixed = fixedDemand
+        if (blockPlans.length) {
+            const byId = new Map(inputItems.map((it) => [it.id, it]))
+            const perFill = new Map()
+            for (const plan of blockPlans) {
+                const host = byId.get(plan.hostId)
+                if (!host.maxFill) {
+                    deliveredFixed += (host.count || 0) * plan.fills.length
+                } else if (!maxFillExact) {
+                    for (const f of plan.fills) perFill.set(f.fillId, (perFill.get(f.fillId) || 0) + (host.count || 0))
+                }
+            }
+            for (const [fillId, total] of perFill) deliveredRatio += Math.max(0, total - (byId.get(fillId)?.count || 0))
+        }
         const { nUb, ceilingHit } = maxFillAreaBound({
-            usable, fixed: fixedArea, per: perLot, fixedDemand, maxTotal: MAX_FILL_TOTAL_CEILING, ratioSum,
+            usable, fixed: fixedArea, per: perLot, fixedDemand: deliveredFixed, maxTotal: MAX_FILL_TOTAL_CEILING, ratioSum: deliveredRatio,
         })
         // Ids de l'instance RÉSOLUE (réduction J-085 : meta.idMap, nouvel id -> id d'origine).
         const idMap = Array.isArray(meta?.idMap) ? meta.idMap : null
@@ -2004,6 +2062,8 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
                 }
             }),
             closedOuterById,
+            // Gabarits des hôtes fermés sur place (absent sans gabarit : payload d'avant à l'octet).
+            ...(blocks.length ? { blocks } : {}),
         }
     }
 

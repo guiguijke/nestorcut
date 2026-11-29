@@ -160,15 +160,22 @@ describe('plan des trous : une fiche cochée n\'est ni hôte ni pièce de rempli
         expect(planHoleFills([item(plate('h', 1), 0), item(fill, 1, { maxFill: true })], 2)).toBeNull()
     })
 
-    it('repli pinwheel : ni hôte coché ni pièce cochée n\'entrent dans le plan (meta nul, demande = proportion)', async () => {
+    it('repli pinwheel : une fiche cochée reste hors des paquets (meta nul) ; hôte fixe + pièce cochée : hôte fermé et un bloc', async () => {
         const pinwheelCapacity = async () => ({ rotations: [0, 90, 180, 270] })
         const openHoles = async (coords) => ({ ring: coords })
         const fixedFill = (extra) => file('f', 1, box(20, 20), extra)
-        // Hôte fixe à un trou + petite pièce cochée (seule fiche cochée : proportion 1).
-        const r1 = await build([plate('h', 1), fixedFill({ ratio: 3 })], { deps: { pinwheelCapacity, openHoles } })
+        // Hôte fixe à un trou + pièce cochée (seule fiche cochée : proportion 1). L'ancienne règle 4 du 28/11
+        // donnait « meta nulle, 2 items, hôte ouvert ». La décision du 29/11 la lève : meta nulle (aucun
+        // paquet), 2 items, l'hôte fermé sur place, un bloc au gabarit.
+        const r1 = await build([file('h', 1, box(100, 100), {}, [rect(20, 20, 80, 80)]), file('w', 1, box(50, 50), { ratio: 3 })], { deps: { pinwheelCapacity, openHoles } })
         expect(r1.payload.meta ?? null).toBeNull()
         expect(r1.payload.instance.items).toHaveLength(2)
         expect(r1.payload.maxFill.fiches[0].itemIds).toHaveLength(1)
+        expect(r1.payload.instance.items[0].shape).toEqual({ type: 'simple_polygon', data: box(100, 100) })
+        expect(r1.payload.engineConfig.raw_holes).toBeUndefined()
+        expect(r1.payload.maxFill.blocks).toHaveLength(1)
+        expect(r1.payload.maxFill.blocks[0]).toMatchObject({ hostItemId: 0, hostPartId: 0 })
+        expect(r1.payload.maxFill.blocks[0].fills.length).toBeGreaterThan(0)
         // Hôte coché + pièce fixe : pas de plan non plus.
         const r2 = await build([plate('h', 1, { ratio: 2 }), fixedFill()], { deps: { pinwheelCapacity, openHoles } })
         expect(r2.payload.meta ?? null).toBeNull()
