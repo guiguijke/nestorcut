@@ -969,6 +969,9 @@ const bestDensityPct = computed(() => {
     // Pas de « meilleur X % » pour une disposition partielle (il manque des pièces).
     const frame = unref(localLive)?.liveLayout;
     if (isPartialBppFrame(frame)) return null;
+    // Remplissage maximum : l'image courante est celle du dernier sens qui progresse,
+    // pas forcément la meilleure ; la ligne des lots dit l'avancement (piège 7).
+    if (frame?.lots != null) return null;
     const d = frame?.density;
     return (typeof d === 'number' && d > 0) ? d * 100 : null;
 });

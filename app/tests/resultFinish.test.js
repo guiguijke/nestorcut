@@ -156,4 +156,10 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
         const src = read('../composables/localJobPrivate.js')
         expect(src).toContain('maxFillStats')
     })
+
+    it("ligne d'état : pas de « meilleur X % » sur une image à lots (elle peut venir d'un sens moins bon)", () => {
+        const page = read('../pages/project/[slug].vue')
+        const body = page.slice(page.indexOf('const bestDensityPct'), page.indexOf('const statusLine'))
+        expect(body).toContain('frame?.lots != null) return null')
+    })
 })
