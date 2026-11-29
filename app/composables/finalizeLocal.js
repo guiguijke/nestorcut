@@ -165,6 +165,22 @@ export function buildLiveLayout(result, payload, bestAlt, measuredDensity = null
  * @returns {{ alternatives, liveLayout, placed, allAlternativesInvalid, localDiscarded, result, jobSheets }}
  */
 /**
+ * Remplissage maximum : premiere fiche dont le compte de l'orchestrateur (`expected`) differe
+ * de celui des poses finales (`got`), ou null. Fiches appariees par slug. Un cote absent
+ * (alternative de la grille, moteur seul) : on ne juge pas.
+ */
+function maxFillCountMismatch(expected, got) {
+    if (!Array.isArray(expected) || !Array.isArray(got)) return null
+    const finalBySlug = new Map(got.map((f) => [f.slug, Number(f.posees)]))
+    for (const f of expected) {
+        if (!finalBySlug.has(f.slug)) continue
+        const posees = finalBySlug.get(f.slug)
+        if (posees !== Number(f.posees)) return { slug: f.slug, expected: Number(f.posees), got: posees }
+    }
+    return null
+}
+
+/**
  * Nombre de pièces que le plan des trous (« Imbriquer dans les trous ») met
  * dans les trous des hôtes : somme des `slots` de la forme compressée, ou des
  * pièces de chaque pack. 0 sans plan, ou quand l'option est décochée.
@@ -351,6 +367,17 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
                     attached,
                 })
                 return
+            }
+            // GARDE DE COMPTES (remplissage maximum, blocs) : les comptes par fiche que l'orchestrateur
+            // a calcules sur ses poses depliees doivent egaler ceux des poses FINALES. Aucune passe
+            // n'ajoute ni ne retire de piece cochee : un ecart est un defaut (une piece de gabarit
+            // perdue sans erreur, meme lecon que la garde precedente), l'alternative est ecartee.
+            if (payload?.maxFill) {
+                const mismatch = maxFillCountMismatch(alt?.maxFill?.fiches, art?.maxFill?.fiches)
+                if (mismatch) {
+                    localDiscarded.push({ reason: 'maxfill_count_mismatch', strategy, ...mismatch })
+                    return
+                }
             }
             const artCounts = art?.engineCounts
             const enginePlaced = artCounts && Object.keys(artCounts).length

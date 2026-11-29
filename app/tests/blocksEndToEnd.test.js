@@ -1,0 +1,222 @@
+/**
+ * Remplissage maximum, les trous remplis par blocs, de bout en bout : le VRAI
+ * constructeur (gabarit, hote ferme sur place), le VRAI pool, le VRAI moteur wasm
+ * (public/engine) derriere le protocole de son worker, recherche bornee en
+ * travail, l'orchestrateur `runMaxFill` (depliage des blocs), le VRAI client
+ * geometrie et la VRAIE finalisation (`assembleBrowserArtifacts`, garde de
+ * comptes comprise). Espacement 2, sens gauche, mm. Formes de synthese.
+ *
+ *  - tole 420 x 320, carre a trou (1) et eventail (5) coches : quatre eventails
+ *    nichés dans chaque carre ;
+ *  - hote allonge 400 x 150 a trou, rotations {0, 90}, tole 320 x 420 : il ne
+ *    tient qu'a 90 degres ; eventail libre : bloc, aucun refus ; eventail a la
+ *    seule rotation 0 : pas de bloc, aucun refus.
+ * Ce qui est garanti : les comptes, le nichage, l'espacement ; pas le nombre de
+ * lots (le moteur est borne en travail, pas en resultat).
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 120_000 })
+
+const ROOT = path.resolve(__dirname, '../..')
+const BUNDLE_JS = path.join(ROOT, 'public/geometry/nest_geometry.js')
+const BUNDLE_WASM = path.join(ROOT, 'public/geometry/nest_geometry_bg.wasm')
+const glue = vi.hoisted(() => ({ mod: null }))
+
+/** Recherche bornee en TRAVAIL : le resultat ne depend pas de la vitesse de la machine. */
+const BOUNDED = {
+    time_budget_sec: 3600, sa_max_iterations: 100, explore_max_conseq_failed_attempts: 2,
+    compress_failure_decay: 0.5, live_events: false,
+}
+
+/** Le moteur derriere le protocole de public/workers/engine.worker.js. */
+function engineSide(worker) {
+    const reply = (data) => queueMicrotask(() => worker.onmessage({ data }))
+    return {
+        onmessage({ data: msg }) {
+            if (msg.op === 'merge') {
+                reply({ id: msg.id, jobSlug: msg.jobSlug, ok: true, result: engine.merge_alternatives(JSON.stringify(msg.merge)) })
+                return
+            }
+            const cfg = { ...msg.engineConfig, ...BOUNDED }
+            delete cfg.plateau_patience_sec
+            try {
+                const out = JSON.parse(engine.run_nesting(JSON.stringify(msg.instance), JSON.stringify(cfg), BigInt(msg.seed)))
+                reply({ ok: true, jobSlug: msg.jobSlug, result: out })
+            } catch (e) {
+                reply({ ok: false, jobSlug: msg.jobSlug, error: String(e?.message || e) })
+            }
+        },
+    }
+}
+
+class FakeWorker {
+    constructor(url) {
+        if (String(url).includes('engine.worker')) {
+            this.inner = engineSide(this)
+            return
+        }
+        const src = readFileSync(path.join(ROOT, 'public/workers/geometry.worker.js'), 'utf8')
+        const names = /import init, \{([^}]*)\}/.exec(src)[1].split(',').map((s) => s.trim()).filter(Boolean)
+        const body = src.replace(/import init, \{[^}]*\} from '[^']*'/, '')
+        const self = { postMessage: (data) => this.onmessage({ data }) }
+        new Function('self', 'init', ...names, body)(self, async () => {}, ...names.map((n) => glue.mod[n]))
+        this.inner = self
+    }
+
+    postMessage(data) { this.inner.onmessage({ data }) }
+
+    terminate() {}
+}
+
+let engine
+beforeAll(async () => {
+    expect(existsSync(BUNDLE_JS) && existsSync(BUNDLE_WASM), 'bundle wasm absent').toBe(true)
+    glue.mod = await import(pathToFileURL(BUNDLE_JS).href)
+    glue.mod.initSync({ module: new WebAssembly.Module(readFileSync(BUNDLE_WASM)) })
+    vi.stubGlobal('Worker', FakeWorker)
+    engine = await import(/* @vite-ignore */ pathToFileURL(path.join(ROOT, 'public/engine/nest_wasm.js')).href)
+    await engine.default({ module_or_path: readFileSync(path.join(ROOT, 'public/engine/nest_wasm_bg.wasm')) })
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+})
+
+import { buildLocalPayload } from '../composables/localPayloadBuilder'
+import { runPool } from '../composables/localPool'
+import { runMaxFill } from '../composables/localMaxFill'
+import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
+import { nestedInForLayout } from '../composables/localBridge'
+import { geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
+import { centered, circle, fan, file, holedSquare } from './helpers/blockShapes'
+
+const deps = {
+    openHoles: (c, h, s) => geoOpenHoles(c, h, s),
+    pinwheelCapacity: (r, c, s, a) => geoPinwheelCapacity(r, c, s, a),
+    offsetRing: (r, d, o) => geoOffsetRing(r, d, o),
+}
+
+/** Constructeur, orchestrateur sur le vrai pool, finalisation. */
+async function runJob(files, sheet, { exact = false } = {}) {
+    const built = await buildLocalPayload(
+        {
+            files,
+            params: { sheets: [{ ...sheet, count: 1 }], space: 2, directions: ['left'], maxFill: { exact } },
+            profile: { timeBudgetSec: 2 },
+        },
+        deps,
+    )
+    const { payload } = built
+    const outcome = await runMaxFill('blocks-e2e', payload, { runPool, walks: 1, concurrency: 1 })
+    if (!outcome.ok) return { payload, outcome }
+    const out = await assembleBrowserArtifacts({
+        result: outcome.result, payload, sources: {}, jobSlug: 'blocks-e2e', withPositions: false,
+    })
+    return { payload, outcome, out }
+}
+
+const partsById = (payload) => new Map(payload.parts.map((p) => [String(p.id), p]))
+const countOf = (layouts, id) => layouts.reduce((n, l) => n + l.placed_items.filter((p) => p.item_id === id).length, 0)
+
+/** Pour chaque pose d'hote, le nombre de pieces nichees dans son trou (nichage vrai, par tole). */
+function nestedPerHost(payload, layouts, hostId) {
+    const byId = partsById(payload)
+    const per = []
+    for (const l of layouts) {
+        const nested = nestedInForLayout(l, byId)
+        const counts = new Map()
+        nested.forEach((h) => { if (h != null) counts.set(h, (counts.get(h) || 0) + 1) })
+        l.placed_items.forEach((p, i) => { if (p.item_id === hostId) per.push(counts.get(i) || 0) })
+    }
+    return per
+}
+
+const idOfSlug = (payload, slug) => payload.parts.find((p) => p.file_slug === slug).id
+
+describe('trous remplis par blocs, avec le vrai moteur', () => {
+    it('tole 420 x 320 : quatre eventails nichés dans chaque carre, comptes du rapport = comptes de l\'orchestrateur', async () => {
+        const { payload, outcome, out } = await runJob(
+            [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 5, { ratio: 5 })], { width: 420, height: 320 })
+        expect(payload.maxFill.blocks).toHaveLength(1)
+        expect(payload.maxFill.blocks[0].fills).toHaveLength(4)
+        expect(outcome.ok, String(outcome.error)).toBe(true)
+        expect(out.allAlternativesInvalid).toBe(false)
+        expect(out.localDiscarded.map((d) => d.reason)).not.toContain('maxfill_count_mismatch')
+        expect(out.alternatives.length).toBeGreaterThan(0)
+
+        const squareId = idOfSlug(payload, 'carre')
+        const fanId = idOfSlug(payload, 'eventail')
+        out.alternatives.forEach((alt, k) => {
+            const layouts = out.result.alternatives[k].solution.layouts
+            const squares = countOf(layouts, squareId)
+            const fans = countOf(layouts, fanId)
+            expect(squares).toBeGreaterThan(0)
+            // Chaque carre porte ses quatre eventails dans son trou.
+            expect(nestedPerHost(payload, layouts, squareId)).toEqual(Array(squares).fill(4))
+            // Eventails = 5 x lots + pieces en plus.
+            const mf = alt.report.maxFill
+            expect(mf.lots).toBeGreaterThan(0)
+            expect(fans).toBe(5 * mf.lots + mf.fiches.find((f) => f.slug === 'eventail').enPlus)
+            expect(fans).toBeGreaterThanOrEqual(5 * mf.lots)
+            expect(alt.report.overlapFree).toBe(true)
+            expect(alt.report.insideSheet).toBe(true)
+            expect(alt.report.holesFilled).toBe(4 * squares)
+            // Comptes du rapport = comptes de l'orchestrateur (la garde de la finalisation).
+            const orch = out.result.alternatives[k].maxFill
+            expect(orch, 'l\'alternative garde les comptes de l\'orchestrateur').toBeTruthy()
+            expect(mf.fiches.map((f) => [f.slug, f.posees])).toEqual(orch.fiches.map((f) => [f.slug, f.posees]))
+            expect(mf.lots).toBe(orch.lots)
+        })
+    })
+
+    it('proportion exacte : eventails = 5 x lots', async () => {
+        const { outcome, out } = await runJob(
+            [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 5, { ratio: 5 })], { width: 420, height: 320 }, { exact: true })
+        expect(outcome.ok, String(outcome.error)).toBe(true)
+        expect(out.allAlternativesInvalid).toBe(false)
+        for (const alt of out.alternatives) {
+            const [h, f] = alt.report.maxFill.fiches
+            expect(f.posees).toBe(5 * alt.report.maxFill.lots)
+            expect(h.posees).toBe(alt.report.maxFill.lots)
+            expect(alt.report.overlapFree).toBe(true)
+        }
+    })
+
+    describe('hote allonge qui ne tient qu\'a 90 degres (400 x 150, tole 320 x 420)', () => {
+        const elongated = () => file('long', 1, centered(400, 150), { ratio: 1, rotations: [0, 90] }, [circle(0, 0, 35)])
+
+        it('eventail libre : un bloc, aucun refus, quatre par trou', async () => {
+            const { payload, outcome, out } = await runJob(
+                [elongated(), fan('eventail', 5, { ratio: 5 })], { width: 320, height: 420 })
+            expect(payload.maxFill.blocks).toHaveLength(1)
+            expect(payload.maxFill.blocks[0].fills).toHaveLength(4)
+            expect(outcome.ok, String(outcome.error)).toBe(true)
+            expect(out.allAlternativesInvalid).toBe(false)
+            const hostId = idOfSlug(payload, 'long')
+            for (const [k, alt] of out.alternatives.entries()) {
+                const layouts = out.result.alternatives[k].solution.layouts
+                const hosts = countOf(layouts, hostId)
+                expect(hosts).toBeGreaterThan(0)
+                expect(nestedPerHost(payload, layouts, hostId)).toEqual(Array(hosts).fill(4))
+                // Tous a 90 degres : a 0 l'hote (400 de large) ne tient pas dans 320.
+                for (const l of layouts) {
+                    for (const p of l.placed_items.filter((q) => q.item_id === hostId)) {
+                        expect(Math.round(p.transformation.rotation) % 180).toBe(90)
+                    }
+                }
+                expect(alt.report.overlapFree).toBe(true)
+                expect(alt.report.insideSheet).toBe(true)
+            }
+        })
+
+        it('eventail a la seule rotation 0 : pas de bloc, aucun refus', async () => {
+            const { payload, outcome, out } = await runJob(
+                [elongated(), fan('eventail', 5, { ratio: 5, rotations: [0] })], { width: 320, height: 420 })
+            expect(payload.maxFill.blocks).toBeUndefined()
+            expect(outcome.ok, String(outcome.error)).toBe(true)
+            expect(out.allAlternativesInvalid).toBe(false)
+            expect(out.alternatives.length).toBeGreaterThan(0)
+        })
+    })
+})
