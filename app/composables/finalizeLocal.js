@@ -160,11 +160,6 @@ export function buildLiveLayout(result, payload, bestAlt, measuredDensity = null
 }
 
 /**
- * Post-pass + garde + tri d'affichage + DXF. MUTE `result.alternatives` (filtrées,
- * puis remises dans l'ordre affiché).
- * @returns {{ alternatives, liveLayout, placed, allAlternativesInvalid, localDiscarded, result, jobSheets }}
- */
-/**
  * Remplissage maximum : premiere fiche dont le compte de l'orchestrateur (`expected`) differe
  * de celui des poses finales (`got`), ou null. Fiches appariees par slug. Un cote absent
  * (alternative de la grille, moteur seul) : on ne juge pas.
@@ -288,6 +283,11 @@ async function appendBppGrid(result, payload) {
     }
 }
 
+/**
+ * Post-pass + garde + tri d'affichage + DXF. MUTE `result.alternatives` (filtrées,
+ * puis remises dans l'ordre affiché).
+ * @returns {{ alternatives, liveLayout, placed, allAlternativesInvalid, localDiscarded, result, jobSheets }}
+ */
 export async function assembleBrowserArtifacts({ result, payload, sources, jobSlug, qa = null, withPositions = true }) {
     // Entités réelles des sources (positions des pièces), lues une fois par source.
     const entityIndex = entityIndexOf(sources)

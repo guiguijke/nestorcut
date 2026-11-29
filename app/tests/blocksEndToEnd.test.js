@@ -132,6 +132,14 @@ function nestedPerHost(payload, layouts, hostId) {
     return per
 }
 
+/** Espacement demande 2 mm : lu dans la verification de la geometrie fusionnee dans le rapport. */
+function expectSpacing(report) {
+    const v = report.verify ?? report
+    expect(v.spacingOk, 'espacement respecte').not.toBe(false)
+    expect(typeof v.smallestGapMm, 'ecart mesure').toBe('number')
+    expect(v.smallestGapMm).toBeGreaterThanOrEqual(2 - 0.01)
+}
+
 const idOfSlug = (payload, slug) => payload.parts.find((p) => p.file_slug === slug).id
 
 describe('trous remplis par blocs, avec le vrai moteur', () => {
@@ -161,6 +169,7 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
             expect(fans).toBeGreaterThanOrEqual(5 * mf.lots)
             expect(alt.report.overlapFree).toBe(true)
             expect(alt.report.insideSheet).toBe(true)
+            expectSpacing(alt.report)
             expect(alt.report.holesFilled).toBe(4 * squares)
             // Comptes du rapport = comptes de l'orchestrateur (la garde de la finalisation).
             const orch = out.result.alternatives[k].maxFill
@@ -170,16 +179,39 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
         })
     })
 
-    it('proportion exacte : eventails = 5 x lots', async () => {
-        const { outcome, out } = await runJob(
+    it('proportion exacte : eventails = 5 x lots, quatre nichés par carre', async () => {
+        const { payload, outcome, out } = await runJob(
             [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 5, { ratio: 5 })], { width: 420, height: 320 }, { exact: true })
         expect(outcome.ok, String(outcome.error)).toBe(true)
         expect(out.allAlternativesInvalid).toBe(false)
-        for (const alt of out.alternatives) {
+        const squareId = idOfSlug(payload, 'carre')
+        for (const [k, alt] of out.alternatives.entries()) {
+            const layouts = out.result.alternatives[k].solution.layouts
             const [h, f] = alt.report.maxFill.fiches
             expect(f.posees).toBe(5 * alt.report.maxFill.lots)
             expect(h.posees).toBe(alt.report.maxFill.lots)
+            const squares = countOf(layouts, squareId)
+            expect(nestedPerHost(payload, layouts, squareId)).toEqual(Array(squares).fill(4))
             expect(alt.report.overlapFree).toBe(true)
+            expectSpacing(alt.report)
+        }
+    })
+
+    it('proportion exacte, eventail 2 pour 1 : au plus floor(2 / 1) = 2 par trou', async () => {
+        const { payload, outcome, out } = await runJob(
+            [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 2, { ratio: 2 })], { width: 420, height: 320 }, { exact: true })
+        expect(outcome.ok, String(outcome.error)).toBe(true)
+        expect(out.allAlternativesInvalid).toBe(false)
+        expect(payload.maxFill.blocks[0].fills.length).toBeLessThanOrEqual(2)
+        const squareId = idOfSlug(payload, 'carre')
+        for (const [k, alt] of out.alternatives.entries()) {
+            const layouts = out.result.alternatives[k].solution.layouts
+            const per = nestedPerHost(payload, layouts, squareId)
+            expect(per.length).toBeGreaterThan(0)
+            per.forEach((n) => expect(n).toBeLessThanOrEqual(2))
+            expect(alt.report.maxFill.fiches[1].posees).toBe(2 * alt.report.maxFill.lots)
+            expect(alt.report.overlapFree).toBe(true)
+            expectSpacing(alt.report)
         }
     })
 
@@ -207,6 +239,7 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
                 }
                 expect(alt.report.overlapFree).toBe(true)
                 expect(alt.report.insideSheet).toBe(true)
+                expectSpacing(alt.report)
             }
         })
 
