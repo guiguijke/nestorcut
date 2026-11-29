@@ -117,7 +117,9 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
     it('les textes français sont ceux du propriétaire (espaces du fichier)', () => {
         const fr = DICTS.fr
         const NB = '\u00a0'
-        expect(fr['live.maxFillSearch']).toBe(`Remplissage maximum${NB}: {lots} lots tiennent, essai à {target} lots`)
+        expect(fr['live.maxFillSearch']).toBe(`Remplissage maximum${NB}: {fit}, essai à {target}`)
+        expect(fr['live.maxFillFit.other']).toBe('{n} lots tiennent')
+        expect(fr['live.maxFillLots.one']).toBe('{n} lot')
         expect(fr['live.maxFillTopUp']).toBe(`Remplissage maximum${NB}: ajout des pièces qui rentrent encore`)
         expect(fr['report.maxFillTitle']).toBe('Remplissage maximum')
         expect(fr['report.lots.one']).toBe(`{n} lot${NB}: {list}`)
@@ -131,7 +133,11 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
     it('les guillemets et les paramètres suivent la langue', () => {
         for (const code of LOCALES.map((l) => l.code || l)) {
             const d = DICTS[code]
-            expect(d['live.maxFillSearch']).toContain('{lots}')
+            expect(d['live.maxFillSearch']).toContain('{fit}')
+            for (const k of ['live.maxFillFit', 'live.maxFillLots', 'live.maxFillFitPieces', 'live.maxFillPieces', 'project.maxFillCards']) {
+                expect(d[`${k}.one`], `${code}:${k}.one`).toContain('{n}')
+                expect(d[`${k}.other`], `${code}:${k}.other`).toContain('{n}')
+            }
             expect(d['live.maxFillSearch']).toContain('{target}')
             expect(d['report.lots.other']).toContain('{n}')
             expect(d['report.lots.other']).toContain('{list}')
@@ -155,6 +161,14 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
     it('une carte « Partiel » ne vient pas de pièces cochées : requested = placed sous remplissage maximum', () => {
         const src = read('../composables/localJobPrivate.js')
         expect(src).toContain('maxFillStats')
+    })
+
+    it("en-tête du projet : pièces fixes et fiches cochées, jamais une somme de proportions", () => {
+        const page = read('../pages/project/[slug].vue')
+        expect(page).toContain("tp('project.maxFillCards'")
+        expect(page).toContain('filesGetters.fixedPartsCount')
+        const body = page.slice(page.indexOf('const partsFilesLine'), page.indexOf('const maxFillOn'))
+        expect(body).not.toContain("tp('unit.part', nParts)")
     })
 
     it("ligne d'état : pas de « meilleur X % » sur une image à lots (elle peut venir d'un sens moins bon)", () => {

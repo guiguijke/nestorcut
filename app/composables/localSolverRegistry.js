@@ -123,7 +123,7 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 // Remplissage maximum : la progression de la recherche (lots acquis, cible,
                 // phase) est une ligne de texte, jamais une frame à dessiner.
                 if (evt.type === 'progress') {
-                    if (evt.stage === 'maxfill') j.maxFill = { lots: evt.lots, cible: evt.cible ?? null, phase: evt.phase ?? 'search' }
+                    if (evt.stage === 'maxfill') j.maxFill = { lots: evt.lots, cible: evt.cible ?? null, phase: evt.phase ?? 'search', ...(evt.single ? { single: true } : {}) }
                     return
                 }
                 if (evt.stage === 'finalizing') {

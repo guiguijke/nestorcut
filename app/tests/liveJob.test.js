@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { pluralSelect, translate } from '../utils/i18n'
 import {
     belongsToProject,
     pickAwaitingLocal,
@@ -379,6 +380,27 @@ describe('vue en direct : chaque sens garde sa meilleure image à lots', () => {
     })
 })
 
+describe('vue en direct : la ligne des lots, accordée (banc du 29/11)', () => {
+    const NB = '\u00a0'
+    const tr = (code) => (key, p) => translate(key, code, p)
+    const trp = (code) => (key, n, p) => translate(`${key}.${pluralSelect(code, n)}`, code, { n, ...(p || {}) })
+    const fr = (mf) => liveMaxFillText(tr('fr'), mf, trp('fr'))
+
+    it('« 0 lot tient, essai à 1 lot » : singulier en français pour 0 et 1', () => {
+        expect(fr({ lots: 0, cible: 1, phase: 'search' })).toBe(`Remplissage maximum${NB}: 0 lot tient, essai à 1 lot`)
+        expect(fr({ lots: 1, cible: 2, phase: 'search' })).toBe(`Remplissage maximum${NB}: 1 lot tient, essai à 2 lots`)
+        expect(fr({ lots: 53, cible: 61, phase: 'search' })).toBe(`Remplissage maximum${NB}: 53 lots tiennent, essai à 61 lots`)
+    })
+    it('une seule fiche cochée parle en pièces, comme « Maximum posé : 83 A »', () => {
+        expect(fr({ lots: 83, cible: 88, phase: 'search', single: true })).toBe(`Remplissage maximum${NB}: 83 pièces tiennent, essai à 88 pièces`)
+    })
+    it('les autres langues accordent aussi (0 est pluriel hors du français)', () => {
+        expect(liveMaxFillText(tr('en'), { lots: 1, cible: 2, phase: 'search' }, trp('en'))).toBe('Maximum fill: 1 batch fits, trying 2 batches')
+        expect(liveMaxFillText(tr('de'), { lots: 53, cible: 61, phase: 'search' }, trp('de'))).toBe('Maximale Füllung: 53 Sätze passen, Versuch mit 61 Sätzen')
+        expect(liveMaxFillText(tr('de'), { lots: 0, cible: 1, phase: 'search' }, trp('de'))).toBe('Maximale Füllung: 0 Sätze passen, Versuch mit 1 Satz')
+    })
+})
+
 describe('vue en direct : remplissage maximum', () => {
     const t = (key, p) => `${key}${JSON.stringify(p ?? {})}`
 
@@ -389,7 +411,8 @@ describe('vue en direct : remplissage maximum', () => {
         expect(livePartialText(t, { total: null, placed: 5, maxFill: null })).toBeNull()
     })
     it('la ligne suit la recherche, puis la recharge', () => {
-        expect(liveMaxFillText(t, { lots: 54, cible: 62, phase: 'search' })).toBe('live.maxFillSearch{"lots":54,"target":62}')
+        expect(liveMaxFillText(t, { lots: 54, cible: 62, phase: 'search' })).toBe(
+            'live.maxFillSearch{"fit":"live.maxFillFit.other{\\"n\\":54}","target":"live.maxFillLots.other{\\"n\\":62}"}')
         expect(liveMaxFillText(t, { lots: 60, cible: null, phase: 'topup' })).toBe('live.maxFillTopUp{}')
         expect(liveMaxFillText(t, null)).toBeNull()
         expect(liveMaxFillText(t, { lots: 3, cible: undefined, phase: 'search' })).toBeNull()

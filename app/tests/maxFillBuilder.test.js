@@ -31,6 +31,24 @@ const build = (files, { sheets = S1, maxFill = { exact: false }, deps = {}, ...p
     )
 const refusal = async (promise) => { try { await promise } catch (e) { return e } return null }
 
+describe('même résultat sur tous les paliers (point 13 du 28/11)', () => {
+    const withBudget = (files, timeBudgetSec, maxFill = { exact: false }) => buildLocalPayload(
+        { files, params: { sheets: S1, space: 2, ...(maxFill ? { maxFill } : {}) }, profile: { timeBudgetSec } },
+        {},
+    )
+
+    it('la graine du remplissage maximum ne dépend pas du mur du palier (Free 600 s, Illimité 300 s, Pro 180 s)', async () => {
+        const seeds = await Promise.all([600, 300, 180].map(async (b) => (await withBudget([A(), B(), C()], b)).payload.engineConfig.prng_seed))
+        expect(new Set(seeds).size).toBe(1)
+    })
+
+    it('sans fiche cochée, la graine suit toujours le budget, comme avant', async () => {
+        const plain = () => [file('a', 1, box(200, 100)), file('b', 2, ell), C()]
+        const [s600, s300] = await Promise.all([600, 300].map(async (b) => (await withBudget(plain(), b, null)).payload.engineConfig.prng_seed))
+        expect(s600).not.toBe(s300)
+    })
+})
+
 describe('S1 : la préparation du calcul de remplissage maximum', () => {
     it('multi-tôles forcé (la règle de la bande l\'aurait choisie), finition de la tôle partielle coupée', async () => {
         // Témoin : sans fiche cochée, la même tôle de stock 1 donne une bande.

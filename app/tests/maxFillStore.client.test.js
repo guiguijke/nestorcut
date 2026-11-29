@@ -141,6 +141,10 @@ describe('requête', () => {
         tick(0)
         tick(1, 2)
         expect(store.getters.filesCount).toBe(3)
+        // L'en-tête dit les pièces fixes seulement (la fiche 2, quantité 0 ici).
+        expect(store.getters.fixedPartsCount).toBe(0)
+        store.actions.updateCount('5', 2)
+        expect(store.getters.fixedPartsCount).toBe(5)
     })
 })
 

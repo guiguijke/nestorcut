@@ -700,6 +700,14 @@ const hasSheetcamFile = computed(() => (projectFiles.value || []).some((f) => f.
 // Tôle importée absente de ce navigateur : dit en clair, Nest grisé. (Une lecture
 // REFUSÉE ne grise rien : le calcul relit et porte son propre message.)
 const missingSheetNames = computed(() => unref(preflightSheets).missing);
+// Remplissage maximum : les fiches cochées n'ont pas de quantité ; on dit les pièces
+// fixes et le nombre de fiches cochées, jamais une somme de proportions.
+const fixedPartsCount = computed(() => filesGetters.fixedPartsCount);
+const partsBits = (nParts) => {
+    if (!unref(maxFillOn)) return [tp('unit.part', nParts)];
+    const fixed = Number(unref(fixedPartsCount)) || 0;
+    return [...(fixed > 0 ? [tp('unit.part', fixed)] : []), tp('project.maxFillCards', Number(filesGetters.maxFillCount) || 0)];
+};
 const partsFilesLine = computed(() => {
     const nParts = unref(filesCount)
     if (!nParts) return ''
@@ -717,8 +725,8 @@ const partsFilesLine = computed(() => {
         }
         nFiles += 1
     }
-    if (nFiles === files.length) return `${tp('unit.part', nParts)} · ${tp('unit.file', nFiles)}`
-    return `${tp('unit.part', nParts)} · ${tp('unit.depositedFile', nFiles)}`
+    if (nFiles === files.length) return `${partsBits(nParts).join(' · ')} · ${tp('unit.file', nFiles)}`
+    return `${partsBits(nParts).join(' · ')} · ${tp('unit.depositedFile', nFiles)}`
 })
 // U2 : carte pré-vol — réponse avant le calcul, recalculée à chaque réglage.
 // Pluriel accordé ; l'aire est omise si inconnue (jamais « — m² »).
@@ -741,7 +749,7 @@ const preflightLine = computed(() => {
         nFiles += 1
     }
     const bits = [
-        tp('unit.part', nParts),
+        ...partsBits(nParts),
         nFiles === files.length ? tp('unit.file', nFiles) : tp('unit.depositedFile', nFiles),
     ]
     if (report?.totalInflatedMm2 > 0) {

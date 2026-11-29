@@ -676,7 +676,7 @@ function progress(ctx, st, cible, phase = 'search') {
         }
     }
     if (leader != null && leader !== st.bias) return
-    ctx.onLive({ type: 'progress', stage: 'maxfill', lots: Math.max(0, Number.isFinite(lead) ? lead : 0), cible, phase })
+    ctx.onLive({ type: 'progress', stage: 'maxfill', lots: Math.max(0, Number.isFinite(lead) ? lead : 0), cible, phase, ...(ctx.plan.single ? { single: true } : {}) })
 }
 
 function prepare(ctx, demands, n) {

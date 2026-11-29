@@ -279,7 +279,7 @@ const props = defineProps({
     partialTotal: { type: Number, default: null },
 });
 
-const { t, fmtPercent, locale } = useLocale();
+const { t, tp, fmtPercent, locale } = useLocale();
 // strip_width arrives in canonical mm — fmtLength converts at display.
 const { fmtLength } = useUnit();
 // NOTE: bare $fetch (Nuxt auto-import) — nuxtApp.$fetch is not reliable
@@ -606,7 +606,7 @@ const best = computed(() => fittingBest.value || partialBest.value || null);
 
 // Remplissage maximum : la progression du calcul (lots acquis, cible), ou null.
 const maxFillProgress = computed(() => props.result?.progress?.maxFill || null);
-const maxFillLine = computed(() => liveMaxFillText(t, maxFillProgress.value));
+const maxFillLine = computed(() => liveMaxFillText(t, maxFillProgress.value, tp));
 
 const partialLine = computed(() => {
     if (!isPartialView.value) return null;

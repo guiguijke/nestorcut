@@ -233,13 +233,18 @@ export function lotsFrameClasses(frame, classes, currentOf) {
  * {target} lots », puis « ajout des pièces qui rentrent encore ». `maxFill` : la dernière
  * progression `{ type: 'progress', stage: 'maxfill', lots, cible, phase }` (le registre la garde).
  */
-export function liveMaxFillText(t, maxFill) {
+export function liveMaxFillText(t, maxFill, tp = null) {
     if (!maxFill || typeof maxFill !== 'object') return null
     if (maxFill.phase === 'topup') return t('live.maxFillTopUp')
     const lots = Number(maxFill.lots)
     const target = Number(maxFill.cible)
     if (!Number.isFinite(lots) || !Number.isFinite(target) || maxFill.cible == null) return null
-    return t('live.maxFillSearch', { lots, target })
+    // Pluriels accordés (« 0 lot tient », « essai à 1 lot ») ; une seule fiche cochée
+    // parle en pièces, comme « Maximum posé : 83 A ».
+    const plural = typeof tp === 'function' ? tp : (key, n, p) => t(`${key}.${n === 1 ? 'one' : 'other'}`, p)
+    const fitKey = maxFill.single ? 'live.maxFillFitPieces' : 'live.maxFillFit'
+    const unitKey = maxFill.single ? 'live.maxFillPieces' : 'live.maxFillLots'
+    return t('live.maxFillSearch', { fit: plural(fitKey, lots, { n: lots }), target: plural(unitKey, target, { n: target }) })
 }
 
 /**

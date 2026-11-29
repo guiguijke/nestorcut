@@ -1750,6 +1750,10 @@ export const filesStore = readonly({
             // la demande est alors bloquée par isInvalidParams, pas par « aucune pièce »).
             state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? effectiveRatio(curr, state.maxFillCount) : curr.count), 0)
         ),
+        // Pièces des fiches fixes seulement (les fiches cochées n'ont pas de quantité).
+        fixedPartsCount: getter((state) =>
+            state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? 0 : curr.count), 0)
+        ),
         isNewParams: getter((state) => state.requestBody !== state.lastParams),
         // Corps JSON de la prochaine demande de nesting (lu par les tests).
         requestBody: getter((state) => state.requestBody),

@@ -1868,10 +1868,13 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
 
     // h) Seed déterministe (instance + espacement + budget — la config est
     //    EXCLUE : un A/B à seed égal reste possible, piège #17).
+    //    Remplissage maximum : le budget est celui du palier (600, 300, 180 s), que les
+    //    sous-calculs n'utilisent pas ; il est remplacé par une marque fixe pour que tous
+    //    les paliers aient la même graine, donc le même résultat (point 13 du 28/11).
     const seed = await deterministicSeed({
         instance: solveInstance,
         space,
-        budget: timeBudgetSec,
+        budget: maxFillOn ? 'maxFill' : timeBudgetSec,
     })
 
     // g) engineConfig (miroir de build_engine_config). Profil navigateur

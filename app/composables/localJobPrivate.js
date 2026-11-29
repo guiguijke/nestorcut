@@ -694,6 +694,8 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         localConfig: fetched?.localConfig,
         payload,
     })
+    // Taille du pool affichée par la vue (voir plus bas pour le remplissage maximum).
+    let liveWalks = poolConc
 
     // J-085 : l'instance réduite est réindexée — les frames live du moteur
     // portent les ids réduits, la vue live (itemMap) les ids d'origine.
@@ -742,7 +744,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                   // 100 % client (pas d'itemMap sur le doc serveur).
                   itemMap: itemMap || evt?.itemMap,
                   // J-093 : taille du pool affichée par la vue (stat libellée).
-                  walks: poolConc,
+                  walks: liveWalks,
                   // Pièces demandées au total : la vue live en tire « n sur m
                   // pièces posées » tant qu'aucune disposition ne tient.
                   requested: requestedTotal,
@@ -753,7 +755,11 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // historique inchangé). runPool orchestre spawn/seeds/merge moteur.
     // Remplissage maximum : l'orchestrateur 3i (sous-calculs à une recherche,
     // même forme de retour). Sans fiche cochée, le chemin d'avant, inchangé.
-    const { runPool } = await import('./localPool')
+    const pool = await import('./localPool')
+    const { runPool } = pool
+    // Remplissage maximum : les sens tournent ensemble, une recherche chacun, au plus
+    // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
+    if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
     const outcome = payload?.maxFill
         ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
         : await runPool(jobSlug, payload, { onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
