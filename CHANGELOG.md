@@ -4,6 +4,38 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.28
+
+*FR*
+
+- Remplissage maximum, sur les projets « Cet appareil » : cochez « Insérer le maximum de pièces » sur une ou plusieurs fiches et donnez à chacune une proportion (par exemple 1 A pour 2 B). Les tôles déclarées sont remplies avec autant de lots complets que possible, puis avec les pièces cochées qui rentrent encore ; cochez « Proportion exacte » pour s'arrêter aux lots complets. Les fiches non cochées gardent leur quantité et sont toujours toutes placées. Le calcul prend jusqu'à une minute. Pas avec une tôle à quantité illimitée.
+- Résultat, rapport, texte copié, CSV et PDF : « 60 lots : 60 A, 120 B, + 11 B » et « Quantités fixes : 3 C, toutes placées ».
+
+*EN*
+
+- Maximum fill, on "This device" projects: tick "Insert as many parts as fit" on one or more cards and give each a ratio (for example 1 A for 2 B). The declared sheets are filled with as many complete batches as possible, then with the ticked parts that still fit; tick "Exact ratio" to stop at complete batches. Unticked cards keep their quantity and are always all placed. The calculation takes up to a minute. Not with an unlimited-quantity sheet.
+- Result, report, copied text, CSV and PDF: "60 batches: 60 A, 120 B, + 11 B" and "Fixed quantities: 3 C, all placed".
+
+*PT*
+
+- Preenchimento máximo, nos projetos "Este dispositivo": marque "Inserir o máximo de peças" em uma ou mais fichas e dê a cada uma uma proporção (por exemplo 1 A para 2 B). As chapas declaradas são preenchidas com o máximo de lotes completos, depois com as peças marcadas que ainda cabem; marque "Proporção exata" para parar nos lotes completos. As fichas não marcadas mantêm a quantidade e são sempre todas colocadas. O cálculo leva até um minuto. Não com uma chapa de quantidade ilimitada.
+- Resultado, relatório, texto copiado, CSV e PDF: "60 lotes: 60 A, 120 B, + 11 B" e "Quantidades fixas: 3 C, todas colocadas".
+
+*IT*
+
+- Riempimento massimo, nei progetti «Questo dispositivo»: spunta «Inserisci il massimo di pezzi» su una o più schede e dai a ciascuna una proporzione (per esempio 1 A per 2 B). Le lamiere dichiarate vengono riempite con il maggior numero possibile di lotti completi, poi con i pezzi spuntati che ci stanno ancora; spunta «Proporzione esatta» per fermarti ai lotti completi. Le schede non spuntate mantengono la loro quantità e sono sempre tutte posizionate. Il calcolo richiede fino a un minuto. Non con una lamiera in quantità illimitata.
+- Risultato, rapporto, testo copiato, CSV e PDF: «60 lotti: 60 A, 120 B, + 11 B» e «Quantità fisse: 3 C, tutte collocate».
+
+*DE*
+
+- Maximale Füllung, bei Projekten „Dieses Gerät“: Kreuzen Sie bei einer oder mehreren Karten „Maximal viele Teile einfügen“ an und geben Sie jeder ein Verhältnis (zum Beispiel 1 A zu 2 B). Die angegebenen Bleche werden mit so vielen vollständigen Sätzen wie möglich gefüllt, dann mit den angekreuzten Teilen, die noch passen; kreuzen Sie „Genaues Verhältnis“ an, um bei vollständigen Sätzen aufzuhören. Nicht angekreuzte Karten behalten ihre Menge und werden immer vollständig platziert. Die Berechnung dauert bis zu einer Minute. Nicht mit einem Blech in unbegrenzter Menge.
+- Ergebnis, Bericht, kopierter Text, CSV und PDF: „60 Sätze: 60 A, 120 B, + 11 B“ und „Feste Mengen: 3 C, alle platziert“.
+
+*ES*
+
+- Llenado máximo, en los proyectos «Este dispositivo»: marque «Insertar el máximo de piezas» en una o varias fichas y dé a cada una una proporción (por ejemplo 1 A por 2 B). Las chapas declaradas se llenan con el máximo de lotes completos y luego con las piezas marcadas que aún caben; marque «Proporción exacta» para detenerse en los lotes completos. Las fichas sin marcar conservan su cantidad y siempre se colocan todas. El cálculo tarda hasta un minuto. No con una chapa de cantidad ilimitada.
+- Resultado, informe, texto copiado, CSV y PDF: «60 lotes: 60 A, 120 B, + 11 B» y «Cantidades fijas: 3 C, todas colocadas».
+
 ## V0.9.27
 
 *FR*
