@@ -25,10 +25,23 @@
  *   EDGE : S1 avec distance au bord 10 mm ; SP0 : S1 à espacement 0 ;
  *   BIG  : tôle 3000 x 3200, A 1, B 2 (environ 1 000 pièces), C 3 fixe.
  *
+ * Trous remplis par blocs (formes de synthèse : SQ carré 100 x 100 à trou rond de rayon 35, FAN
+ * éventail de 90° de rayon 28, RECT 400 x 300, FRAME cadre 600 x 600 à trou 400 x 400, SQ20 carré de 20) :
+ *   OWN      : tôle 1000 x 2000, SQ 1 + FAN 5 cochés (le cas du propriétaire) ;
+ *   OWN2     : OWN, proportion 1 pour 2 ; OWN25 : SQ 2 + FAN 5 ;
+ *   OWNTU    : SQ 1, FAN 2, RECT 1 cochés, tôle réglée pour que la recharge garde la fiche du carré ;
+ *   OWNFIX   : 10 SQ fixes + FAN coché seul ; OWNEDGE : OWN, distance au bord 10 mm ;
+ *   OWNDISC  : OWN sur le disque importé de 500 mm (avec zone interdite) ;
+ *   OWNROT   : OWN, SQ aux rotations {0, 90} ; OWNROT0 : OWN, FAN à la seule rotation 0 (pas de gabarit) ;
+ *   ROUNDSQ  : SQ 1 + petits carrés SQ20 (--fillsize, --ratios) : étude de BLOCK_MIN_FILL sur un trou rond ;
+ *   BIGHOLE  : FRAME 1 + SQ20 1 cochés (règle BLOCK_MIN_FILL : gabarit ou trou ouvert).
+ *    * Option --min-fill <x> : valeur de BLOCK_MIN_FILL pour CE lancement (le module est lu avec la constante
+ * remplacée, rien n'est écrit dans le dépôt). Option --tag <texte> : suffixe du fichier de sortie.
+ *
  * Usage :
  *   node scripts/qa-maxfill-wasm.mjs --scenario S1 --seed 1 [--dirs left,bottom,balanced]
  *        [--exact] [--concurrency 1] [--out <dossier>] [--space mm] [--edge mm] [--cap s]
- *        [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
+ *        [--sheet LxH] [--ratios A=1,B=2] [--fillsize S] [--min-fill x] [--tag t] [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
  * Sortie : <out>/maxfill_<scénario>_s<graine>_<sens>[_exact].json — sous-calculs (étape, N,
  * budget, temps, posées / demandées), lots et comptes par fiche, et pour chaque
  * proposition les pièces posées en repère de tôle (anneaux), pour un contrôle de
@@ -46,10 +59,19 @@ const ROOT = path.resolve(HERE, '..')
 
 // Résolution des imports de l'app hors Nuxt : `~~/` -> racine du dépôt, `~/` -> app/,
 // imports relatifs sans extension -> `.js`.
+const argMinFill = (() => { const i = process.argv.indexOf('--min-fill'); return i >= 0 ? Number(process.argv[i + 1]) : null })()
 const hook = `
 import { existsSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = ${JSON.stringify(pathToFileURL(ROOT + path.sep).href)}
+const MINFILL = ${JSON.stringify(argMinFill)}
+export async function load(url, context, next) {
+    const r = await next(url, context)
+    if (MINFILL != null && url.endsWith('/app/composables/localBridge.js')) {
+        return { ...r, source: String(r.source).replace(/export const BLOCK_MIN_FILL = [0-9.]+/, 'export const BLOCK_MIN_FILL = ' + MINFILL) }
+    }
+    return r
+}
 export async function resolve(specifier, context, next) {
     let s = specifier
     if (s.startsWith('~~/')) s = new URL(s.slice(3), ROOT).href
@@ -87,8 +109,33 @@ const SHAPES = {
     H: [[0, 0], [300, 0], [300, 300], [0, 300], [0, 0]],
     F: [[0, 0], [50, 0], [50, 50], [0, 50], [0, 0]],
 }
+const ringCircle = (r, n = 64) => {
+    const pts = Array.from({ length: n }, (_, i) => {
+        const a = (2 * Math.PI * i) / n
+        return [+(r * Math.cos(a)).toFixed(4), +(r * Math.sin(a)).toFixed(4)]
+    })
+    return [...pts, pts[0]]
+}
+// Carré 100 x 100 centré à trou rond r = 35 ; éventail de 90°, rayon 28, sommet en (0 ; 2,8284) (boîte 39,6 x 28).
+SHAPES.SQ = [[-50, -50], [50, -50], [50, 50], [-50, 50], [-50, -50]]
+SHAPES.FAN = (() => {
+    const pts = [[0, 2.8284]]
+    for (let i = 0; i <= 24; i++) {
+        const a = Math.PI / 4 + (Math.PI / 2) * (i / 24)
+        pts.push([+(28 * Math.cos(a)).toFixed(4), +(2.8284 + 28 * Math.sin(a)).toFixed(4)])
+    }
+    pts.push([0, 2.8284])
+    return pts
+})()
+SHAPES.RECT = [[0, 0], [400, 0], [400, 300], [0, 300], [0, 0]]
+SHAPES.FRAME = [[0, 0], [600, 0], [600, 600], [0, 600], [0, 0]]
+SHAPES.SQ20 = [[0, 0], [20, 0], [20, 20], [0, 20], [0, 0]]
 // Trou du cadre H : 120 x 120 (B, 80 x 60, y entre ; F, 50 x 50, aussi).
-const HOLES = { H: [[[90, 90], [210, 90], [210, 210], [90, 210], [90, 90]]] }
+const HOLES = {
+    H: [[[90, 90], [210, 90], [210, 210], [90, 210], [90, 90]]],
+    SQ: [ringCircle(35)],
+    FRAME: [[[100, 100], [500, 100], [500, 500], [100, 500], [100, 100]]],
+}
 // Tôle importée : disque de 500 mm de diamètre (72 côtés) et une zone interdite rectangulaire.
 const DISC = Array.from({ length: 73 }, (_, i) => {
     const a = (2 * Math.PI * (i % 72)) / 72
@@ -104,11 +151,41 @@ const SCENARIOS = {
     EDGE: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 }, edge: 10 },
     SP0: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 }, space: 0 },
     BIG: { sheets: [{ width: 3000, height: 3200, count: 1 }], ticked: { A: 1, B: 2 }, fixed: { C: 3 } },
+    OWN: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 1, FAN: 5 }, fixed: {} },
+    OWN2: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 1, FAN: 2 }, fixed: {} },
+    OWN25: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 2, FAN: 5 }, fixed: {} },
+    OWNTU: { sheets: [{ width: 3000, height: 1000, count: 1 }], ticked: { SQ: 1, FAN: 2, RECT: 1 }, fixed: {} },
+    OWNFIX: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { FAN: 1 }, fixed: { SQ: 10 } },
+    OWNEDGE: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 1, FAN: 5 }, fixed: {}, edge: 10 },
+    OWNDISC: { sheets: [{ width: 500, height: 500, count: 1, shapeId: 'sheet-disc' }], ticked: { SQ: 1, FAN: 5 }, fixed: {}, disc: true },
+    OWNROT: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 1, FAN: 5 }, fixed: {}, rots: { SQ: [0, 90] } },
+    OWNROT0: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { SQ: 1, FAN: 5 }, fixed: {}, rots: { FAN: [0] } },
+    ROUNDSQ: { sheets: [{ width: 600, height: 1000, count: 1 }], ticked: { SQ: 1, SQ20: 8 }, fixed: {} },
+    BIGHOLE: { sheets: [{ width: 1000, height: 2000, count: 1 }], ticked: { FRAME: 1, SQ20: 1 }, fixed: {} },
 }
 // Graines de l'essai du 28/11 (maître du calcul ; les sous-calculs en dérivent).
 const SEEDS = { 1: '4122680510047324256', 2: '987654321987' }
 const scn = SCENARIOS[args.scenario]
 if (!scn) throw new Error(`scénario inconnu : ${args.scenario}`)
+if (args.ratios) {
+    // --ratios SQ=1,FAN=5 : remplace les proportions (fiches cochées) ou quantités (fiches fixes) du scénario.
+    for (const kv of String(args.ratios).split(',')) {
+        const [card, v] = kv.split('=')
+        if (card in (scn.ticked || {})) scn.ticked[card] = Number(v)
+        else if (card in (scn.fixed || {})) scn.fixed[card] = Number(v)
+        else throw new Error(`--ratios : fiche inconnue ${card}`)
+    }
+}
+if (args.sheet) {
+    // --sheet LxH : remplace la taille de la tôle rectangulaire du scénario (réglage de banc).
+    const [w, h] = String(args.sheet).split('x').map(Number)
+    scn.sheets = scn.sheets.map((sh) => ({ ...sh, width: w, height: h }))
+}
+if (args.fillsize) {
+    // --fillsize S : la petite pièce SQ20 devient un carré de S mm (étude de BLOCK_MIN_FILL).
+    const f = Number(args.fillsize)
+    SHAPES.SQ20 = [[0, 0], [f, 0], [f, f], [0, f], [0, 0]]
+}
 const SPACE = args.space != null ? Number(args.space) : (scn.space ?? 2)
 const EDGE = args.edge != null ? Number(args.edge) : (scn.edge ?? null)
 const directions = String(args.dirs).split(',').map((s) => s.trim()).filter(Boolean)
@@ -180,7 +257,7 @@ const files = [
     slug: card.toLowerCase(),
     name: `${card}.dxf`,
     count,
-    rotations: [0, 90, 180, 270],
+    rotations: scn.rots?.[card] || [0, 90, 180, 270],
     ...(ratio != null ? { ratio } : {}),
     parts: [{ coordinates: SHAPES[card], holes: HOLES[card] || [], handles: ['1'] }],
 }))
@@ -347,7 +424,8 @@ const file = path.join(args.out, `${tag}.json`)
 fs.writeFileSync(file, JSON.stringify({
     scenario: args.scenario, seed: args.seed, directions, exact: args.exact, concurrency: args.concurrency,
     space: payload.engineConfig.min_item_separation ?? 0, requestedSpace: SPACE, edge: EDGE, edgeShift: shift,
-    nUb: payload.maxFill.nUb,
+    ticked: scn.ticked, fixed: scn.fixed, nUb: payload.maxFill.nUb, minFill: argMinFill, instanceItems: payload.instance.items.length,
+    blocks: (payload.maxFill.blocks || []).map((b) => ({ host: b.hostItemId, fills: b.fills.map((f) => ({ item: f.itemId, rot: f.rot })) })),
     ok: outcome.ok, error: outcome.error ?? null, wallSec, liveFrames: frames, finalFrames: finals,
     subRuns, summary: outcome.result?.maxFill ?? null, alternatives, finalCheck,
 }, null, 1))

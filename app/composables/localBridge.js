@@ -371,7 +371,14 @@ export const BLOCK_WORK_BUDGET = 3_000_000
 const BLOCK_STOCK_UNLIMITED = 1000
 // Un gabarit dont l'aire GONFLÉE de pièces, à stock illimité, est sous cette part de l'aire
 // du trou n'est pas gardé : un trou ouvert, où le moteur reste libre, peut mieux faire.
-// Départ 0,5, à régler au banc.
+// Réglé au banc (29/11, scripts/qa-maxfill-wasm.mjs, scénarios BIGHOLE et ROUNDSQ, option --min-fill ;
+// moteur et pool réels, graine 1, un sens, gabarit contre trou ouvert, en lots) :
+//  - cadre 600 x 600 à trou 400 x 400, carrés de 20 à 150 mm, tôle 2000 x 2000, demande de 3 fois la
+//    capacité du gabarit : remplissage 0,20 à 0,40, le gabarit perd 1 à 2 lots sur 9 (7 ou 8 contre 8 ou 9) ;
+//    0,51 : 7 contre 8 ; 0,52 : 7 contre 7 ; 0,58 : 6 contre 6 ;
+//  - carré à trou rond r = 35, petits carrés de 8 à 22 mm : lots égaux (45) partout, sauf 0,505 : 45 contre 44 ;
+//  - cas du propriétaire (éventails, 0,75) : 165 lots contre 144 sans gabarit.
+// Sous 0,5 le gabarit ne gagne jamais, au-dessus il égale ou gagne : 0,5 est gardé.
 export const BLOCK_MIN_FILL = 0.5
 const _SPACE_EPS = 1e-6
 
