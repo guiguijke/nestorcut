@@ -65,16 +65,35 @@ const DIR_ORDER = ['left', 'bottom', 'balanced']
 /**
  * Budgets des sous-calculs, en secondes (entiers : `time_budget_sec` est un u64).
  * Étape 1 et essais : 6 s (valeur « pb6 » de l'essai du 28/11) ; étape 1 avec une
- * seule fiche cochée : 15 s (c'est alors tout le calcul) ; recharge : 15 s.
+ * seule fiche cochée : 15 s par recherche (c'est alors tout le calcul) ; recharge : 15 s.
  * Gros calculs : de `smallParts` à `bigParts` pièces demandées, le budget d'une
- * recherche monte linéairement de 6 s à `bigSec` (15 s au plus vers 1 000 pièces).
+ * recherche irait linéairement de 6 s à `bigSec`. Banc du lot 3 (environ 1 050
+ * pièces, une tôle 3000 x 3200) : à 6 s, 300 lots et la recharge faite en 52 s ;
+ * de 10 à 15 s, 295 à 300 lots, le plafond de 60 s coupe et la recharge saute.
+ * Règle retenue : 6 s partout (`bigSec` = 6, la rampe est plate).
+ *
+ * Une seule fiche cochée : l'étape 1 est reprise avec la graine dérivée suivante
+ * tant que la fenêtre `step1SingleWindow` n'est pas écoulée (au plus
+ * `step1SingleAttempts` recherches de `step1Single` s chacune, raccourcies au reste
+ * de la fenêtre et du plafond) ; le meilleur résultat qui pose toutes les pièces
+ * fixes est gardé, puis la dichotomie part de lui comme avec plusieurs fiches
+ * (l'étape 1 est livrée telle quelle si aucun essai ne fait mieux). Banc du
+ * lot 3 (S3, 112 étapes 1 sur 8 graines) : le moteur ne
+ * distingue pas une pièce fixe d'une pièce cochée de taille voisine (il compte
+ * les pièces non posées), une recherche s'arrête souvent d'elle-même en moins
+ * de 3 s (arrêt par itérations, que plus de budget ne change pas), et trois
+ * étapes 1 sur quatre perdent une C ; les autres donnent surtout 83 lots (82 à
+ * 84, rarement 80 ou 81). Une seule recherche donnait 81 et 82 lots sur les
+ * graines 1 et 2 du banc.
  */
 export const MAX_FILL_BUDGETS = Object.freeze({
     step1: 6,
     step1Single: 15,
+    step1SingleWindow: 30,
+    step1SingleAttempts: 16,
     trial: 6,
     topUp: 15,
-    bigSec: 15,
+    bigSec: 6,
     smallParts: 200,
     bigParts: 1000,
 })
@@ -100,6 +119,9 @@ export function subRunBudgetSec(stage, { nParts = 0, single = false } = {}, budg
  * Recharge sautée (le rapport le dit, champ `topUp`) : au-delà de
  * `maxPlacedPieces` pièces posées (autant de trous), ou à espacement 0 quand
  * `zeroSpacing` est vrai (des trous qui se touchent). Par défaut : jamais.
+ * Banc du lot 3 : la recharge prend 0,4 à 2,5 s jusqu'à 189 trous et 4,8 s
+ * pour 406 ; à espacement 0 le moteur accepte des trous qui se touchent
+ * (24 B posés, aucun recouvrement). Aucun seuil n'est donc utile.
  */
 export const MAX_FILL_TOPUP_SKIP = Object.freeze({ maxPlacedPieces: Infinity, zeroSpacing: false })
 
@@ -565,9 +587,14 @@ function stopped(ctx) {
     return Boolean(ctx.refusal)
 }
 
-function remainingMs(ctx) {
+/** Horloge du plafond, en ms : le temps de l'essai N = 0 (fini ou en cours) n'y compte pas. */
+function capClock(ctx) {
     const paused = ctx.zeroSince != null ? ctx.now() - ctx.zeroSince : 0
-    return ctx.t0 + ctx.capMs + ctx.zeroMs + paused - ctx.now()
+    return ctx.now() - ctx.zeroMs - paused
+}
+
+function remainingMs(ctx) {
+    return ctx.t0 + ctx.capMs - capClock(ctx)
 }
 
 /** Fin d'un sous-calcul à une recherche : son worker est rendu ; l'essai N = 0 part quand il n'en reste aucun. */
@@ -672,7 +699,8 @@ async function runSub(ctx, st, stage, prepared) {
     const nParts = items.reduce((n, it) => n + (Number(it.demand) || 0), 0)
     const nVertices = items.reduce((n, it) => n + (it.shape?.data?.length || 0) * (Number(it.demand) || 0), 0)
     const nominal = subRunBudgetSec(stage, { nParts, single: ctx.plan.single }, ctx.budgets)
-    const budget = Math.min(nominal, Math.floor(remainingMs(ctx) / 1000))
+    // `maxMs` : reste de la fenêtre des reprises de l'étape 1 (une seule fiche cochée).
+    const budget = Math.min(nominal, Math.floor(Math.min(remainingMs(ctx), prepared.maxMs ?? Infinity) / 1000))
     if (!(budget >= 1)) return { stop: 'time' }
     const index = st.sub++
     const seed = deriveSeed(st.dirSeed, index).toString()
@@ -860,6 +888,53 @@ async function runDirection(ctx, bias) {
     }
 }
 
+/**
+ * Étape 1 avec une seule fiche cochée (c'est alors tout le calcul) : reprise avec
+ * la graine dérivée suivante tant que la fenêtre `step1SingleWindow` n'est pas
+ * écoulée, au plus `step1SingleAttempts` recherches. Le meilleur résultat qui
+ * pose toutes les pièces fixes est gardé (le plus de lots ; à égalité, le
+ * premier) et montré dès qu'il gagne des lots. Un résultat qui pose tout arrête
+ * les reprises (la montée suit). Rend la forme de `runSub`, `logged` en plus :
+ * chaque recherche est déjà notée au journal.
+ */
+async function step1Attempts(ctx, st, d1, n1) {
+    const { plan, budgets } = ctx
+    const windowMs = Math.max(0, Number(budgets.step1SingleWindow) || 0) * 1000
+    const maxAttempts = Math.max(1, Math.trunc(Number(budgets.step1SingleAttempts)) || 1)
+    const start = capClock(ctx)
+    let best = null
+    let lost = null
+    for (let a = 0; a < maxAttempts; a++) {
+        const left = windowMs - (capClock(ctx) - start)
+        // La première recherche a toujours son budget ; les reprises, le reste de la fenêtre.
+        if (a > 0 && left < 1000) break
+        const r = await runSub(ctx, st, 'step1', { ...prepare(ctx, d1, n1), ...(a > 0 ? { maxMs: left } : {}) })
+        if (r.stop === 'cancelled') return r
+        if (r.stop) break
+        if (!r.ok) {
+            // Refus nommé (une pièce ne tient nulle part) : il ne dépend pas de la graine.
+            if (REFUSAL.test(r.error) || (!best && !lost)) return r
+            break
+        }
+        const counts = placedCounts(r.alt)
+        const complete = isComplete(r.alt, d1)
+        const fixedOk = fixedPlaced(counts, plan)
+        const lots = lotsOf(counts, plan)
+        st.log.push({ stage: 'step1', n: n1, attempt: a, complete, fixedOk, lots })
+        if (complete) return { ...r, logged: true }
+        if (!fixedOk) {
+            lost = r
+            continue
+        }
+        if (!best || lots > best.lots) {
+            best = { r, lots }
+            noteBest(ctx, st, trimToLots(r.alt, lots, plan), lots)
+        }
+    }
+    if (best) return { ...best.r, logged: true }
+    return lost ? { ...lost, logged: true } : { stop: 'time' }
+}
+
 async function runSteps(ctx, st) {
     const { plan } = ctx
     const { bias } = st
@@ -868,7 +943,9 @@ async function runSteps(ctx, st) {
     // Étape 1 : la borne basse.
     const n1 = Math.max(1, plan.nUb)
     const d1 = trialDemands(plan, n1)
-    const r1 = await runSub(ctx, st, 'step1', prepare(ctx, d1, n1))
+    const r1 = plan.single
+        ? await step1Attempts(ctx, st, d1, n1)
+        : await runSub(ctx, st, 'step1', prepare(ctx, d1, n1))
     if (r1.stop) return null
     if (!r1.ok) {
         // Règle du 07/11 : une pièce qui ne tient nulle part arrête tout le calcul, pièce nommée.
@@ -880,7 +957,7 @@ async function runSteps(ctx, st) {
     const c1 = placedCounts(alt1)
     const all1 = isComplete(alt1, d1)
     const fixed1 = fixedPlaced(c1, plan)
-    st.log.push({ stage: 'step1', n: n1, complete: all1, fixedOk: fixed1, lots: lotsOf(c1, plan) })
+    if (!r1.logged) st.log.push({ stage: 'step1', n: n1, complete: all1, fixedOk: fixed1, lots: lotsOf(c1, plan) })
     let lo
     let hi = null
     let lb1 = null
@@ -909,8 +986,9 @@ async function runSteps(ctx, st) {
         st.lb1 = lb1
         st.step1Full = alt1
         noteBest(ctx, st, trimToLots(alt1, lb1, plan), lb1)
-        // Une seule fiche cochée : l'étape 1 est livrée telle quelle.
-        if (plan.single) return deliver(alt1, { status: 'none' })
+        // Une seule fiche cochée aussi : la dichotomie part du meilleur résultat des
+        // reprises (banc du lot 3 : une reprise tombée seule à 80 lots, quand les
+        // essais tiennent 82) ; si aucun essai ne fait mieux, l'étape 1 est livrée telle quelle.
         hi = n1
     } else {
         // Une pièce fixe manque : l'étape 1 de ce sens n'est jamais livrée. Essai N = 0.

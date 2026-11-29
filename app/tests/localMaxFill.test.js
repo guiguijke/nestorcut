@@ -472,17 +472,127 @@ describe('échecs et cas particuliers', () => {
         expect(out.result.alternatives[0].maxFill.lots).toBe(57)
     })
 
-    it('une seule fiche cochée : l\'étape 1 seule (15 s), ni essai ni recharge', async () => {
-        const payload = await s1Payload({ files: [A(), C()] })
-        expect(payload.maxFill.fiches).toHaveLength(1)
-        const engine = fakeEngine({
-            answer: { step1: ({ idOf, bias }) => ({ ok: true, result: { problem: 'bpp', alternatives: [altOf(fakePlaced({ A: 84, C: 3 }), idOf, { bias, unplaced: 9 })] } }) },
+    describe('une seule fiche cochée : l\'étape 1 seule, reprise avec d\'autres graines', () => {
+        const AC = { 0: 'A', 1: 'C' }
+        /** Étape 1 qui rend, recherche après recherche, les comptes donnés (la dernière ensuite). */
+        const step1Seq = (seq) => {
+            let i = 0
+            return ({ idOf, bias }) => {
+                const counts = seq[Math.min(i++, seq.length - 1)]
+                return { ok: true, result: { problem: 'bpp', alternatives: [altOf(fakePlaced(counts), idOf, { bias, unplaced: 96 - counts.A - (counts.C || 0) })] } }
+            }
+        }
+
+        /** Essais : jusqu'à `k` lots, tout est posé (A et les 3 C) ; au-delà, il manque des A. */
+        const trialUpTo = (k) => ({ n, idOf, bias }) => ({
+            ok: true,
+            result: { problem: 'bpp', alternatives: [altOf(fakePlaced({ A: Math.min(n, k), C: 3 }), idOf, { bias, unplaced: Math.max(0, n - k) })] },
         })
-        const out = await runMaxFill('job-one', payload, { runPool: engine.runPool, now: () => 0 })
-        expect(engine.calls).toHaveLength(1)
-        expect(engine.calls[0].payload.engineConfig.time_budget_sec).toBe(15)
-        expect(byKind(out.result.alternatives[0], { 0: 'A', 1: 'C' })).toEqual({ A: 84, C: 3 })
-        expect(out.result.alternatives[0].maxFill.lots).toBe(84)
+
+        it('reprises dans la fenêtre de 30 s (15 s, puis le reste), le meilleur résultat complet gardé ; essais au-dessus sans gain : l\'étape 1 telle quelle', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            expect(payload.maxFill.fiches).toHaveLength(1)
+            const n1 = payload.maxFill.nUb
+            const clock = { t: 0 }
+            const engine = fakeEngine({
+                clock,
+                advance: () => 10_000,
+                answer: { step1: step1Seq([{ A: 82, C: 3 }, { A: 84, C: 3 }, { A: 83, C: 3 }]), trial: trialUpTo(84) },
+            })
+            const live = []
+            const out = await runMaxFill('job-one', payload, { runPool: engine.runPool, now: () => clock.t, onLive: (e) => live.push(e) })
+            // 0 s : 15 s ; 10 s : 15 s (reste 20) ; 20 s : 10 s (reste 10) ; 30 s : fenêtre écoulée, essais de 6 s.
+            const calls = engine.calls.map((c) => [c.stage, c.payload.engineConfig.time_budget_sec])
+            expect(calls.slice(0, 3)).toEqual([['step1', 15], ['step1', 15], ['step1', 10]])
+            expect(calls.slice(3).every(([stage, b]) => stage === 'trial' && b === 6)).toBe(true)
+            const trials = engine.calls.filter((c) => c.stage === 'trial').map((c) => c.n)
+            expect(trials[0]).toBe(Math.floor((84 + n1) / 2))
+            expect(trials.every((n) => n > 84)).toBe(true)
+            const seeds = engine.calls.map((c) => c.payload.engineConfig.prng_seed)
+            expect(new Set(seeds).size).toBe(seeds.length)
+            expect(byKind(out.result.alternatives[0], AC)).toEqual({ A: 84, C: 3 })
+            expect(out.result.alternatives[0].maxFill).toMatchObject({ lots: 84, topUp: { status: 'none' } })
+            expect(out.result.alternatives[0].maxFill.search.filter((s) => s.stage === 'step1').map((s) => [s.attempt, s.lots])).toEqual([[0, 82], [1, 84], [2, 83]])
+            // Images finales monotones : 82 puis 84, jamais 83.
+            expect(live.filter((e) => e.stage === 'final').map((f) => f.lots)).toEqual([82, 84])
+        })
+
+        it('une reprise tombée bas (80 lots) : la dichotomie au-dessus trouve 82, puis la recharge', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            const n1 = payload.maxFill.nUb
+            const clock = { t: 0 }
+            const engine = fakeEngine({
+                clock,
+                advance: (c) => (c.stage === 'step1' ? 10_000 : 1000),
+                answer: { step1: step1Seq([{ A: 80, C: 3 }, { A: 85, C: 2 }]), trial: trialUpTo(82) },
+            })
+            const out = await runMaxFill('job-one-low', payload, { runPool: engine.runPool, now: () => clock.t })
+            const trials = engine.calls.filter((c) => c.stage === 'trial').map((c) => c.n)
+            expect(trials[0]).toBe(Math.floor((80 + n1) / 2))
+            expect(trials.slice(-2)).toEqual([81, 82])
+            expect(engine.calls.at(-1).stage).toBe('topUp')
+            expect(byKind(out.result.alternatives[0], AC)).toEqual({ A: 82, C: 3 })
+            expect(out.result.alternatives[0].maxFill.lots).toBe(82)
+        })
+
+        it('plafond plus court que la fenêtre : les reprises s\'arrêtent au plafond, le meilleur résultat est livré', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            const clock = { t: 0 }
+            const engine = fakeEngine({ clock, advance: () => 10_000, answer: { step1: step1Seq([{ A: 83, C: 3 }, { A: 85, C: 2 }]) } })
+            const out = await runMaxFill('job-one-cap', payload, { runPool: engine.runPool, now: () => clock.t, capSec: 20 })
+            expect(engine.calls.map((c) => c.payload.engineConfig.time_budget_sec)).toEqual([15, 10])
+            expect(byKind(out.result.alternatives[0], AC)).toEqual({ A: 83, C: 3 })
+        })
+
+        it('horloge arrêtée : au plus step1SingleAttempts recherches', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            const engine = fakeEngine({ answer: { step1: step1Seq([{ A: 84, C: 3 }]), trial: trialUpTo(84) } })
+            const out = await runMaxFill('job-one0', payload, { runPool: engine.runPool, now: () => 0 })
+            expect(engine.calls.filter((c) => c.stage === 'step1')).toHaveLength(MAX_FILL_BUDGETS.step1SingleAttempts)
+            expect(engine.calls.slice(0, MAX_FILL_BUDGETS.step1SingleAttempts).every((c) => c.stage === 'step1')).toBe(true)
+            expect(out.result.alternatives[0].maxFill.lots).toBe(84)
+        })
+
+        it('l\'étape 1 perd une C : la reprise suivante qui pose les 3 C sert de borne basse, sans essai N = 0', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            const clock = { t: 0 }
+            const engine = fakeEngine({
+                clock,
+                advance: () => 10_000,
+                answer: { step1: step1Seq([{ A: 85, C: 1 }, { A: 83, C: 3 }, { A: 85, C: 2 }]), trial: trialUpTo(83) },
+            })
+            const out = await runMaxFill('job-one-c', payload, { runPool: engine.runPool, now: () => clock.t, walks: 8, concurrency: 1 })
+            const stages = engine.calls.map((c) => c.stage)
+            expect(stages.slice(0, 3)).toEqual(['step1', 'step1', 'step1'])
+            expect(stages).not.toContain('zero')
+            expect(engine.calls.filter((c) => c.stage === 'trial').every((c) => c.n > 83)).toBe(true)
+            expect(byKind(out.result.alternatives[0], AC)).toEqual({ A: 83, C: 3 })
+            expect(out.result.alternatives[0].maxFill.lots).toBe(83)
+        })
+
+        it('toutes les reprises perdent une C : essai N = 0 puis dichotomie, comme avant', async () => {
+            const payload = await s1Payload({ files: [A(), C()] })
+            const n1 = payload.maxFill.nUb
+            const clock = { t: 0 }
+            const engine = fakeEngine({
+                clock,
+                advance: (c) => (c.stage === 'step1' ? 10_000 : 1000),
+                answer: {
+                    step1: step1Seq([{ A: 85, C: 2 }]),
+                    trial: ({ n, idOf, bias }) => ({
+                        ok: true,
+                        result: { problem: 'bpp', alternatives: [altOf(fakePlaced({ A: Math.min(n, 82), C: 3 }), idOf, { bias, unplaced: Math.max(0, n - 82) })] },
+                    }),
+                },
+            })
+            const out = await runMaxFill('job-one-z', payload, { runPool: engine.runPool, now: () => clock.t, walks: 8, concurrency: 1 })
+            const stages = engine.calls.map((c) => c.stage)
+            expect(stages.slice(0, 4)).toEqual(['step1', 'step1', 'step1', 'zero'])
+            const trials = engine.calls.filter((c) => c.stage === 'trial').map((c) => c.n)
+            expect(trials[0]).toBe(Math.floor(n1 / 2))
+            expect(byKind(out.result.alternatives[0], AC)).toEqual({ A: 82, C: 3 })
+            expect(out.result.alternatives[0].maxFill.lots).toBe(82)
+        })
     })
 
     it('étape 1 qui pose tout : essais au-dessus de N_ub par paliers de 25 %, puis recharge', async () => {
@@ -558,12 +668,12 @@ describe('budgets explicites et plafond de 60 s', () => {
         expect(out.result.alternatives[0].maxFill.topUp).toMatchObject({ status: 'skipped', reason: 'time' })
     })
 
-    it('règle des gros calculs : 6 s jusqu\'à 200 pièces, 15 s au plus vers 1 000', () => {
-        expect(searchBudgetSec(150)).toBe(MAX_FILL_BUDGETS.trial)
-        expect(searchBudgetSec(213)).toBe(6)
-        expect(searchBudgetSec(600)).toBeGreaterThan(6)
-        expect(searchBudgetSec(1000)).toBe(15)
-        expect(searchBudgetSec(5000)).toBe(15)
+    it('règle des gros calculs (banc du lot 3) : 6 s par recherche à toute taille', () => {
+        for (const n of [150, 213, 600, 1000, 1050, 5000]) expect(searchBudgetSec(n)).toBe(6)
+        expect(MAX_FILL_BUDGETS.bigSec).toBe(MAX_FILL_BUDGETS.trial)
+        // La rampe reste réglable (banc : --budgets '{"bigSec":15}').
+        expect(searchBudgetSec(1000, { ...MAX_FILL_BUDGETS, bigSec: 15 })).toBe(15)
+        expect(searchBudgetSec(600, { ...MAX_FILL_BUDGETS, bigSec: 15 })).toBeGreaterThan(6)
     })
 })
 
