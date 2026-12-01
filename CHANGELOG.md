@@ -4,6 +4,32 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.30
+
+*FR*
+
+- Remplissage maximum avec « Imbriquer dans les trous » : une fiche cochée qui a un trou reçoit maintenant, avant le calcul, les pièces cochées qui tiennent dans ce trou (par exemple 4 petites pièces dans le trou d'une grande). Les pièces logées dans les trous ne prennent plus de place sur la tôle, donc il tient plus de lots : 165 au lieu de 144 sur notre essai. Avec « Proportion exacte », un trou ne reçoit jamais plus de pièces que le lot n'en demande.
+
+*EN*
+
+- Maximum fill with "Nest parts inside holes": a ticked card with a hole now receives, before the calculation, the ticked parts that fit in that hole (for example 4 small parts in the hole of a large one). Parts placed in holes no longer take room on the sheet, so more batches fit: 165 instead of 144 in our test. With "Exact ratio", a hole never receives more parts than the batch needs.
+
+*PT*
+
+- Preenchimento máximo com "Aninhar nos furos": uma ficha marcada que tem um furo agora recebe, antes do cálculo, as peças marcadas que cabem nesse furo (por exemplo 4 peças pequenas no furo de uma grande). As peças colocadas nos furos já não ocupam espaço na chapa, então cabem mais lotes: 165 em vez de 144 no nosso teste. Com "Proporção exata", um furo nunca recebe mais peças do que o lote pede.
+
+*IT*
+
+- Riempimento massimo con «Annida nei fori»: una scheda spuntata che ha un foro ora riceve, prima del calcolo, i pezzi spuntati che ci stanno in quel foro (per esempio 4 pezzi piccoli nel foro di uno grande). I pezzi messi nei fori non occupano più spazio sulla lamiera, quindi ci stanno più lotti: 165 invece di 144 nella nostra prova. Con «Proporzione esatta», un foro non riceve mai più pezzi di quanti ne chieda il lotto.
+
+*DE*
+
+- Maximale Füllung mit „In Löcher verschachteln“: Eine angekreuzte Karte mit einem Loch erhält jetzt vor der Berechnung die angekreuzten Teile, die in dieses Loch passen (zum Beispiel 4 kleine Teile im Loch eines großen). Teile in Löchern belegen keinen Platz mehr auf dem Blech, daher passen mehr Sätze: 165 statt 144 in unserem Test. Mit „Genaues Verhältnis“ erhält ein Loch nie mehr Teile, als der Satz verlangt.
+
+*ES*
+
+- Llenado máximo con «Anidar en los agujeros»: una ficha marcada que tiene un agujero ahora recibe, antes del cálculo, las piezas marcadas que caben en ese agujero (por ejemplo 4 piezas pequeñas en el agujero de una grande). Las piezas colocadas en los agujeros ya no ocupan sitio en la chapa, así que caben más lotes: 165 en lugar de 144 en nuestra prueba. Con «Proporción exacta», un agujero nunca recibe más piezas de las que pide el lote.
+
 ## V0.9.29
 
 *FR*
