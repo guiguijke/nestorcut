@@ -37,11 +37,14 @@
  *   BIGHOLE  : FRAME 1 + SQ20 1 cochés (règle BLOCK_MIN_FILL : gabarit ou trou ouvert).
  *    * Option --min-fill <x> : valeur de BLOCK_MIN_FILL pour CE lancement (le module est lu avec la constante
  * remplacée, rien n'est écrit dans le dépôt). Option --tag <texte> : suffixe du fichier de sortie.
+ *    * Option --move FAN=19.799:-2.8284,SQ=500:300 : chaque forme citée (et ses trous) déplacée de (dx ; dy)
+ * dans son fichier, le même dessin dans un autre repère (ici l'éventail boîte calée sur l'origine et le carré
+ * loin de l'origine) : le gabarit des trous ne doit pas en dépendre.
  *
  * Usage :
  *   node scripts/qa-maxfill-wasm.mjs --scenario S1 --seed 1 [--dirs left,bottom,balanced]
  *        [--exact] [--concurrency 1] [--out <dossier>] [--space mm] [--edge mm] [--cap s]
- *        [--sheet LxH] [--ratios A=1,B=2] [--fillsize S] [--min-fill x] [--tag t] [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
+ *        [--sheet LxH] [--ratios A=1,B=2] [--fillsize S] [--move FAN=dx:dy] [--min-fill x] [--tag t] [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
  * Sortie : <out>/maxfill_<scénario>_s<graine>_<sens>[_exact].json — sous-calculs (étape, N,
  * budget, temps, posées / demandées), lots et comptes par fiche, et pour chaque
  * proposition les pièces posées en repère de tôle (anneaux), pour un contrôle de
@@ -185,6 +188,17 @@ if (args.fillsize) {
     // --fillsize S : la petite pièce SQ20 devient un carré de S mm (étude de BLOCK_MIN_FILL).
     const f = Number(args.fillsize)
     SHAPES.SQ20 = [[0, 0], [f, 0], [f, f], [0, f], [0, 0]]
+}
+if (args.move) {
+    // --move FAN=dx:dy,SQ=dx:dy : la forme et ses trous déplacés de (dx ; dy), même dessin, autre repère.
+    for (const kv of String(args.move).split(',')) {
+        const [card, d] = kv.split('=')
+        const [dx, dy] = String(d ?? '').split(':').map(Number)
+        if (!SHAPES[card] || !Number.isFinite(dx) || !Number.isFinite(dy)) throw new Error(`--move : ${kv}`)
+        const mv = (ring) => ring.map(([x, y]) => [x + dx, y + dy])
+        SHAPES[card] = mv(SHAPES[card])
+        if (HOLES[card]) HOLES[card] = HOLES[card].map(mv)
+    }
 }
 const SPACE = args.space != null ? Number(args.space) : (scn.space ?? 2)
 const EDGE = args.edge != null ? Number(args.edge) : (scn.edge ?? null)
@@ -435,7 +449,7 @@ const file = path.join(args.out, `${tag}.json`)
 fs.writeFileSync(file, JSON.stringify({
     scenario: args.scenario, seed: args.seed, directions, exact: args.exact, concurrency: args.concurrency,
     space: payload.engineConfig.min_item_separation ?? 0, requestedSpace: SPACE, edge: EDGE, edgeShift: shift,
-    ticked: scn.ticked, fixed: scn.fixed, nUb: payload.maxFill.nUb, minFill: argMinFill, instanceItems: payload.instance.items.length,
+    ticked: scn.ticked, fixed: scn.fixed, move: args.move ?? null, nUb: payload.maxFill.nUb, minFill: argMinFill, instanceItems: payload.instance.items.length,
     blocks: (payload.maxFill.blocks || []).map((b) => ({ host: b.hostItemId, fills: b.fills.map((f) => ({ item: f.itemId, rot: f.rot })) })),
     ok: outcome.ok, error: outcome.error ?? null, wallSec, liveFrames: frames, finalFrames: finals,
     subRuns, summary: outcome.result?.maxFill ?? null, alternatives, finalCheck,

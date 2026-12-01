@@ -381,6 +381,9 @@ const BLOCK_STOCK_UNLIMITED = 1000
 // Sous 0,5 le gabarit ne gagne jamais, au-dessus il égale ou gagne : 0,5 est gardé.
 export const BLOCK_MIN_FILL = 0.5
 const _SPACE_EPS = 1e-6
+// À espacement nul, ces tests de distance ne distinguent pas le contact du recouvrement.
+// On exige un jour minime pour un gabarit. En cas de doute, le trou reste ouvert au moteur.
+const BLOCK_MIN_GAP_MM = 1e-3
 
 function _itemCoords(item) {
     return item?.coords || item?.coordinates || []
@@ -418,6 +421,97 @@ function _jsPinwheelCapacity(holeRing, fillerCoords, space, allowed) {
     return [...valid]
 }
 
+// Gabarits des blocs : centres de moulinet tirés de la forme de la pièce (`_quarterPivots`).
+// Orientations de quadrant essayées : 0 et 45 degrés, plus celles des PIVOT_EDGE_DIRS plus longues
+// familles d'arêtes (modulo 90 degrés, regroupées par pas de PIVOT_DIR_STEP degrés).
+const PIVOT_EDGE_DIRS = 6
+const PIVOT_DIR_STEP = 0.5
+// Écart ajouté à l'espacement entre deux quarts de tour du moulinet (arrondis des poses composées).
+const PIVOT_SLACK_MM = 1e-3
+
+/** cos et sin exacts aux quarts de tour (degrés). */
+function _quarterCosSin(deg) {
+    const r = ((deg % 360) + 360) % 360
+    if (r === 0) return [1, 0]
+    if (r === 90) return [0, 1]
+    if (r === 180) return [-1, 0]
+    if (r === 270) return [0, -1]
+    const a = (deg * Math.PI) / 180
+    return [Math.cos(a), Math.sin(a)]
+}
+
+/** Centres de moulinet d'une pièce, dans SON repère, du plus serré au plus large.
+ *
+ * `_jsPinwheelCapacity` tourne la pièce de 0, 90, 180 et 270 degrés autour de l'ORIGINE de ses
+ * coordonnées, puis la pose au centre du trou : le moulinet ne marche que si le dessin a été tracé
+ * autour du bon point (l'éventail de l'annexe du plan, sommet en (0 ; 2,83)), jamais pour le même
+ * dessin calé ailleurs dans son fichier. Ici le centre ne dépend que de la forme : le centroïde
+ * d'aire (une pièce au centre du trou), puis, pour chaque orientation d'un quadrant, les quatre coins
+ * de la boîte de la pièce dans ce repère tourné, écartés de (marge / 2) sur les deux axes. Autour d'un
+ * tel coin la pièce tient dans un quadrant rétréci de marge / 2, donc ses quarts de tour sont à la
+ * marge l'un de l'autre au moins (l'éventail autour de son sommet, quatre carrés en 2 x 2).
+ *
+ * @returns {{c: number[], r: number}[]} centre et distance au sommet le plus loin ; r croissant, à
+ *   égalité l'ordre de construction. La même liste, déplacée, pour toute translation de la pièce. */
+function _quarterPivots(coords, margin) {
+    const n = coords.length
+    if (n < 3) return []
+    const h = (Math.max(0, margin) + PIVOT_SLACK_MM) / 2
+    const buckets = new Map()
+    const per = Math.round(90 / PIVOT_DIR_STEP)
+    for (let i = 0; i < n; i++) {
+        const p = coords[i]
+        const q = coords[(i + 1) % n]
+        const len = Math.hypot(q[0] - p[0], q[1] - p[1])
+        if (!(len > 1e-9)) continue
+        let a = (Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI
+        a = ((a % 90) + 90) % 90
+        const key = Math.round(a / PIVOT_DIR_STEP) % per
+        const b = buckets.get(key)
+        if (!b) buckets.set(key, { w: len, a, top: len })
+        else {
+            b.w += len
+            if (len > b.top) {
+                b.top = len
+                b.a = a
+            }
+        }
+    }
+    const edgeDirs = [...buckets.entries()]
+        .sort((x, y) => y[1].w - x[1].w || x[0] - y[0])
+        .slice(0, PIVOT_EDGE_DIRS)
+        .map(([, b]) => b.a)
+    const pivots = []
+    const push = (c) => {
+        let r = 0
+        for (const p of coords) r = Math.max(r, Math.hypot(p[0] - c[0], p[1] - c[1]))
+        pivots.push({ c, r, k: pivots.length })
+    }
+    push(_centroid(coords))
+    for (const deg of [0, 45, ...edgeDirs]) {
+        const a = (deg * Math.PI) / 180
+        const cs = Math.cos(a)
+        const sn = Math.sin(a)
+        let u0 = Infinity
+        let u1 = -Infinity
+        let v0 = Infinity
+        let v1 = -Infinity
+        for (const [x, y] of coords) {
+            const u = x * cs + y * sn
+            const v = -x * sn + y * cs
+            if (u < u0) u0 = u
+            if (u > u1) u1 = u
+            if (v < v0) v0 = v
+            if (v > v1) v1 = v
+        }
+        for (const [u, v] of [[u0 - h, v0 - h], [u1 + h, v0 - h], [u1 + h, v1 + h], [u0 - h, v1 + h]]) {
+            push([u * cs - v * sn, u * sn + v * cs])
+        }
+    }
+    const rk = (pv) => Math.round(pv.r * 1e6)
+    return pivots.sort((x, y) => rk(x) - rk(y) || x.k - y.k)
+}
+
 /** Maximise l'aire de fillers dans un trou. Repli pinwheel si le glouton
  * n'améliore pas ou si `deadlineMs` est dépassé.
  *
@@ -427,7 +521,11 @@ function _jsPinwheelCapacity(holeRing, fillerCoords, space, allowed) {
  *   l'échéance d'horloge, mais sans dépendre de la vitesse du poste ;
  * - `work` : `{ left }`, budget de travail PARTAGÉ entre appels. Chaque pose essayée le
  *   débite de sommets de la pièce x (sommets du trou + sommets des pièces déjà posées),
- *   soit le coût des tests de distance ; à zéro, le glouton s'arrête. */
+ *   soit le coût estimé des tests de distance. Une pose n'est essayée que si son coût tient.
+ * - `pivots: true` : le moulinet tourne chaque pièce autour du meilleur de ses centres tirés
+ *   de sa forme (`_quarterPivots` : le plus de quarts de tour, le plus serré à égalité) au lieu
+ *   de l'origine de ses coordonnées ; chaque centre essayé débite `work` de sommets de la pièce
+ *   x sommets du trou x rotations. Les poses restent dans le repère des coordonnées données. */
 export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
     const margin = Math.max(0, Number(space) || 0)
     const c = _centroid(holeRing)
@@ -438,13 +536,15 @@ export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
         || (maxTries != null && tries >= maxTries)
         || (work != null && work.left <= 0)
 
+    const spend = (cost) => {
+        if (!work) return true
+        if (cost > work.left) return false
+        work.left -= cost
+        return true
+    }
+
     const tryPose = (coords, rot, tx, ty, placed) => {
         tries += 1
-        if (work) {
-            let verts = holeRing.length
-            for (const q of placed) verts += q.length
-            work.left -= coords.length * verts
-        }
         const cand = _placedPoly(coords, rot, tx, ty)
         if (!cand.every((v) => _pin(v, holeRing))) return null
         if (margin > 0 && _polyRingDist(cand, holeRing) < margin - _SPACE_EPS) return null
@@ -452,19 +552,52 @@ export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
         return cand
     }
 
+    // Moulinet autour du meilleur centre de la pièce : rotations et centre (repère de la pièce).
+    let reach = 0
+    if (opts?.pivots) {
+        for (const v of holeRing) reach = Math.max(reach, Math.hypot(v[0] - c[0], v[1] - c[1]))
+    }
+    const pivotPinwheel = (cand) => {
+        const rotationCount = PINWHEEL.filter((r) => !cand.rotations || cand.rotations.includes(r)).length
+        const want = Math.min(rotationCount, cand.remaining)
+        const cost = cand.coords.length * holeRing.length * rotationCount
+        let found = { rots: [], c: [0, 0] }
+        if (!want || timedOut() || (work && cost > work.left)) return found
+        const reachWithMargin = reach - Math.max(0, margin - _SPACE_EPS)
+        for (const pv of _quarterPivots(cand.coords, margin)) {
+            // Le tri arrondit les rayons pour garder le même ordre après une translation. Dans une
+            // même classe, un pivot trop large peut donc précéder un pivot qui tient.
+            if (pv.r > reachWithMargin + 1e-9) continue
+            // La validation examine toutes les rotations permises, même si le stock est inférieur.
+            if (timedOut() || !spend(cost)) break
+            const shifted = cand.coords.map(([x, y]) => [x - pv.c[0], y - pv.c[1]])
+            const rots = _jsPinwheelCapacity(holeRing, shifted, margin, cand.rotations)
+            if (rots.length > found.rots.length) {
+                found = { rots, c: pv.c }
+                if (rots.length >= want) break
+            }
+        }
+        return found
+    }
+
     let best = []
     let bestArea = 0
     for (const cand of candidates || []) {
         if ((cand.remaining || 0) <= 0) continue
-        const rots = _jsPinwheelCapacity(holeRing, cand.coords, margin, cand.rotations)
+        const pin = opts?.pivots ? pivotPinwheel(cand) : null
+        const rots = pin ? pin.rots : _jsPinwheelCapacity(holeRing, cand.coords, margin, cand.rotations)
         const n = Math.min(rots.length, cand.remaining)
         if (n <= 0) continue
         const area = n * cand.area
         if (area > bestArea) {
             bestArea = area
-            best = rots.slice(0, n).map((rot) => ({
-                fillId: cand.id, rot, lx: c[0], ly: c[1], area: cand.area,
-            }))
+            best = rots.slice(0, n).map((rot) => {
+                if (!pin) return { fillId: cand.id, rot, lx: c[0], ly: c[1], area: cand.area }
+                // R(rot)(p − centre) + c = R(rot)p + (c − R(rot)·centre).
+                const [cs, sn] = _quarterCosSin(rot)
+                const [px, py] = pin.c
+                return { fillId: cand.id, rot, lx: c[0] - (cs * px - sn * py), ly: c[1] - (sn * px + cs * py), area: cand.area }
+            })
         }
     }
     if (timedOut()) return best
@@ -502,6 +635,7 @@ export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
     const order = [...(candidates || [])].sort((a, b) => b.area - a.area)
     const greedy = []
     const greedyPolys = []
+    let greedyVertices = holeRing.length
     const pts = positions()
     let progressed = true
     while (progressed && !timedOut()) {
@@ -509,19 +643,20 @@ export function packHole(holeRing, candidates, space, deadlineMs, opts = {}) {
         for (const cand of order) {
             if ((stock[cand.id] || 0) <= 0) continue
             const rots = cand.rotations?.length ? cand.rotations : PINWHEEL
-            let placedOne = false
-            for (const rot of rots) {
+            const cost = cand.coords.length * greedyVertices
+            rotations: for (const rot of rots) {
                 for (const [tx, ty] of pts) {
+                    if ((maxTries != null && tries >= maxTries) || !spend(cost)) break rotations
                     const poly = tryPose(cand.coords, rot, tx, ty, greedyPolys)
                     if (!poly) continue
                     greedy.push({ fillId: cand.id, rot, lx: tx, ly: ty, area: cand.area })
                     greedyPolys.push(poly)
+                    greedyVertices += poly.length
                     stock[cand.id] -= 1
-                    placedOne = true
                     progressed = true
-                    break
+                    break rotations
                 }
-                if (placedOne || timedOut()) break
+                if (timedOut()) break
             }
             if (timedOut()) break
         }
@@ -651,22 +786,37 @@ export function planHoleFills(allItems, space, budgetMs = PACK_BUDGET_MS) {
 
 // Gabarit d'un hôte : un `packHole` par anneau, le stock de chaque pièce partagé entre les
 // anneaux (comme `_planGeneric`). Glouton toujours essayé, borné en travail (jamais en horloge).
+//
+// Le repère du fichier de la pièce ne compte pas : chaque pièce est calculée centroïde d'aire à
+// l'origine (le glouton pose ce point sur sa grille), son moulinet tourne autour de centres tirés
+// de sa forme (`pivots`), puis chaque pose est ramenée au repère d'origine de la pièce, celui de
+// `payload.parts` que le dépliage (`expandBlocks`) tourne et déplace : R(r)(p − g) + l = R(r)p + (l − R(r)g).
 function _packTemplate(host, cands, space, stockOf, work) {
+    const clearance = Math.max(space, BLOCK_MIN_GAP_MM)
     const stock = {}
     for (const c of cands) stock[c.it.id] = stockOf(c.it)
+    const frames = new Map()
+    for (const c of cands) {
+        const coords = _itemCoords(c.it)
+        const g = _centroid(coords)
+        frames.set(c.it.id, { g, coords: coords.map(([x, y]) => [x - g[0], y - g[1]]) })
+    }
     const poses = []
     for (const ring of host.holes || []) {
+        if (work.left <= 0) break
         const pool = []
         for (const c of cands) {
             const remaining = stock[c.it.id] || 0
             if (remaining <= 0) continue
-            pool.push({ id: c.it.id, coords: _itemCoords(c.it), rotations: c.rots, remaining, area: _partArea(c.it) })
+            pool.push({ id: c.it.id, coords: frames.get(c.it.id).coords, rotations: c.rots, remaining, area: _partArea(c.it) })
         }
         if (!pool.length) break
-        for (const pose of packHole(ring, pool, space, null, { greedy: 'always', maxTries: BLOCK_MAX_TRIES, work })) {
+        for (const pose of packHole(ring, pool, clearance, null, { greedy: 'always', maxTries: BLOCK_MAX_TRIES, work, pivots: true })) {
             if ((stock[pose.fillId] || 0) <= 0) continue
             stock[pose.fillId] -= 1
-            poses.push(pose)
+            const { g } = frames.get(pose.fillId)
+            const [cs, sn] = _quarterCosSin(pose.rot)
+            poses.push({ ...pose, lx: pose.lx - (cs * g[0] - sn * g[1]), ly: pose.ly - (sn * g[0] + cs * g[1]) })
         }
     }
     return poses
@@ -692,8 +842,12 @@ const _engineRotations = (it) => (it.rotations?.length ? it.rotations : [0])
  * plus que le besoin d'un lot ; plancher à 0 partout, pas de gabarit. Déterministe (borne de
  * travail, pas d'horloge).
  *
+ * Le repère des fichiers ne compte pas (`_packTemplate`) : le même dessin, déplacé dans son
+ * fichier, donne les mêmes pièces posées dans le trou.
+ *
  * @returns {{hostId: number, fills: {fillId: number, rot: number, lx: number, ly: number, area: number}[]}[]}
- *   poses dans le repère de l'hôte, ids d'origine (`items`).
+ *   poses dans le repère de l'hôte, ids d'origine (`items`) : la pièce, dans le repère de ses
+ *   coordonnées d'origine, tournée de `rot` autour de leur origine puis déplacée de (lx ; ly).
  */
 export function planBlockTemplates(items, space, { exact = false, packedHostIds = new Set() } = {}) {
     const list = items || []

@@ -28,6 +28,11 @@ export const fanRing = (r = 28, n = 16) => {
     return pts
 }
 
+/** Anneau déplacé de (dx ; dy) : le même dessin dans un autre repère. */
+export const moved = (ring, dx, dy) => ring.map(([x, y]) => [x + dx, y + dy])
+/** L'éventail de `fanRing`, sommet en (x ; y). */
+export const fanApexAt = (x, y, r = 28) => moved(fanRing(r), x, y - 2.8284)
+
 export const file = (slug, count, coordinates, extra = {}, holes = []) => ({
     slug, name: `${slug}.dxf`, count, rotations: [0, 90, 180, 270], parts: [{ coordinates, holes, handles: ['1'] }], ...extra,
 })

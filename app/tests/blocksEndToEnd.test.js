@@ -10,6 +10,8 @@
  *    nichés dans chaque carre ;
  *  - meme job, tole 440 x 340 a distance au bord 10 : blocs deplies sur la vraie
  *    tole, chaque piece a 10 mm au moins des bords ;
+ *  - meme job, eventail dont la boite est calee sur l'origine de son fichier et
+ *    carre deplace de (500 ; 300) : le gabarit ne depend pas du repere des pieces ;
  *  - hote allonge 400 x 150 a trou, rotations {0, 90}, tole 320 x 420 : il ne
  *    tient qu'a 90 degres ; eventail libre : bloc, aucun refus ; eventail a la
  *    seule rotation 0 : pas de bloc, aucun refus.
@@ -91,7 +93,7 @@ import { runMaxFill } from '../composables/localMaxFill'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { nestedInForLayout } from '../composables/localBridge'
 import { geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
-import { centered, circle, fan, file, holedSquare } from './helpers/blockShapes'
+import { centered, circle, fan, fanApexAt, file, holedSquare, moved } from './helpers/blockShapes'
 
 const deps = {
     openHoles: (c, h, s) => geoOpenHoles(c, h, s),
@@ -258,6 +260,34 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
             expect(alt.report.edgeOk).toBe(true)
             expect(alt.report.edgeGapMm).toBeGreaterThanOrEqual(10 - 0.05)
             expectSpacing(alt.report)
+        })
+    })
+
+    it('eventail a boite calee sur l\'origine, carre deplace de (500 ; 300) : quatre eventails nichés dans chaque carre', async () => {
+        // Meme dessins, autres reperes : l'eventail a son sommet en (19,8 ; 0), le carre est loin de l'origine.
+        const host = file('carre', 1, moved(centered(100, 100), 500, 300), { ratio: 1 }, [moved(circle(0, 0, 35), 500, 300)])
+        const fanBox = file('eventail', 5, fanApexAt(28 * Math.SQRT1_2, 0), { ratio: 5 })
+        const { payload, outcome, out } = await runJob([host, fanBox], { width: 420, height: 320 })
+        expect(payload.maxFill.blocks).toHaveLength(1)
+        expect(payload.maxFill.blocks[0].fills).toHaveLength(4)
+        expect(outcome.ok, String(outcome.error)).toBe(true)
+        expect(out.allAlternativesInvalid).toBe(false)
+        expect(out.localDiscarded.map((d) => d.reason)).not.toContain('maxfill_count_mismatch')
+        expect(out.alternatives.length).toBeGreaterThan(0)
+        const squareId = idOfSlug(payload, 'carre')
+        const fanId = idOfSlug(payload, 'eventail')
+        out.alternatives.forEach((alt, k) => {
+            const layouts = out.result.alternatives[k].solution.layouts
+            const squares = countOf(layouts, squareId)
+            expect(squares).toBeGreaterThan(0)
+            expect(nestedPerHost(payload, layouts, squareId)).toEqual(Array(squares).fill(4))
+            const mf = alt.report.maxFill
+            expect(mf.lots).toBeGreaterThan(0)
+            expect(countOf(layouts, fanId)).toBe(5 * mf.lots + mf.fiches.find((f) => f.slug === 'eventail').enPlus)
+            expect(alt.report.overlapFree).toBe(true)
+            expect(alt.report.insideSheet).toBe(true)
+            expectSpacing(alt.report)
+            expect(alt.report.holesFilled).toBe(4 * squares)
         })
     })
 
