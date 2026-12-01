@@ -89,6 +89,7 @@ import { partWithReserve } from '~~/shared/sheetcamReserve.js'
 // d'alias que ci-dessus.
 import { engineBinShape, perimeterSplitOf } from '~~/app/utils/sheetShape.js'
 import { partMayFitSheet } from '~~/app/utils/partFit.js'
+import { circleCoversRing, entityIndexOf } from '~~/app/utils/dxfEntities.js'
 import { EDGE_FIT_SLACK_MM } from '~~/app/utils/partSheetFit.js'
 // Distance au bord : règle partagée (lecture, décalage moteur d = e − s).
 import { edgeShiftMm } from '~~/app/utils/spacingParams.js'
@@ -490,49 +491,149 @@ function partSimplificationStats(part) {
         if (gap > 1e-9) curved = true
         gapMax = Math.max(gapMax, gap)
     }
-    const st = { gap: gapMax, curved }
+    const st = { gap: gapMax, curved, outer: simp.coords }
     _partStats.set(part, st)
     return st
 }
 
-/**
- * Marge = 2 × (écart maximal de simplification sur toutes les pièces)
- * + 0,02 si un anneau d'origine a plus de 8 sommets ou si la simplification
- * a retiré un sommet (écart > 1e-9), plafonnée à 0,12 ;
- * 0 si l'espacement demandé est 0 (le contact y est permis).
- *
- * Limite connue : une courbe aplatie en UN SEUL segment n'est pas détectable
- * ici (rien ne la distingue d'un côté droit) ; sa perte est bornée à 0,02 mm.
- */
-export function computeSpacingMargin(files, requested) {
-    if (!(Number(requested) > 0)) return 0
+// L'import arrondit les sommets à la grille de 1e-4 mm. Les poignées seules
+// ne suffisent pas : une pièce peut porter aussi un trou rond ou un repère.
+const CIRCLE_IMPORT_TOL_MM = 0.0001
+
+/** Déficit du contour de collision par rapport au CIRCLE extérieur exporté. */
+function outerCircleGap(part, outer, entities) {
+    const orig = part.coordinates ?? part.coords ?? []
+    if (orig.length < 3) return null
+    const candidates = (part.handles || []).flatMap((h) => entities.get(String(h).toUpperCase()) || [])
+    for (const e of candidates) {
+        if (!circleCoversRing(e, orig, CIRCLE_IMPORT_TOL_MM)) continue
+
+        // Le moteur lit ces coordonnées en f32. Rayon du plus grand disque
+        // centré sur le CIRCLE contenu par les cordes simplifiées et arrondies.
+        const rounded = outer.map(([x, y]) => [Math.fround(x), Math.fround(y)])
+        let innerRadius = 0
+        if (pointInRing(e.c, rounded)) {
+            innerRadius = Infinity
+            for (let i = 0; i < rounded.length; i++) {
+                innerRadius = Math.min(innerRadius, pointSegDist(e.c, rounded[i], rounded[(i + 1) % rounded.length]))
+            }
+        }
+        return { gap: Math.max(0, e.r - innerRadius), extent: Math.max(...e.c.map(Math.abs)) + e.r }
+    }
+    return null
+}
+
+function spacingMargins(files, requested, { entityIndex, placementExtent = 0 } = {}) {
+    if (!(Number(requested) > 0) && !entityIndex) return { margin: 0, zeroMargin: 0 }
     let maxGap = 0
     let curved = false
+    let circleGap = null
+    let extent = placementExtent
     for (const file of files || []) {
+        const entities = entityIndex?.(file.slug)
         for (const part of file.parts || []) {
             const st = partSimplificationStats(part)
             if (st.curved) curved = true
             maxGap = Math.max(maxGap, st.gap)
+            const circle = entities && outerCircleGap(part, st.outer, entities)
+            if (circle) {
+                circleGap = Math.max(circleGap ?? 0, circle.gap)
+                extent = Math.max(extent, circle.extent)
+            }
         }
     }
-    return Math.min(SPACING_MARGIN_CAP_MM, 2 * maxGap + (curved ? FLATTEN_RESERVE_MM : 0))
+    const ordinary = Math.min(SPACING_MARGIN_CAP_MM, 2 * maxGap + (curved ? FLATTEN_RESERVE_MM : 0))
+    if (circleGap === null) return { margin: requested > 0 ? ordinary : 0, zeroMargin: 0 }
+
+    // L'offset f32 jugé bon par jagua tient au moins 99 % de space/2 − 0,001 mm
+    // par côté (inflate_verdict). La réserve couvre aussi les arrondis du
+    // recentrage et de la pose f32, à l'échelle de la pièce et de sa tôle.
+    const numericSlack = 8 * 2 ** -24 * extent
+    const requestedSpace = Math.max(0, Number(requested) || 0)
+    const zeroMargin = (Math.max(ordinary, 2 * circleGap) + 0.002 + numericSlack) / 0.99
+    return { margin: zeroMargin + requestedSpace * (1 / 0.99 - 1), zeroMargin }
+}
+
+/** Marge des courbes sur les polygones ; un CIRCLE DXF conserve son rayon exact
+ * à l'export, donc son déficit mesuré s'applique aussi au contact (0 mm). */
+export function computeSpacingMargin(files, requested, geometry) {
+    return spacingMargins(files, requested, geometry).margin
+}
+
+/** Poses exactes à contact sur rectangles serrés, en f64 dans le repère DXF. */
+function planTouchingCircles(files, inputItems, sheets, entityIndex, margin) {
+    const active = inputItems.filter((item) => Number(item.count) > 0)
+    const stock = sheets.filter((sheet) => sheet.count > 0)
+    if (!active.length || !active.some((item) => !itemFitsSheets(item.coords, item.rotations, stock, margin).fits)) return null
+
+    const fileBySlug = new Map((files || []).map((file) => [file.slug, file]))
+    const circles = []
+    let radius = null
+    let remaining = 0
+    for (const item of active) {
+        const file = fileBySlug.get(item.file_slug)
+        const count = Number(item.count)
+        if (!Number.isSafeInteger(count) || file?.sheetcam || item.block || item.holes.length || item.handles?.length !== 1) return null
+        const entities = entityIndex(file.slug)?.get(String(item.handles[0]).toUpperCase())
+        const circle = entities?.[0]
+        const ring = file.parts[0].coordinates ?? file.parts[0].coords
+        if (entities?.length !== 1 || !circleCoversRing(circle, ring, CIRCLE_IMPORT_TOL_MM)) return null
+        radius ??= circle.r
+        if (circle.r !== radius) return null
+        const rotation = Number(item.rotations?.[0] ?? 0)
+        if (!Number.isFinite(rotation)) return null
+        const angle = rotation * Math.PI / 180
+        const [cx, cy] = circle.c
+        const rotatedCentre = [Math.cos(angle) * cx - Math.sin(angle) * cy, Math.sin(angle) * cx + Math.cos(angle) * cy]
+        circles.push({ itemId: item.id, count, rotation, rotatedCentre })
+        remaining += count
+    }
+    if (remaining > MAX_FILL_TOTAL_CEILING) return null
+
+    const diameter = 2 * radius
+    const slots = (length) => {
+        const ratio = length / diameter
+        // À la cote exacte, le quotient peut être à un ULP sous l'entier.
+        return Math.floor(ratio + 2 * Number.EPSILON * ratio)
+    }
+    const layouts = []
+    let next = 0
+    for (const [containerId, sheet] of stock.entries()) {
+        const columns = slots(sheet.width)
+        const rows = slots(sheet.height)
+        const perSheet = columns * rows
+        if (!perSheet) continue
+        for (let bin = 0; bin < sheet.count && remaining; bin++) {
+            const placed = []
+            const take = Math.min(remaining, perSheet)
+            for (let i = 0; i < take; i++) {
+                const c = circles[next]
+                const x = radius + (i % columns) * diameter
+                const y = radius + Math.floor(i / columns) * diameter
+                placed.push({
+                    item_id: c.itemId,
+                    transformation: { rotation: c.rotation, translation: [x - c.rotatedCentre[0], y - c.rotatedCentre[1]] },
+                })
+                if (--c.count === 0) next++
+            }
+            layouts.push({ container_id: containerId, placed_items: placed })
+            remaining -= take
+        }
+    }
+    return remaining ? null : layouts
 }
 
 /**
  * Espacement maximal qui tient, converti de l'INTERNE vers le DEMANDÉ pour
  * l'utilisateur : (interne − marge), arrondi au centième PAR DÉFAUT (jamais
- * au-dessus de ce qui tient). Quand 0 < maximum interne <= marge, la
- * conversion tombe à 0 mais le job passe à espacement 0 (marge nulle) :
- * `maxSpacingZeroFits` le dit, pour que le panneau propose 0 mm au lieu de
- * « même sans espacement, ça ne tient pas » (réservé au maximum interne 0).
+ * au-dessus de ce qui tient). À 0 mm, la marge peut encore être positive
+ * pour un cercle DXF ; le levier exige que le maximum interne la couvre.
  */
-export function userMaxSpacing(internalMax, margin) {
+export function userMaxSpacing(internalMax, margin, zeroMargin = 0) {
     const internal = Number(internalMax)
     if (!Number.isFinite(internal) || internal <= 0) return { maxSpacingForFitMm: 0 }
     const requested = Math.max(0, Math.floor((internal - (Number(margin) || 0)) * 100 + 1e-9) / 100)
-    return requested > 0
-        ? { maxSpacingForFitMm: requested }
-        : { maxSpacingForFitMm: 0, maxSpacingZeroFits: true }
+    return { maxSpacingForFitMm: requested, ...(requested === 0 && internal >= zeroMargin ? { maxSpacingZeroFits: true } : {}) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1164,6 +1265,7 @@ function sheetFrameOf(sheet) {
  *                              défaut.
  *                              `params.edgeDistance` : distance au bord (mm,
  *                              demandée) ; null / absente = comme l'espacement.
+ * @param {object} args.sources DXF canoniques en mm, indexés par slug.
  * @param {object} deps         { openHoles, pinwheelCapacity } — async, voir
  *                              l'en-tête (geoClient en prod, stubs en test).
  *                              `offsetRing(ring, distanceMm, opts?)` → { ring,
@@ -1180,12 +1282,11 @@ function sheetFrameOf(sheet) {
  *     fichier (compteur par file_slug, ordre des input_items ; miroir de
  *     main.py part_index_by_id). La vue live mappe ids moteur → fichier/pièce.
  */
-export async function buildLocalPayload({ files, params = {}, profile = {} }, deps = {}) {
+export async function buildLocalPayload({ files, params = {}, profile = {}, sources }, deps = {}) {
     // Espacement DEMANDÉ (dit à l'utilisateur, jugé par la vérification) ;
     // `space` ci-dessous est l'espacement INTERNE = demandé + marge, celui
     // que le moteur et tout le pipeline interne reçoivent.
     const requestedSpace = Number(params.space) || 0
-    const space = requestedSpace + computeSpacingMargin(files, requestedSpace)
     // fillHoles : défaut ON (rétro-compat, miroir de params.get("fillHoles", True))
     const fillHoles = params.fillHoles !== false
     const addOutShape = Boolean(params.addOutShape)
@@ -1258,6 +1359,12 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
             sheets[i].shaped = shaped
         })
     }
+    const requestedEdge = edgeRequestOf(params)
+    const edgeShift = edgeShiftMm(requestedSpace, requestedEdge)
+    const spacingGeometry = sources ? {
+        entityIndex: entityIndexOf(sources),
+        placementExtent: Math.max(...sheets.map((s) => Math.max(s.width, s.height))) + 2 * Math.abs(edgeShift),
+    } : undefined
     const name = params.name || 'nest2d'
 
     // Profil navigateur (valeurs de l'appelant ; défauts documentés).
@@ -1478,13 +1585,21 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         perFileCounter.set(item.file_slug, part + 1)
     }
 
+    const activeFiles = (files || []).filter((file) => file.ratio != null || Number(file.count) > 0)
+    const { margin, zeroMargin } = spacingMargins(activeFiles, requestedSpace, spacingGeometry)
+    const touchingCircleLayouts = spacingGeometry && requestedSpace === 0 && edgeShift === 0 && margin > 0
+        && !hasShaped && !hasUnlimited && !maxFillOn
+        ? planTouchingCircles(activeFiles, inputItems, sheets, spacingGeometry.entityIndex, margin)
+        : null
+    const curveMargin = touchingCircleLayouts ? 0 : margin
+    const zeroSpacingMargin = touchingCircleLayouts ? 0 : zeroMargin
+    const space = requestedSpace + curveMargin
+
     // Distance au bord : d = e − s (0 = non réglée ou égale à l'espacement).
     // `engineSheets` = les tôles que le MOTEUR reçoit ; elles sont `sheets`
     // elles-mêmes quand d = 0 (même objet, chemin d'avant au bit près). Toute
     // décision moteur (gardes, capacité, bande ou multi-tôles, coût, conteneurs)
     // lit `engineSheets` ; les messages et le repère réel lisent `sheets`.
-    const requestedEdge = edgeRequestOf(params)
-    const edgeShift = edgeShiftMm(requestedSpace, requestedEdge)
     const curveMargin0 = space - requestedSpace
     // Contexte des tôles moteur et des refus chiffrés (le bord maximal d'une tôle
     // importée se cherche avec les mêmes tôles et la même garde).
@@ -1505,7 +1620,8 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     //    dans AUCUNE rotation permise ne sera jamais placée — échec immédiat
     //    avec le message EXACT du worker Python.
     const unplaceable = []
-    for (const item of inputItems) {
+    // Le plan analytique complet valide directement les cercles à leur cote exacte.
+    for (const item of touchingCircleLayouts ? [] : inputItems) {
         const { fits, boxFits } = itemFitsSheets(item.coords, item.rotations, engineSheets, space)
         if (!fits) {
             const [w, h] = ringBBoxSize(item.coords)
@@ -1657,7 +1773,11 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
             sheetsNeeded: cap.sheetsNeeded,
             maxPartsAtSpacing: totalMax,
             // Sortie : l'espacement max est dit en espacement DEMANDÉ.
-            ...userMaxSpacing(lever.maxSpacingForFitMm, space - requestedSpace),
+            ...userMaxSpacing(
+                lever.maxSpacingForFitMm,
+                curveMargin,
+                zeroSpacingMargin,
+            ),
         }
         throw err
     }
@@ -1668,7 +1788,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
     // éviter une zone interdite ni suivre un contour.
     // Remplissage maximum : multi-tôles forcé (le mode bande doit tout poser et
     // n'a pas de borne dure).
-    let isSpp = !hasShaped
+    let isSpp = !touchingCircleLayouts && !hasShaped
         && !maxFillOn
         && sheets.length === 1
         && totalPartArea > 0
@@ -2015,6 +2135,9 @@ export async function buildLocalPayload({ files, params = {}, profile = {} }, de
         // Espacement demandé par l'utilisateur, HORS engineConfig (qui porte
         // l'interne) : seuil de la vérification et tout ce qui est affiché.
         requestedSpace,
+        // Réserve encore nécessaire à 0 mm, pour le levier d'un résultat partiel.
+        ...(zeroSpacingMargin > 0 ? { zeroSpacingMargin } : {}),
+        ...(touchingCircleLayouts ? { touchingCircleLayouts } : {}),
         parts,
         // V15 (vérif 2026-09-04) : containerMapBack à la RACINE du payload
         // (dans `instance` il était hashé dans le seed ET envoyé au wasm).
