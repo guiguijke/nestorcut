@@ -758,9 +758,11 @@ defineExpose({ reportEl })
 .headline {
     &__title {
         margin: 0;
-        font-size: var(--fs-16);
+        font-family: var(--font-display);
+        font-size: var(--fs-18);
         font-weight: 700;
-        color: var(--label-primary);
+        line-height: var(--lh-title);
+        color: var(--text);
     }
 
     &__slug {
@@ -782,23 +784,29 @@ defineExpose({ reportEl })
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: 4px var(--sp-2);
-    margin-top: var(--sp-2);
-    font-size: var(--fs-13);
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-2);
+    margin-top: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--border);
+    border-inline-start: 3px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--surface);
 
     &__label {
-        flex-shrink: 0;
+        min-width: 0;
+        font-size: var(--fs-13);
         font-weight: 600;
-        color: var(--label-primary);
+        color: var(--text-2);
     }
 
     /* En-tete de densite : le grand chiffre du plan. */
     &__value {
-        flex-shrink: 0;
+        font-family: var(--font-num);
         font-size: var(--fs-32);
         font-weight: 800;
         line-height: 1;
-        color: var(--label-primary);
+        color: var(--text);
         font-variant-numeric: tabular-nums;
     }
 
@@ -806,14 +814,14 @@ defineExpose({ reportEl })
         flex: 1 1 100%;
         height: 6px;
         border-radius: var(--radius-s);
-        background-color: var(--fill-tertiary);
+        background-color: var(--border);
         overflow: hidden;
     }
 
     &__bar-fill {
         height: 100%;
         border-radius: var(--radius-s);
-        background-color: var(--accent-primary);
+        background-color: var(--accent);
     }
 }
 .modal {

@@ -2,25 +2,25 @@
     <div class="content">
         <header class="content__head">
             <div class="content__heading">
-                <h1 class="content__title">{{ pageTitle }}</h1>
+                <h1 class="content__title" :title="pageTitle">{{ pageTitle }}</h1>
                 <PrivacyChip
                     v-if="!isDemo"
                     :mode="privacyMode"
                     class="content__chip"
                 />
-                <!-- Fichier de projet `.nestorcut` : projets « Cet appareil » seulement. -->
-                <MainButton
-                    v-if="canSaveProjectFile"
-                    :theme="themeType.secondary"
-                    :size="sizeType.s"
-                    :label="savingProjectFile ? t('projectFile.saving') : t('projectFile.save')"
-                    :isDisable="savingProjectFile"
-                    class="content__save"
-                    data-testid="project-file-save"
-                    @click="saveToFile"
-                />
+                <p v-if="!isDemo && filesCount > 0" class="content__count">{{ partsFilesLine }}</p>
             </div>
-            <p v-if="!isDemo && filesCount > 0" class="content__count">{{ partsFilesLine }}</p>
+            <!-- Fichier de projet `.nestorcut` : projets « Cet appareil » seulement. -->
+            <MainButton
+                v-if="canSaveProjectFile"
+                :theme="themeType.secondary"
+                :size="sizeType.s"
+                :label="savingProjectFile ? t('projectFile.saving') : t('projectFile.save')"
+                :isDisable="savingProjectFile"
+                class="content__save"
+                data-testid="project-file-save"
+                @click="saveToFile"
+            />
         </header>
         <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
         <p v-if="privacyStatus" class="content__privacy">{{ privacyStatus }}</p>
@@ -118,14 +118,16 @@
                             class="stage__sheet"
                         />
                     </button>
-                    <p class="stage__done-line" data-testid="stage-result-line">{{ stageResultLine }}</p>
-                    <MainButton
-                        :theme="themeType.secondary"
-                        :label="t('live.openResult')"
-                        class="stage__done-open"
-                        data-testid="stage-result-open"
-                        @click="openStageResult"
-                    />
+                    <div class="stage__done-footer">
+                        <p class="stage__done-line" data-testid="stage-result-line">{{ stageResultLine }}</p>
+                        <MainButton
+                            :theme="themeType.secondary"
+                            :label="t('live.openResult')"
+                            class="stage__done-open"
+                            data-testid="stage-result-open"
+                            @click="openStageResult"
+                        />
+                    </div>
                 </div>
                 <div v-else class="stage__idle" :class="{ 'stage__idle--multi': idlePanes.panes.length > 1 }">
                     <!-- Un panneau par type de tôle déclaré (même disposition que la vue
@@ -1408,30 +1410,35 @@ const startsNest = () => {
 
     &__head {
         display: flex;
-        align-items: baseline;
+        align-items: flex-start;
         justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 8px;
+        flex-wrap: wrap;
+        gap: var(--sp-2) var(--sp-4);
+        margin-bottom: var(--sp-2);
     }
 
     &__heading {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px 10px;
+        gap: var(--sp-1) var(--sp-3);
         min-width: 0;
-        flex: 1;
+        flex: 1 1 16rem;
     }
 
     &__title {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
         margin: 0;
-        font-size: var(--fs-18);
+        font-family: var(--font-display);
+        font-size: var(--fs-22);
         font-weight: 600;
-        color: var(--label-primary);
+        line-height: var(--lh-title);
+        color: var(--text);
         min-width: 0;
         overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
     }
 
     &__privacy {
@@ -1443,14 +1450,15 @@ const startsNest = () => {
     }
 
     &__save {
-        margin-left: auto;
+        max-width: 100%;
+        border: 1px solid var(--border-strong);
     }
 
     &__count {
         margin: 0;
         font-size: var(--fs-13);
-        color: var(--label-tertiary);
-        flex-shrink: 0;
+        color: var(--text-2);
+        flex-basis: 100%;
     }
 
     &__preflight {
@@ -1620,20 +1628,25 @@ const startsNest = () => {
 }
 
 .stage {
-    padding: 16px;
-    border: 1px solid var(--separator-secondary);
+    min-width: 0;
+    padding: var(--sp-4);
+    border: 1px solid var(--border);
     border-radius: var(--radius-l);
-    background: var(--background-primary);
+    background: var(--surface);
+    box-shadow: var(--shadow-s);
 
     &__head {
-        margin-bottom: 12px;
+        margin-bottom: var(--sp-3);
+        padding-inline-start: var(--sp-3);
+        border-inline-start: 3px solid var(--accent);
     }
 
     &__title {
         margin: 0;
-        font-size: var(--fs-14);
+        font-size: var(--fs-16);
         font-weight: 600;
-        color: var(--label-primary);
+        line-height: var(--lh-title);
+        color: var(--text);
     }
 
     &__meta {
@@ -1668,8 +1681,7 @@ const startsNest = () => {
     &__done {
         display: flex;
         flex-direction: column;
-        align-items: center;
-        gap: 10px;
+        gap: var(--sp-3);
     }
 
     &__done-thumb {
@@ -1689,10 +1701,19 @@ const startsNest = () => {
         font-variant-numeric: tabular-nums;
     }
 
+    &__done-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: var(--sp-2) var(--sp-3);
+        padding-top: var(--sp-3);
+        border-top: 1px solid var(--border);
+    }
+
     &__done-open {
-        :deep(.button) {
-            min-width: 200px;
-        }
+        max-width: 100%;
+        border: 1px solid var(--border-strong);
     }
 
     &__panes {
