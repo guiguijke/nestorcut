@@ -4,6 +4,32 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.29
+
+*FR*
+
+- Sur les projets « Cet appareil », le placement et le rapport de contrôle tiennent compte du rayon exact des pièces circulaires du DXF. À 0 mm d’espacement, les pièces peuvent se toucher sans se chevaucher.
+
+*EN*
+
+- In “This device” projects, placement and the verification report account for the exact radius of circular DXF parts. At 0 mm spacing, parts can touch without overlapping.
+
+*PT*
+
+- Nos projetos “Este dispositivo”, o posicionamento e o relatório de verificação consideram o raio exato das peças circulares do DXF. Com espaçamento de 0 mm, as peças podem se tocar sem se sobrepor.
+
+*IT*
+
+- Nei progetti «Questo dispositivo», il posizionamento e il rapporto di verifica tengono conto del raggio esatto dei pezzi circolari del DXF. Con una distanza di 0 mm, i pezzi possono toccarsi senza sovrapporsi.
+
+*DE*
+
+- Bei Projekten „Dieses Gerät“ berücksichtigen die Platzierung und der Prüfbericht den exakten Radius kreisförmiger DXF-Teile. Bei 0 mm Abstand dürfen sich die Teile berühren, ohne sich zu überlappen.
+
+*ES*
+
+- En los proyectos «Este dispositivo», la colocación y el informe de verificación tienen en cuenta el radio exacto de las piezas circulares del DXF. Con una separación de 0 mm, las piezas pueden tocarse sin solaparse.
+
 ## V0.9.28
 
 *FR*
