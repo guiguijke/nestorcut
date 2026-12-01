@@ -422,6 +422,8 @@ const localLiveFrame = ref(null);
 const localEvals = ref(null);
 // Remplissage maximum : dernière progression { lots, cible, phase } (null sinon).
 const localMaxFill = ref(null);
+// Remplissage maximum : les images en direct montrent déjà les trous remplis (gabarits des blocs).
+const localHolesLive = ref(false);
 // J-093 : taille effective du pool de walks (injectée dans les frames live).
 const localWalks = ref(1);
 const localElapsed = localModeCtl.elapsed;
@@ -613,6 +615,7 @@ watch(
         localWalks.value = p.walks || 1;
         localEvals.value = p.evals ?? null;
         localMaxFill.value = p.maxFill ?? null;
+        localHolesLive.value = p.holesLive === true;
         localZonePhase.value = p.zone ?? null;
         localLiveFrame.value = p.frame
             ? {
@@ -993,7 +996,9 @@ const statusLine = computed(() => {
 });
 // AA4/C28 : la vue live ne montre pas le remplissage des trous (il arrive
 // au post-pass du résultat final) — le dire tant que le réglage est actif.
-const holesFillNote = computed(() => unref(params)?.fillHoles !== false);
+// Sauf au remplissage maximum quand tous les trous sont remplis par des
+// gabarits : les images en direct les montrent déjà remplis.
+const holesFillNote = computed(() => unref(params)?.fillHoles !== false && !unref(localHolesLive));
 
 // Première tôle (vignette du résultat serveur, qui n'en montre qu'une).
 const idleSheet = computed(() => {
@@ -1171,6 +1176,7 @@ watch(pageSlug, async (s, prev) => {
         localGeom.value = null
         localWalks.value = 1
         localEvals.value = null
+        localHolesLive.value = false
         localZonePhase.value = null
         localLiveFrame.value = null
         localReveal.value = null

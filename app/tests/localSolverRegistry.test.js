@@ -307,6 +307,30 @@ describe('localSolverRegistry : remplissage maximum', () => {
         await new Promise((r) => setTimeout(r, 20))
     })
 
+    it('trous remplis par gabarits (holesLive) : gardé jusqu\'à la fin du job, absent sinon', async () => {
+        let emit
+        let release
+        const gate = new Promise((r) => { release = r })
+        const mod = await freshRegistry(async (slug, opts) => {
+            emit = opts.onLive
+            await gate
+            return { ok: true }
+        })
+        mod.ensureJob(job('jh'), { projectSlug: 'ph', maxConcurrent: 1 })
+        await new Promise((r) => setTimeout(r, 10))
+        expect(mod.progressFor('ph').holesLive).toBe(false)
+        emit({ type: 'progress', stage: 'maxfill', lots: 10, cible: 12, phase: 'search' })
+        expect(mod.progressFor('ph').holesLive).toBe(false)
+        emit({ type: 'layout', stage: 'explore', items: [[0, 0, 0, 0, 0]], holesLive: true })
+        expect(mod.progressFor('ph').holesLive).toBe(true)
+        emit({ type: 'progress', stage: 'maxfill', lots: 12, cible: 13, phase: 'search' })
+        expect(mod.progressFor('ph').maxFill).toEqual({ lots: 12, cible: 13, phase: 'search' })
+        emit({ type: 'layout', stage: 'finalizing' })
+        expect(mod.progressFor('ph').holesLive).toBe(true)
+        release()
+        await new Promise((r) => setTimeout(r, 20))
+    })
+
     it('une image finale à moins de lots ne remplace pas la meilleure', async () => {
         let emit
         let release

@@ -222,6 +222,9 @@ export function maxFillPlan(payload) {
         directions: dirBiases(payload?.engineConfig?.biases),
         blocks,
         blockOf: new Map(blocks.map((b) => [b.hostId, b])),
+        // Tous les trous remplis le sont par des gabarits (ni paquets, ni trou laissé ouvert au
+        // moteur) : les images en direct les montrent déjà remplis (`liveItemsBack`).
+        holesLive: blocks.length > 0 && !payload?.meta && !Object.keys(payload?.engineConfig?.raw_holes || {}).length,
     }
 }
 
@@ -1357,8 +1360,10 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
     if (!plan.propById.size) return runPool(jobSlug, payload, { onLive: onLive || undefined, walks, concurrency })
     const directions = plan.directions
     const dirConc = Math.max(1, Math.min(directions.length, effectiveWalks(concurrency ?? 1, nav)))
+    // Les images de l'étape 1 arrivent avant la progression de la recherche des lots.
+    const emitLive = onLive && plan.holesLive ? (evt) => onLive({ ...evt, holesLive: true }) : onLive
     const ctx = {
-        jobSlug, payload, plan, runPool, onLive, isCancelled, now, budgets, topUpSkip, dirConc,
+        jobSlug, payload, plan, runPool, onLive: emitLive, isCancelled, now, budgets, topUpSkip, dirConc,
         poolShape: { walks, concurrency },
         masterSeed: String(payload?.engineConfig?.prng_seed ?? '0'),
         t0: now(), capMs: Number(capSec) * 1000, zeroMs: 0, zeroSince: null,

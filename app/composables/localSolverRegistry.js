@@ -72,6 +72,8 @@ function entry(jobSlug, projectSlug, itemMap) {
             phase: 'queued',
             frame: null,
             maxFill: null,
+            // Remplissage maximum : les images en direct montrent déjà les trous remplis (gabarits).
+            holesLive: false,
             evals: null,
             zone: null,
             walks: 1,
@@ -118,6 +120,8 @@ async function launch(jobSlug, projectSlug, itemMap) {
             onLive: (evt) => {
                 const j = state.jobs[jobSlug]
                 if (!j) return
+                // Dès le premier événement du calcul, et jusqu'à la fin du job.
+                if (evt.holesLive === true) j.holesLive = true
                 if (evt.type === 'evals') { j.evals = evt.evals; return }
                 if (evt.type === 'zone') { j.zone = evt; return }
                 // Remplissage maximum : la progression de la recherche (lots acquis, cible,
@@ -235,6 +239,7 @@ export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
         existing.result = null
         existing.frame = null
         existing.maxFill = null
+        existing.holesLive = false
         existing.dirFrames = null
         existing.evals = null
         existing.zone = null

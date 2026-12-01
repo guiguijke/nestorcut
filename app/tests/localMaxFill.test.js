@@ -1127,6 +1127,17 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
             expect(plan.maxLots).toBe(Math.floor((10000 - 3 - 12) / 6))
         })
 
+        it('holesLive : vrai quand tous les trous sont remplis par des gabarits, faux sinon', async () => {
+            expect(maxFillPlan(await blockPayload(OWNER())).holesLive).toBe(true)
+            expect(maxFillPlan(await blockPayload(FIXED_HOST())).holesLive).toBe(true)
+            // Sans bloc : l'hôte reste ouvert au moteur.
+            expect(maxFillPlan(await blockPayload([holedSquare('h', 1, { ratio: 1 }), fan('f', 4)])).holesLive).toBe(false)
+            // Un second type d'hôte servi par les paquets (h1 + g fixes) : ses trous se remplissent à la fin.
+            const mixed = await blockPayload([holedSquare('h1', 1), square('g', 1, 30), holedSquare('h2', 1, { ratio: 1 }), fan('f', 5, { ratio: 5 })])
+            expect(mixed.maxFill.blocks).toHaveLength(1)
+            expect(maxFillPlan(mixed).holesLive).toBe(false)
+        })
+
         it('témoin, sans bloc (hôte coché, éventail fixe) : demandes, plafond et recharge d\'aujourd\'hui', async () => {
             const payload = await blockPayload([holedSquare('h', 1, { ratio: 1 }), fan('f', 4)])
             const plan = maxFillPlan(payload)
@@ -1235,6 +1246,11 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
             }
             // Ordre : chaque hôte suivi de ses pièces de trou.
             expect(frame.items.map((it) => it[0])).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+            expect(frame.holesLive).toBe(true)
+            // La ligne de progression dit que les images montrent déjà les trous remplis.
+            const prog = live.filter((e) => e.type === 'progress' && e.stage === 'maxfill')
+            expect(prog.length).toBeGreaterThan(0)
+            expect(prog.every((e) => e.holesLive === true)).toBe(true)
         })
     })
 
@@ -1252,7 +1268,8 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
             const t = trimToLots(alt, 169, plan)
             const c = placedCounts(t)
             expect([c.get(0), c.get(1)]).toEqual([169, 845])
-            const near = allPlaced(t).filter((p) => Math.abs(p.transformation.translation[0] - 9000) < 1)
+            // Pièces posées dans le carré de l'hôte en (9000 ; 9000) (celles du gabarit en moulinet autour de son centre).
+            const near = allPlaced(t).filter((p) => Math.abs(p.transformation.translation[0] - 9000) < 50)
             expect(near.map((p) => p.item_id)).toEqual([1])
             expect(near[0]._block.host).toBeNull()
             // Les autres pièces de trou désignent toujours leur hôte, dans leur tôle.
