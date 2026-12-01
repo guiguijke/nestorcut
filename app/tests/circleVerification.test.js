@@ -1,0 +1,170 @@
+import { describe, expect, it, vi } from 'vitest'
+import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
+import { hydrateLocalItem } from '../composables/localHydrate'
+import { applyCircleVerification, placedCircularParts, verifyStoredCircles } from '../utils/circleVerification'
+import { entityIndexOf } from '../utils/dxfEntities'
+
+vi.mock('../composables/geometryClient', () => ({
+    geoExportSvgSheet: vi.fn(async () => '<svg/>'),
+    geoComputeReport: vi.fn(async () => ({
+        per_sheet: [], totals: null,
+        verify: { overlapFree: true, spacingOk: true, smallestGapMm: 0.02 },
+    })),
+    geoExportDxfSheet: vi.fn(async () => 'synthetic DXF'),
+}))
+
+const circleEntity = (h, x, y, r) => `0\nCIRCLE\n5\n${h}\n8\n0\n10\n${x}\n20\n${y}\n40\n${r}\n`
+const drawing = (units, ...entities) => [
+    '0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n', units,
+    '\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n', ...entities, '0\nENDSEC\n0\nEOF\n',
+].join('')
+const ring = (x, y, r) => Array.from({ length: 41 }, (_, i) => {
+    const theta = i * Math.PI / 20
+    return [x + r * Math.cos(theta), y + r * Math.sin(theta)]
+})
+const green = { overlapFree: true, spacingOk: true, smallestGapMm: 0.1, verifyStatus: 'measured' }
+const disk = (x, y, r = 10) => ({ x, y, r, holes: [] })
+
+describe('vérification des cercles DXF', () => {
+    it('écarte le recouvrement exact de 0,07 mm même à espacement nul, sans attribuer un dépassement de tôle', () => {
+        expect(applyCircleVerification(green, [[disk(0, 0), disk(19.93, 0)]], 0))
+            .toMatchObject({ overlapFree: false, spacingOk: false, smallestGapMm: 0 })
+    })
+
+    it('la tangence reste admissible, y compris au bruit flottant près', () => {
+        expect(applyCircleVerification(green, [[disk(0, 0), disk(20 - 1e-12, 0)]], 0))
+            .toMatchObject({ overlapFree: true, spacingOk: true, smallestGapMm: 0 })
+    })
+
+    it('deux disques pleins en tangence interne se recouvrent', () => {
+        expect(applyCircleVerification(green, [[disk(0, 0, 20), disk(10, 0)]], 0))
+            .toMatchObject({ overlapFree: false, spacingOk: false, smallestGapMm: 0 })
+    })
+
+    it('mesure l’écart exact sans redéduire la marge des courbes et le juge contre le demandé', () => {
+        const before = { ...green, smallestGapMm: 2.1 }
+        expect(applyCircleVerification(before, [[disk(0, 0), disk(21.98, 0)]], 2))
+            .toMatchObject({ overlapFree: true, spacingOk: false, smallestGapMm: 1.98 })
+    })
+
+    it('deux cercles superposés sur des tôles distinctes ne sont pas comparés', () => {
+        expect(applyCircleVerification(green, [[disk(0, 0)], [disk(0, 0)]], 0)).toBe(green)
+    })
+
+    it('mesure la paroi d’une couronne sans rejeter l’inclusion autorisée', () => {
+        const annulus = { ...disk(0, 0, 40), holes: [disk(5, 0, 20)] }
+        expect(applyCircleVerification(green, [[annulus, disk(15, 0)]], 0))
+            .toMatchObject({ overlapFree: true, spacingOk: true, smallestGapMm: 0 })
+        expect(applyCircleVerification(green, [[annulus, disk(15.05, 0)]], 0).overlapFree).toBe(false)
+        const unknownHole = { ...annulus, holes: [null] }
+        expect(applyCircleVerification(green, [[unknownHole, disk(15.05, 0)]], 0)).toBe(green)
+    })
+
+    it('pose la vraie entité extérieure, ignore les repères et garde le trou exact', () => {
+        const source = drawing(4, circleEntity('A', 2, 3, 10), circleEntity('B', 2, 3, 5), circleEntity('C', 0, 0, 2))
+        const part = { handles: ['A', 'B', 'C'], coords: ring(2, 3, 10), holes: [ring(2, 3, 5)] }
+        const exact = placedCircularParts(
+            { transforms: [{ item_id: 0, file_slug: 'r', handles: part.handles, angle: Math.PI / 2, x: 100, y: 200 }] },
+            new Map([['0', part]]), entityIndexOf({ r: source }), new Map(),
+        )
+        expect(exact).toEqual([{ x: 97, y: 202, r: 10, holes: [{ x: 97, y: 202, r: 5 }] }])
+    })
+
+    it('un cercle décoratif passant par les quatre coins ne transforme pas le carré', () => {
+        const source = drawing(4, circleEntity('A', 0, 0, Math.sqrt(200)))
+        const part = { handles: ['A'], coords: [[-10, -10], [10, -10], [10, 10], [-10, 10], [-10, -10]] }
+        const exact = placedCircularParts(
+            { transforms: [{ item_id: 0, file_slug: 'r', handles: part.handles, angle: 0, x: 0, y: 0 }] },
+            new Map([['0', part]]), entityIndexOf({ r: source }), new Map(),
+        )
+        expect(exact).toEqual([])
+    })
+
+    it('les cordes simplifiées d’un petit disque restent associées au CIRCLE exact', () => {
+        const source = drawing(4, circleEntity('A', 0, 0, 2))
+        const coords = Array.from({ length: 16 }, (_, i) => {
+            const theta = 2 * Math.PI * i / 15
+            return [2 * Math.cos(theta), 2 * Math.sin(theta)]
+        })
+        const part = { handles: ['A'], coords, ringHull: ring(0, 0, 2) }
+        const exact = placedCircularParts(
+            { transforms: [{ item_id: 0, file_slug: 'r', handles: part.handles, angle: 0, x: 0, y: 0 }] },
+            new Map([['0', part]]), entityIndexOf({ r: source }), new Map(),
+        )
+        expect(exact).toEqual([disk(0, 0, 2)])
+    })
+
+    it('une réserve externe garde le cercle de coupe, le repli exclut une pièce encochée', () => {
+        const source = drawing(4, circleEntity('A', 0, 0, 10))
+        const round = ring(0, 0, 10)
+        const poses = { transforms: [{ item_id: 0, file_slug: 'r', handles: ['A'], angle: 0, x: 0, y: 0 }] }
+        const reserves = new Map([['r', new Map([[0, { applied: true }]])]])
+        const withReserve = (replacement) => placedCircularParts(
+            poses,
+            new Map([['0', { handles: ['A'], coords: [...round.slice(0, 1), replacement, ...round.slice(1)], ringHull: round }]]),
+            entityIndexOf({ r: source }), new Map(), reserves,
+        )
+        expect(withReserve([12, 0.5])).toEqual([disk(0, 0)])
+        expect(withReserve([7, 0.5])).toEqual([])
+    })
+
+    it('trouve le défaut en fin de colonne, sur l’axe vertical', () => {
+        const col = Array.from({ length: 5000 }, (_, i) => disk(0, 30 * i))
+        col.push(disk(0, col.at(-1).y + 19.93))
+        expect(applyCircleVerification(green, [col], 0).overlapFree).toBe(false)
+    })
+
+    it('corrige un ancien rapport en pouces si les positions correspondent aux cercles de la tôle exportée', () => {
+        const alt = {
+            report: green,
+            positions: [{ sheet: 2, rows: [{ x: 0, y: 0, d: 25.4 }, { x: 25.33, y: 0, d: 25.4 }] }],
+            dxfs: [{
+                fileName: 'ancien_alt0_part_2.dxf',
+                content: drawing(1, circleEntity('A', 0, 0, 0.5), circleEntity('B', 25.33 / 25.4, 0, 0.5)),
+            }],
+        }
+        expect(verifyStoredCircles(alt)).toMatchObject({ overlapFree: false, spacingOk: false, smallestGapMm: 0 })
+        const hydrated = hydrateLocalItem({ slug: 'ancien' }, { alternatives: [alt] })
+        expect(hydrated.alternatives[0].report.overlapFree).toBe(false)
+        expect(verifyStoredCircles({ ...alt, positions: [] })).toBe(green)
+        expect(verifyStoredCircles({ ...alt, dxfs: [{ ...alt.dxfs[0], fileName: 'ancien_part_1.dxf' }] })).toBe(green)
+        expect(alt.report).toBe(green)
+    })
+
+    it('deux contours extérieurs historiques identiques se recouvrent même sans les trous d’origine', () => {
+        const row = { x: 25, y: 30, d: 20 }
+        const alt = {
+            report: green,
+            positions: [{ sheet: 1, rows: [row, row] }],
+            dxfs: [{
+                fileName: 'ancien_alt0_part_1.dxf',
+                content: drawing(4, circleEntity('A', 25, 30, 10), circleEntity('B', 25, 30, 10)),
+            }],
+        }
+        expect(verifyStoredCircles(alt)).toMatchObject({ overlapFree: false, spacingOk: false, smallestGapMm: 0 })
+    })
+
+    it('filtre les alternatives exactes invalides avant leur classement et leurs exports', async () => {
+        const source = drawing(4, circleEntity('A', 0, 0, 10))
+        const placement = (x) => ({ item_id: 0, transformation: { rotation: 0, translation: [x, 50] } })
+        const alt = (x, seed) => ({
+            seed,
+            solution: { layout: { container_id: 0, placed_items: [placement(50), placement(x)] } },
+        })
+        const artifacts = await assembleBrowserArtifacts({
+            result: { problem: 'spp', alternatives: [alt(69.93, 1), alt(70, 2)] },
+            payload: {
+                problem: 'spp', requestedSpace: 0,
+                instance: { strip_height: 100, items: [{ id: 0, demand: 2 }] },
+                engineConfig: { max_strip_width: 100 },
+                parts: [{ id: 0, file_slug: 'r', handles: ['A'], coords: ring(0, 0, 10), count: 2 }],
+            },
+            sources: { r: source }, jobSlug: 'circles',
+        })
+        expect(artifacts.localDiscarded).toMatchObject([{ reason: 'overlap' }])
+        expect(artifacts.result.alternatives.map((a) => a.seed)).toEqual([2])
+        expect(artifacts.alternatives).toHaveLength(1)
+        expect(artifacts.alternatives[0].dxfs[0].fileName).toBe('circles_alt0_part_1.dxf')
+        expect(artifacts.alternatives[0].report).toMatchObject({ overlapFree: true, spacingOk: true, smallestGapMm: 0 })
+    })
+})

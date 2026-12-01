@@ -509,7 +509,7 @@ async function buildClientPayload(meta) {
         sources[f.slug] = new Uint8Array(record.dxfBytes)
     }
     const { payload, itemMap, ringHulls } = await buildLocalPayload(
-        { files, params: meta.params, profile: meta.localConfig },
+        { files, params: meta.params, profile: meta.localConfig, sources },
         {
             openHoles: (coords, holes, spaceMm) => geoOpenHoles(coords, holes, spaceMm),
             pinwheelCapacity: (ring, coords, spaceMm, allowed) => geoPinwheelCapacity(ring, coords, spaceMm, allowed),
@@ -760,7 +760,13 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Remplissage maximum : les sens tournent ensemble, une recherche chacun, au plus
     // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
     if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
-    const outcome = payload?.maxFill
+    const outcome = payload?.touchingCircleLayouts ? {
+        ok: true,
+        result: {
+            problem: 'bpp',
+            alternatives: [{ structural: true, selfContained: true, solution: { layouts: payload.touchingCircleLayouts } }],
+        },
+    } : payload?.maxFill
         ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
         : await runPool(jobSlug, payload, { onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
     if (!outcome.ok) {
@@ -1012,7 +1018,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                     maxPartsAtSpacing: Object.values(cap.maxPartsAtSpacing || {})
                         .reduce((n, v) => n + Number(v || 0), 0),
                     // Sortie : espacement DEMANDÉ (interne - marge).
-                    ...userMaxSpacing(cap.maxSpacingForFitMm, spaceMm - requestedMm),
+                    ...userMaxSpacing(cap.maxSpacingForFitMm, spaceMm - requestedMm, payload.zeroSpacingMargin),
                 } : {}),
             }
         } catch { /* leviers best-effort : le badge unplaced reste */ }

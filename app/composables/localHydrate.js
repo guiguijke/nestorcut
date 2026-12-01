@@ -7,6 +7,7 @@
  */
 import { listLocalResults } from './localResultsStore'
 import { isLocalComputeEnabled } from './localCompute'
+import { verifyStoredCircles } from '../utils/circleVerification.js'
 
 /** Cache par session : slug → record (les artefacts sont lourds, une seule
  * lecture IndexedDB par slug ; les records ne changent qu'au solve). */
@@ -120,7 +121,7 @@ export function hydrateLocalItem(item, record = null) {
         strategy: alt.strategy ?? null,
         offcut: alt.offcut ?? null,
         layoutCount: alt.layoutCount ?? 0,
-        report: alt.report ?? null,
+        report: verifyStoredCircles(alt),
         svgs: (alt.svgs || []).filter((s) => typeof s === 'string').map(svgToDataUri),
         dxfs: (alt.dxfs || []).filter((d) => d?.content).map((d) => dxfToBlobUrl(d.content)),
         // Lot J4 — les `.job` SheetCam. Cette liste est une LISTE BLANCHE :

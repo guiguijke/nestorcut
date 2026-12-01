@@ -14,6 +14,7 @@ import {
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf } from '../utils/dxfEntities.js'
+import { applyCircleVerification, placedCircularParts } from '../utils/circleVerification.js'
 import { maxFillRequested } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
 
@@ -193,8 +194,28 @@ export function plannedHoleFills(payload) {
     return 0
 }
 
+function verifyTouchingCircleEdges(report, circles, containers) {
+    let gap = Infinity
+    for (const [i, sheet] of circles.entries()) {
+        const { bin_width: width, bin_height: height, transforms } = containers[i]
+        if (sheet.length !== transforms.length) return report
+        for (const { x, y, r } of sheet) gap = Math.min(gap, x - r, y - r, width - x - r, height - y - r)
+    }
+    if (!Number.isFinite(gap)) return report
+    const outside = gap < -1e-9
+    const edge = Math.round((outside ? gap : Math.max(0, gap)) * 1000) / 1000
+    const measured = report.smallestGapMm ?? Infinity
+    return {
+        ...report,
+        smallestGapMm: Math.min(outside ? measured : Math.max(0, measured), edge),
+        ...(Number.isFinite(report.edgeGapMm) ? { edgeGapMm: edge } : {}),
+        insideSheet: !outside,
+    }
+}
+
 async function appendBppGrid(result, payload) {
     if ((result?.problem || payload?.problem) === 'spp') return null
+    if (payload?.touchingCircleLayouts) return null
     const inst = payload?.instance || {}
     if (!Array.isArray(inst.bins) || !inst.bins.length) return null
     // Tôle importée : la grille structurelle pave des RECTANGLES de la tôle
@@ -291,6 +312,14 @@ async function appendBppGrid(result, payload) {
 export async function assembleBrowserArtifacts({ result, payload, sources, jobSlug, qa = null, withPositions = true }) {
     // Entités réelles des sources (positions des pièces), lues une fois par source.
     const entityIndex = entityIndexOf(sources)
+    const circleShapes = new Map()
+    const partsById = new Map((payload?.parts || []).map((p) => [String(p.id), p]))
+    const reserves = new Map()
+    for (const note of payload?.leadInReserve || []) {
+        if (!reserves.has(note.file_slug)) reserves.set(note.file_slug, new Map())
+        reserves.get(note.file_slug).set(note.part, note)
+    }
+    const requestedSpace = Number(payload?.requestedSpace ?? payload?.engineConfig?.min_item_separation) || 0
     const localDiscarded = []
     // §17.2 : états de poses des alternatives écartées (QA seulement).
     const qaDiscarded = []
@@ -325,6 +354,12 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         rawAlts.forEach((alt, i) => {
             const art = arts?.[i]
             const strategy = alt.bias || alt.strategy || 'engine'
+            if (art?.report?.verify) {
+                const exactLayout = Boolean(payload?.touchingCircleLayouts)
+                const circles = art.containers.map((c) => placedCircularParts(c, partsById, entityIndex, circleShapes, reserves, exactLayout))
+                art.report.verify = applyCircleVerification(art.report.verify, circles, requestedSpace)
+                if (exactLayout) art.report.verify = verifyTouchingCircleEdges(art.report.verify, circles, art.containers)
+            }
             // Option GRILLE qui laisse hors des trous des pièces que le plan des
             // trous y mettait (retour du propriétaire, 27/11) : la grille remplit
             // ses rangées d'abord et ne se sert des trous que pour le surplus ;

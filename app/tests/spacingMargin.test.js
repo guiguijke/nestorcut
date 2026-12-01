@@ -1,8 +1,11 @@
 // Espacement tenu sur les vraies courbes : l'espacement INTERNE (envoyé au
 // moteur) = espacement DEMANDÉ + marge mesurée ; tout ce qui est dit à
 // l'utilisateur se juge contre le DEMANDÉ.
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { buildLocalPayload, simplifyPart, computeSpacingMargin } from '../composables/localPayloadBuilder'
+import { readDxfEntities } from '../utils/dxfEntities'
+import { makeSheetRecord } from '../utils/sheetShape'
 
 vi.mock('../composables/geometryClient', () => ({
     geoExportSvgSheet: vi.fn(async () => '<svg/>'),
@@ -18,6 +21,9 @@ vi.mock('../composables/geometryClient', () => ({
         }
     }),
     geoExportDxfSheet: vi.fn(async () => null),
+    geoOpenHoles: vi.fn(),
+    geoPinwheelCapacity: vi.fn(),
+    geoOffsetRing: vi.fn(),
 }))
 
 // Espace réellement transmis au rapport wasm, par appel.
@@ -37,6 +43,11 @@ const fileOf = (coordinates) => ({
     parts: [{ coordinates, holes: [], handles: ['A'], color: null }],
 })
 const paramsOf = (space) => ({ sheets: [{ width: 1000, height: 1000, count: 1 }], space, alternativesCount: 1 })
+const circleDxf = (cx, cy, r, units = 4) => new TextEncoder().encode([
+    0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, units, 0, 'ENDSEC',
+    0, 'SECTION', 2, 'ENTITIES', 0, 'CIRCLE', 5, 'A', 8, '0', 10, cx, 20, cy, 40, r,
+    0, 'ENDSEC', 0, 'EOF', '',
+].join('\n'))
 
 // Écart mesuré indépendamment : plus grande distance sommet d'origine -> anneau simplifié.
 const segDist = (p, a, b) => {
@@ -85,6 +96,25 @@ describe('marge d’espacement', () => {
         const { payload } = await buildLocalPayload({ files: [fileOf(disc(50))], params: paramsOf(2) })
         expect(payload.requestedSpace).toBe(2)
         expect(payload.engineConfig.min_item_separation).toBeCloseTo(2 + computeSpacingMargin([fileOf(disc(50))], 2), 12)
+    })
+
+    it('un vrai CIRCLE extérieur couvre ses cordes même à 0 mm et au-delà du plafond historique', async () => {
+        const file = fileOf(disc(50, 24))
+        const sources = { [file.slug]: circleDxf(0, 0, 50) }
+        const { payload } = await buildLocalPayload({ files: [file], params: paramsOf(0), sources })
+        expect(payload.requestedSpace).toBe(0)
+        const twoSagittas = 100 * (1 - Math.cos(Math.PI / 24))
+        expect(payload.engineConfig.min_item_separation).toBeGreaterThan(twoSagittas)
+        expect(payload.zeroSpacingMargin).toBe(payload.engineConfig.min_item_separation)
+        expect(payload.parts[0].coords).toEqual(file.parts[0].coordinates)
+    })
+
+    it('un CIRCLE décoratif passant par les quatre coins du rectangle ne change pas sa marge', async () => {
+        const file = fileOf(rect(40, 40))
+        const sources = { [file.slug]: circleDxf(20, 20, Math.hypot(20, 20)) }
+        const { payload } = await buildLocalPayload({ files: [file], params: paramsOf(0), sources })
+        expect(payload.engineConfig.min_item_separation).toBeNull()
+        expect(payload).not.toHaveProperty('zeroSpacingMargin')
     })
 
     const reportFor = async (x2) => {
@@ -150,6 +180,43 @@ describe('arc peu cintré aplati en peu de segments', () => {
     })
 })
 
+it('le vrai WASM sépare les cercles DXF importés depuis des pouces', async () => {
+    const geometry = await import('../../public/geometry/nest_geometry.js')
+    geometry.initSync({ module: readFileSync(new URL('../../public/geometry/nest_geometry_bg.wasm', import.meta.url)) })
+    const engine = await import('../../public/engine/nest_wasm.js')
+    await engine.default({ module_or_path: readFileSync(new URL('../../public/engine/nest_wasm_bg.wasm', import.meta.url)) })
+    const source = circleDxf(2.5, -1.75, 2, 1)
+    const tolerance = 0.01
+    const canonical = geometry.canonical_dxf(source, tolerance)
+    const { parts } = JSON.parse(geometry.import_file(source, tolerance))
+    const file = { slug: 'circle', count: 2, rotations: [0], parts }
+    const [entity] = readDxfEntities(canonical).get(parts[0].handles[0])
+    expect(entity.r).toBeCloseTo(50.8, 8)
+
+    for (const space of [0, 2]) {
+        const params = {
+            sheets: [{ width: 106, height: 240, count: 1 }],
+            directions: ['left'], space, alternativesCount: 1,
+        }
+        const { payload } = await buildLocalPayload({ files: [file], params, sources: { [file.slug]: canonical } })
+        expect(payload.engineConfig.min_item_separation).toBeGreaterThan(space)
+        const engineConfig = {
+            ...payload.engineConfig, problem: payload.problem, live_events: false,
+            finish_partial_sheet: false, sa_max_iterations: 50, time_budget_sec: 2,
+        }
+        const result = JSON.parse(engine.run_nesting(JSON.stringify(payload.instance), JSON.stringify(engineConfig), 1n))
+        const { layout, layouts } = result.alternatives[0].solution
+        const placed = (layouts || [layout]).flatMap((sheet) => sheet.placed_items)
+        expect(placed).toHaveLength(2)
+        const centres = placed.map(({ transformation: { rotation, translation: [x, y] } }) => {
+            const angle = rotation * Math.PI / 180
+            const [cx, cy] = entity.c
+            return [x + cx * Math.cos(angle) - cy * Math.sin(angle), y + cx * Math.sin(angle) + cy * Math.cos(angle)]
+        })
+        expect(Math.hypot(centres[0][0] - centres[1][0], centres[0][1] - centres[1][1]) - 2 * entity.r).toBeGreaterThanOrEqual(space)
+    }
+}, 20_000)
+
 describe('espacement maximal dit à l’utilisateur (panneau de capacité)', () => {
     it('arrondi au centième par défaut, plus de 0.04093972273017499', async () => {
         const { userMaxSpacing } = await import('../composables/localPayloadBuilder')
@@ -168,6 +235,12 @@ describe('espacement maximal dit à l’utilisateur (panneau de capacité)', () 
         const { userMaxSpacing } = await import('../composables/localPayloadBuilder')
         expect(userMaxSpacing(0, 0.12)).toEqual({ maxSpacingForFitMm: 0 })
         expect(userMaxSpacing(0, 0)).toEqual({ maxSpacingForFitMm: 0 })
+    })
+
+    it('même à 0 mm, la réserve du cercle doit tenir dans la capacité interne', async () => {
+        const { userMaxSpacing } = await import('../composables/localPayloadBuilder')
+        expect(userMaxSpacing(0.08, 0.12, 0.1)).toEqual({ maxSpacingForFitMm: 0 })
+        expect(userMaxSpacing(0.11, 0.12, 0.1)).toEqual({ maxSpacingForFitMm: 0, maxSpacingZeroFits: true })
     })
 
     it('le refus de capacité d’un disque annonce un maximum arrondi au centième', async () => {
@@ -203,4 +276,132 @@ describe('pré-contrôles : la capacité est jugée à l’espacement interne co
         expect(page).toContain('computeSpacingMargin(')
         expect(page).toContain('capacityReport(parts, model.sheets, spaceMm + curveMargin)')
     })
+})
+
+it('un résultat partiel ne propose 0 mm que si sa capacité couvre la réserve du cercle', async () => {
+    const file = fileOf(disc(50, 24))
+    const source = circleDxf(0, 0, 50)
+    const params = {
+        sheets: [{ width: 104, height: 177.5, count: 1 }],
+        directions: ['left'], space: 0.2, alternativesCount: 1,
+    }
+    vi.doMock('../composables/localFilesStore', () => ({ getLocalFile: async () => ({ ...file, dxfBytes: source }) }))
+    const fetch = vi.fn(async (url) => url.endsWith('/local-payload')
+        ? { mode: 'client-built', files: [file], params, localConfig: { walks: 1 } }
+        : { ok: true })
+    vi.stubGlobal('$fetch', fetch)
+    vi.doMock('../composables/localPool', async (orig) => ({
+        ...await orig(),
+        runPool: async () => ({
+            ok: true,
+            result: { problem: 'bpp', alternatives: [{ bias: 'left', seed: 1, solution: { layouts: [{ container_id: 0, placed_items: [
+                { item_id: 0, transformation: { rotation: 0, translation: [52, 52] } },
+            ] }] } }] },
+        }),
+    }))
+    try {
+        const { runLocalJobPrivate } = await import('../composables/localJobPrivate')
+        const result = await runLocalJobPrivate('job-circles', { projectSlug: 'p' })
+        expect(result.ok, result.error).toBe(true)
+        const [, quota] = fetch.mock.calls.find(([url]) => url.endsWith('/local-quota'))
+        expect(quota.body.unfit).toMatchObject({ reason: 'partial', unplaced: 1, maxSpacingForFitMm: 0 })
+        expect(quota.body.unfit).not.toHaveProperty('maxSpacingZeroFits')
+    } finally {
+        vi.unstubAllGlobals()
+        vi.doUnmock('../composables/localPool')
+        vi.doUnmock('../composables/localFilesStore')
+    }
+})
+
+it('les DXF des tôles rectangulaires serrées tiennent exactement les tangences', async () => {
+    const geometry = await import('../../public/geometry/nest_geometry.js')
+    geometry.initSync({ module: readFileSync(new URL('../../public/geometry/nest_geometry_bg.wasm', import.meta.url)) })
+    const makeCircle = (radius) => {
+        const source = circleDxf(73.000049, -29, radius)
+        const dxfBytes = geometry.canonical_dxf(source, 0.01)
+        const { parts } = JSON.parse(geometry.import_file(source, 0.01))
+        return { slug: 'circle', name: 'Cercle décalé', rotations: [90], parts, dxfBytes }
+    }
+    let file = makeCircle(25)
+    const ignored = { ...fileOf(rect(400, 400)), dxfBytes: new Uint8Array() }
+    const runPool = vi.fn(async () => ({ ok: false, error: 'unexpected_pool' }))
+    const gc = await import('../composables/geometryClient')
+    const previousDxf = gc.geoExportDxfSheet.getMockImplementation()
+    const previousReport = gc.geoComputeReport.getMockImplementation()
+    gc.geoExportDxfSheet.mockImplementation(async (slugs, bytes, spec) => geometry.export_dxf_sheet(slugs, bytes, JSON.stringify(spec)))
+    gc.geoComputeReport.mockImplementation(async (spec) => JSON.parse(geometry.compute_report(JSON.stringify(spec))))
+    vi.doMock('../composables/localFilesStore', () => ({ getLocalFile: async (slug) => slug === file.slug ? file : ignored }))
+    vi.doMock('../composables/localPool', async (orig) => ({ ...await orig(), runPool }))
+    const cases = [
+        { width: 50, height: 50, stock: 1, count: 1, expected: [[[25, 25]]] },
+        { width: 50, height: 50, stock: 2, count: 2, expected: [[[25, 25]], [[25, 25]]] },
+        { width: 102, height: 50, stock: 1, count: 2, expected: [[[25, 25], [75, 25]]] },
+        { width: 50, height: 120, stock: 1, count: 2, expected: [[[25, 25], [25, 75]]] },
+        { width: 3.3, height: 1.1, stock: 1, count: 3, radius: 0.55, expected: [[[0.55, 0.55], [1.65, 0.55], [2.75, 0.55]]] },
+    ]
+    try {
+        const { runLocalJobPrivate } = await import('../composables/localJobPrivate')
+        for (const { width, height, stock, count, radius = 25, expected } of cases) {
+            if (radius !== 25) file = makeCircle(radius)
+            const params = { sheets: [{ width, height, count: stock }], directions: ['left'], space: 0 }
+            vi.stubGlobal('$fetch', vi.fn(async (url) => url.endsWith('/local-payload')
+                ? { mode: 'client-built', files: [{ ...file, count }, { ...ignored, count: 0 }], params, localConfig: { walks: 1 } }
+                : { ok: true }))
+            const result = await runLocalJobPrivate('job-tangence', { projectSlug: 'p' })
+            expect(result.ok, result.error).toBe(true)
+            expect(result.alternatives).toHaveLength(1)
+            const [alt] = result.alternatives
+            expect(alt.report).toMatchObject({ overlapFree: true, insideSheet: true, smallestGapMm: 0, unplaced: 0 })
+            expect(alt.dxfs).toHaveLength(expected.length)
+            for (const [i, dxf] of alt.dxfs.entries()) {
+                const circles = [...readDxfEntities(dxf.content).values()].flat().filter((e) => e.type === 'CIRCLE')
+                expect(circles).toHaveLength(expected[i].length)
+                for (const [j, circle] of circles.entries()) {
+                    expect(circle.r).toBe(radius)
+                    expect(circle.c[0]).toBeCloseTo(expected[i][j][0], 10)
+                    expect(circle.c[1]).toBeCloseTo(expected[i][j][1], 10)
+                }
+            }
+        }
+        await expect(buildLocalPayload({
+            files: [{ ...file, count: 3 }], sources: { [file.slug]: file.dxfBytes },
+            params: { sheets: [{ width: 3.2999, height: 1.1, count: 1 }], space: 0 },
+        })).rejects.toMatchObject({ __tooLarge: expect.objectContaining({ slug: file.slug }) })
+        expect(runPool).not.toHaveBeenCalled()
+    } finally {
+        gc.geoExportDxfSheet.mockImplementation(previousDxf)
+        gc.geoComputeReport.mockImplementation(previousReport)
+        vi.unstubAllGlobals()
+        vi.doUnmock('../composables/localPool')
+        vi.doUnmock('../composables/localFilesStore')
+    }
+})
+
+it('la réserve reste active hors des rectangles serrés à quantité fixe', async () => {
+    const file = { ...fileOf(disc(25, 112)), count: 1 }
+    const sources = { [file.slug]: circleDxf(0, 0, 25) }
+    const { payload } = await buildLocalPayload({ files: [file], params: paramsOf(0), sources })
+    expect(payload.engineConfig.min_item_separation).toBeGreaterThan(0)
+    expect(payload).not.toHaveProperty('touchingCircleLayouts')
+
+    const params = { sheets: [{ width: 50, height: 50, count: 1 }], space: 0 }
+    const doesNotFit = { __tooLarge: expect.objectContaining({ slug: file.slug }) }
+    await expect(buildLocalPayload({
+        files: [{ ...file, ratio: 1, count: 0 }], params: { ...params, maxFill: { exact: false } }, sources,
+    })).rejects.toMatchObject(doesNotFit)
+
+    const shapeId = 'imported'
+    const record = makeSheetRecord({
+        id: shapeId, outlineIndex: 0, forbidden: [1],
+        contours: [{ ring: rect(50, 50), depth: 1 }, { ring: rect(5, 5).map(([x, y]) => [x + 20, y + 20]), depth: 2, parent: 0 }],
+    })
+    await expect(buildLocalPayload({
+        files: [file], params: { ...params, sheets: [{ ...params.sheets[0], shapeId }] }, sources,
+    }, { getSheetRecord: async () => record })).rejects.toMatchObject(doesNotFit)
+
+    const first = file.parts[0]
+    const second = { ...first, coordinates: first.coordinates.map(([x, y]) => [x + 50, y]), handles: ['B'] }
+    await expect(buildLocalPayload({
+        files: [{ ...file, parts: [first, second] }], params: { ...params, sheets: [{ width: 100, height: 50, count: 1 }] }, sources,
+    })).rejects.toMatchObject(doesNotFit)
 })

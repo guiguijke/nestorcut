@@ -556,6 +556,18 @@ function widestGap(points, cx, cy) {
     return gap
 }
 
+/** Le CIRCLE couvre le contour aplati sur un tour entier, sans grand méplat. */
+export function circleCoversRing(entity, ring, radialTolerance, minSagitta = 0.02) {
+    if (entity?.type !== 'CIRCLE' || entity.bad || !Array.isArray(ring) || ring.length < 3) return false
+    const [cx, cy] = entity.c
+    const r = entity.r
+    if (!Number.isFinite(r) || !(r > 0)) return false
+    if (!ring.every(([x, y]) => Math.abs(Math.hypot(x - cx, y - cy) - r) <= radialTolerance)) return false
+    const gap = widestGap(ring, cx, cy)
+    const sagitta = r * (1 - Math.cos(gap / 2))
+    return gap < Math.PI / 2 - 8 * Number.EPSILON && sagitta <= Math.max(minSagitta, 0.01 * r)
+}
+
 /** Union des balayages d'arcs d'un même cercle : longueur couverte (radians). */
 function coveredSweep(arcs) {
     const iv = []
