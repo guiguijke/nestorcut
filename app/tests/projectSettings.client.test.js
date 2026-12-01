@@ -185,6 +185,7 @@ describe('dépôt d\'un .job par un compte en pouces', () => {
             }))
             vi.doMock('~/composables/sheetcamJobImport', () => ({
                 splitSheetCamDrop: async () => ({ jobs: [{ jobBytes: new Uint8Array(1), jobFile: { name: 'x.job' } }], drawings: [] }),
+                ambiguousJobDrawingNames: () => new Set(),
                 prefillFromJob: () => ({ sheet: { width: 1000, height: 2000, count: 1 }, kerf: '1.5', safety: '1', space: 4 }),
                 cutSettingsFor: () => ({}),
                 resolveJobDrawingSources: () => ({ refused: [], matched: [], fromJob: [], reusable: [], blockByName: new Map() }),

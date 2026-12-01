@@ -31,7 +31,7 @@
  */
 
 import {
-    SheetCamJobError, jobDrawingName, jobPathRecords, parseSheetCamJob,
+    SheetCamJobError, jobDrawingName, jobPathRecords, mergeSheetCamJobs, parseSheetCamJob,
     writeJobStartPoints,
 } from '~~/shared/sheetcamJob.js'
 import { nestedJobsPerSheet } from '~~/shared/sheetcamNest.js'
@@ -200,6 +200,80 @@ export function buildNestedJobs(job, {
             ...file,
             fileName: `${baseName}_tole${file.sheet}.job`,
         }))
+}
+
+/** Résout chaque fiche dans sa propre source avant de numéroter les sections à écrire. */
+export function buildNestedJobsFromSources(jobSources, sourceByFileSlug, options) {
+    if (!Array.isArray(options.sheets) || !options.sheets.length) {
+        throw new SheetCamJobError('sheetcamNest.noSheets')
+    }
+    const parsed = new Map()
+    const merged = new Map()
+    const sourceOf = (id) => {
+        if (!parsed.has(id)) parsed.set(id, parseSheetCamJob(jobSources[id]))
+        return parsed.get(id)
+    }
+    const baseName = options.baseName ?? 'nestorcut'
+    return options.sheets.map((items, sheetIndex) => {
+        const [file] = buildNestedSheetFromSources(items, sheetIndex, {
+            options, sourceOf, jobSources, sourceByFileSlug, merged,
+        })
+        const sheet = sheetIndex + 1
+        return { ...file, sheet, fileName: `${baseName}_tole${sheet}.job` }
+    })
+}
+
+function buildNestedSheetFromSources(items, sheetIndex, { options, sourceOf, jobSources, sourceByFileSlug, merged }) {
+    if (!Array.isArray(items) || !items.length) {
+        throw new SheetCamJobError('sheetcamNest.emptySheet', { sheet: String(sheetIndex + 1) })
+    }
+    const sourceIds = new Set()
+    const fileNamesBySlug = {}
+    for (const { fileSlug } of items) {
+        const source = sourceByFileSlug[fileSlug]
+        const name = options.fileNamesBySlug[fileSlug]
+        if (!Number.isInteger(source) || !jobSources[source]) {
+            throw new SheetCamJobError('sheetcamNest.drawingNotInJob', {
+                drawing: String(name || fileSlug), sheet: String(sheetIndex + 1),
+            })
+        }
+        sourceIds.add(source)
+        fileNamesBySlug[fileSlug] = name
+    }
+    const ids = [...sourceIds].sort((a, b) => a - b)
+    const sheetOptions = { ...options, sheets: [items], fileNamesBySlug }
+    if (ids.length === 1) {
+        return buildNestedJobs(sourceOf(ids[0]), {
+            ...sheetOptions,
+            startsByFileSlug: Object.fromEntries(Object.keys(fileNamesBySlug).map((slug) => [
+                slug, options.startsByFileSlug?.[slug],
+            ])),
+        })
+    }
+    const key = ids.join(',')
+    if (!merged.has(key)) merged.set(key, mergeSheetCamJobs(ids.map(sourceOf)))
+    const { job, mappings } = merged.get(key)
+    const byId = new Map(ids.map((id, i) => [id, mappings[i]]))
+    const partIndexByFileSlug = {}
+    const startsByFileSlug = {}
+    for (const [slug, name] of Object.entries(fileNamesBySlug)) {
+        const source = sourceByFileSlug[slug]
+        const originals = sourceOf(source).parts.filter((p) => p.copyOf < 0)
+        const localIndex = options.partIndexByFileSlug?.[slug]
+        const matching = originals.filter((p) => Number.isInteger(localIndex) ? p.index === localIndex : p.drawingName === name)
+        if (matching.length !== 1) throw new SheetCamJobError('sheetcamNest.unknownSourcePart', { drawing: String(name || slug) })
+        const { parts, blockOffset } = byId.get(source)
+        partIndexByFileSlug[slug] = parts.get(matching[0].index)
+        const entry = options.startsByFileSlug?.[slug]
+        if (entry && Number.isInteger(entry.blockIndex)) {
+            const originalRank = originals.indexOf(matching[0])
+            if (entry.blockIndex !== originalRank) {
+                throw new SheetCamJobError('sheetcamNest.unknownSourcePart', { drawing: String(name || slug) })
+            }
+            startsByFileSlug[slug] = { ...entry, blockIndex: blockOffset + originalRank }
+        }
+    }
+    return buildNestedJobs(job, { ...sheetOptions, partIndexByFileSlug, startsByFileSlug })
 }
 
 // Re-export : l'appelant du resultat (localJobPrivate) a besoin du lecteur,

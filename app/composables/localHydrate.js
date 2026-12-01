@@ -132,6 +132,7 @@ export function hydrateLocalItem(item, record = null) {
         // Seuls les NOMS voyagent : les octets restent dans `localRecord`,
         // que `downloadLocalJob` lit directement — inutile de les recopier.
         jobs: (alt.jobs || []).filter((j) => j?.bytes).map((j) => ({ fileName: j.fileName })),
+        ...(alt.sheetcamJobError ? { sheetcamJobError: alt.sheetcamJobError } : {}),
         // Lot positions : l'écran sait SEULEMENT qu'elles existent (un
         // booléen) ; les lignes se lisent dans `localRecord` au clic. Absent
         // d'un record d'avant : pas de bouton « Positions (CSV) ».
@@ -154,6 +155,7 @@ export function hydrateLocalItem(item, record = null) {
         // ordinaire ne voit rien de plus qu'avant (champ ADDITIF, absent des
         // anciens records, donc `false` à la relecture).
         hasJobs: Boolean(alternatives[0]?.jobs?.length),
+        ...(rec.sheetcamJobError ? { sheetcamJobError: rec.sheetcamJobError } : {}),
         // Lot J4-bis : les constats de reserve d'amorce, pour la fiche. La
         // liste ci-dessus est une LISTE BLANCHE — un champ absent d'ici est
         // invisible pour l'UI meme s'il est dans le record (c'est ce qui

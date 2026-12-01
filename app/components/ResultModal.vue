@@ -208,9 +208,12 @@ const downloadLocalPositionsCsv = () => {
 // Lot J4 : le `.job` SheetCam de la TOLE A L'ECRAN (`activePart`), comme le
 // telechargement DXF d'une tole juste au-dessus — un `.job` ne porte qu'une
 // seule `[Work]`, donc une tole = un fichier.
-const downloadLocalAllJobs = () => runDownload(() => {
-    downloadLocalJobs(unref(localRecord), 0, { maxSheet: currentMaxSheet() })
-}, 'local job download failed')
+const downloadLocalAllJobs = () => {
+    const alt = unref(activeAlt)
+    return runDownload(() => {
+        downloadLocalJobs(unref(localRecord), alt, { maxSheet: currentMaxSheet() })
+    }, 'local job download failed')
+}
 const downloadLocalSheetJob = () => {
     const alt = unref(activeAlt)
     const part = unref(activePart)
@@ -1089,7 +1092,7 @@ const updatePartPage = (partIndex) => {
 // tôle se lit dans son NOM (d4). Trois modèles :
 //  - downloadGate : DXF de l'alternative 0, celle que « tout télécharger »
 //    livre (D4, parité route ZIP serveur) ;
-//  - jobGate : `.job` de l'alternative 0, avec LEUR ordre (D23) ;
+//  - jobGate : `.job` de l'alternative affichée, avec LEUR ordre (D23) ;
 //  - viewGate : DXF de l'alternative affichée (visionneuse, Vue DXF, badge).
 // ---------------------------------------------------------------------------
 const route = useRoute()
@@ -1109,8 +1112,11 @@ const downloadGate = computed(() => sheetGateModel(
     altLayoutCount(unref(resultModalData), 0),
     unref(importedOpts),
 ))
+const activeJobNames = computed(() => altJobNames(unref(resultModalData), unref(activeAlt)))
 const jobGate = computed(() => sheetGateModel(
-    altJobNames(unref(resultModalData), 0), unref(downloadState), null, unref(importedOpts)))
+    unref(activeJobNames), unref(downloadState), null, unref(importedOpts)))
+const sheetcamJobError = computed(() => unref(alternatives)[unref(activeAlt)]?.sheetcamJobError
+    ?? unref(resultModalData)?.sheetcamJobError ?? null)
 const viewGate = computed(() => sheetGateModel(
     altSheetNames(unref(resultModalData), unref(activeAlt)),
     unref(downloadState),
@@ -1128,7 +1134,7 @@ const usable = computed(() =>
 // Zéro des fichiers : proposé seulement pour un résultat local sans `.job`.
 const originOffered = computed(() => originChoiceOffered({
     isLocal: unref(isLocal),
-    hasJobs: Boolean(unref(resultModalData)?.hasJobs),
+    hasJobs: unref(activeJobNames).length > 0,
     usable: unref(usable),
 }))
 // Bouton « Positions (CSV) » : résultat local dont l'option à l'écran a gardé
@@ -1297,6 +1303,8 @@ const bundle = computed(() => ({
     // O2 (02/11) : verrou des tôles (§3.13).
     downloadGate: unref(downloadGate),
     jobGate: unref(jobGate),
+    activeJobCount: unref(activeJobNames).length,
+    sheetcamJobError: unref(sheetcamJobError),
     importedLock: unref(importedLock),
     viewGate: unref(viewGate),
     currentSheetLocked: unref(currentSheetLocked),

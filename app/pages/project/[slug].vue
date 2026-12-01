@@ -804,11 +804,12 @@ const localImportNotice = computed(() => filesGetters.localImportNotice);
 const localImportNoticeText = computed(() => {
     const key = localImportNotice.value;
     if (!key) return '';
-    const raw = filesGetters.localImportNoticeParams || {};
+    const { ambiguousNames, ...raw } = filesGetters.localImportNoticeParams || {};
     const params = Object.fromEntries(
         Object.entries(raw).map(([k, v]) => [k, typeof v === 'number' ? fmtNumber(v, 0) : v]),
     );
-    return t(key, params);
+    const notice = t(key, params);
+    return ambiguousNames ? `${notice} ${t('jobImport.ambiguousDrawings', { names: ambiguousNames })}` : notice;
 });
 // Lot J8-bis (point 22) : information de bascule « .job détecté → Cet
 // appareil », posée par l'écran de création (sessionStorage), une fois.

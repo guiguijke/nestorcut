@@ -193,7 +193,7 @@ const enBlock = readFileSync(fileURLToPath(new URL('../utils/i18n/en.js', import
 const frBlock = readFileSync(fileURLToPath(new URL('../utils/i18n/fr.js', import.meta.url)), 'utf8').split('export default {')[1]
 
 const NEW_KEYS = [
-    'jobImport.title', 'jobImport.recognised', 'jobImport.dropDrawings',
+    'jobImport.title', 'jobImport.recognised', 'jobImport.dropDrawings', 'jobImport.ambiguousDrawings',
     'jobImport.missingDrawing', 'jobImport.drawingQuantity',
     'jobImport.sheetFromJob', 'jobImport.kerfFromJob', 'jobImport.spacingFromJob',
     'jobImport.prefilled', 'jobImport.leadInLength', 'jobImport.pierceMargin',
@@ -205,7 +205,7 @@ const NEW_KEYS = [
     'sheetcamJob.noPlacements', 'sheetcamJob.unknownPart', 'sheetcamJob.badNumber',
     'sheetcamNest.emptyDrawing', 'sheetcamNest.nestingCycle',
     'sheetcamNest.noSheets', 'sheetcamNest.emptySheet', 'sheetcamNest.missingCentre',
-    'sheetcamNest.drawingNotInJob',
+    'sheetcamNest.drawingNotInJob', 'sheetcamNest.incompatibleSources', 'sheetcamNest.unknownSourcePart',
     'sheetcamReserve.ringTooSmall',
     'sheetcamReserve.flatEnvelope', 'sheetcamReserve.startNotRead',
     'sheetcamReserve.leadsAllowedToOverlap',

@@ -20,8 +20,11 @@
 import { describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import { jobPathRecords, parseSheetCamJob, writeJobStartPoints } from '../../shared/sheetcamJob'
-import { buildNestedJobs, jobCoversPlacedFiles, jobRanksByDrawing } from '../composables/sheetcamJobResult'
+import { jobDrawings, jobPathRecords, parseSheetCamJob, serializeSheetCamJob, writeJobStartPoints } from '../../shared/sheetcamJob'
+import { buildNestedJobs, buildNestedJobsFromSources, jobCoversPlacedFiles, jobRanksByDrawing } from '../composables/sheetcamJobResult'
+import { attachSheetcamJobs, jobContextFromRecords } from '../composables/localJobPrivate'
+import { hydrateLocalItem } from '../composables/localHydrate'
+import { ambiguousJobDrawingNames, resolveJobDrawingSources } from '../composables/sheetcamJobImport'
 import { partWithReserve } from '../../shared/sheetcamReserve'
 
 const FIX = path.resolve(__dirname, 'fixtures/sheetcam')
@@ -55,6 +58,137 @@ const recipeSheet = () => [
         nestedIn: 0,
     })),
 ]
+
+// Deux sources synthétiques à partir de la fixture. Chaque source annonce
+// le même nom et le même rang, tout en contenant son propre contour.
+const oneOriginal = (rank) => {
+    const marker = '[BinaryDataStart]'.length
+    const view = new DataView(SOURCE.binary.buffer, SOURCE.binary.byteOffset, SOURCE.binary.byteLength)
+    let start = marker
+    let index = 0
+    let end = marker
+    for (let cursor = marker; cursor < SOURCE.binary.length;) {
+        const tag = view.getUint16(cursor, true)
+        cursor += 6 + view.getUint16(cursor + 4, true)
+        if (tag !== 0x000b) continue
+        if (index++ === rank) {
+            end = cursor
+            break
+        }
+        start = cursor
+    }
+    const binary = new Uint8Array(marker + end - start)
+    binary.set(SOURCE.binary.subarray(0, marker))
+    binary.set(SOURCE.binary.subarray(start, end), marker)
+    let section = ''
+    const lines = SOURCE.lines.flatMap((line) => {
+        if (line.kind === 'section') section = line.name
+        const part = /^Part (\d+)(.*)$/.exec(section)
+        if (part && Number(part[1]) !== rank) return []
+        if (part && line.kind === 'section') return [{ ...line, name: `Part 0${part[2]}` }]
+        if (part && line.key === 'DrawingFile') return [{ ...line, value: 'Shared.DXF' }]
+        if (part && line.key === 'name') return [{ ...line, value: 'Shared' }]
+        if (section === 'Misc' && line.key === 'Count') return [{ ...line, value: '1' }]
+        return [{ ...line }]
+    })
+    return serializeSheetCamJob({ lines, binary })
+}
+
+describe('export SheetCam de sources homonymes', () => {
+    const host = oneOriginal(0)
+    const fan = oneOriginal(1)
+    const names = { [SLUG_HOST]: 'Shared.DXF', [SLUG_FAN]: 'Shared.DXF' }
+    const sources = { [SLUG_HOST]: 0, [SLUG_FAN]: 1 }
+    const placement = { fileSlug: SLUG_FAN, pose: { x: 150, y: 50, angle: Math.PI / 7 }, nestedIn: null }
+    const options = {
+        sheets: [[...recipeSheet(), placement]], ringsByFileSlug: RINGS, fileNamesBySlug: names,
+        partIndexByFileSlug: { [SLUG_HOST]: 0, [SLUG_FAN]: 0 },
+    }
+    const signatures = (job) => jobDrawings(job.binary).map((drawing) => ({
+        origin: drawing.origin,
+        paths: drawing.paths.map(({ startRaw, leadIn, leadOut, moved, segments }) => ({ startRaw, leadIn, leadOut, moved, segments })),
+    }))
+
+    it('livre 1 hôte et 5 éventails avec leurs sections et leurs blocs de coupe', () => {
+        const jobs = [host, fan].map(parseSheetCamJob)
+        const context = jobContextFromRecords([SLUG_HOST, SLUG_FAN].map((slug, i) => ({
+            slug, name: 'Shared.DXF', sheetcamJobBytes: [host, fan][i].buffer,
+            sheetcam: { partIndex: 0, drawingName: 'Shared.DXF' },
+            parts: [{ coordinates: RINGS[slug][0], holes: RINGS[slug].slice(1) }],
+        })))
+        expect(context.jobSources).toHaveLength(2)
+        expect(context.sourceByFileSlug).toEqual(sources)
+        const [alternative] = attachSheetcamJobs([{}], { jobSheets: [options.sheets], sheetcamContext: context }, {
+            buildNestedJobsFromSources,
+        })
+        const [file] = alternative.jobs
+        const written = parseSheetCamJob(file.bytes)
+        const originals = written.parts.filter((p) => p.copyOf < 0)
+        expect(written.parts.map((p) => p.copyOf)).toEqual([-1, -1, 1, 1, 1, 1])
+        expect(originals.map((p) => p.drawingName)).toEqual(['Shared.DXF', 'Shared (2).DXF'])
+        expect(originals.map((p) => p.name)).toEqual(['Shared', 'Shared (2)'])
+        expect(originals.map((p) => p.operations)).toEqual(jobs.map((j) => j.parts[0].operations))
+        expect(signatures(written)).toEqual(jobs.flatMap(signatures))
+        expect(file.nestedPairs).toEqual([[1, 0], [2, 0], [3, 0], [4, 0]])
+        expect(file.order.indexOf(0)).toBeGreaterThan(file.order.indexOf(4))
+    })
+
+    it('rend le même fichier à l’octet près quand toutes les fiches ont la même source', () => {
+        const input = read(path.join(FIX, 'source.job'))
+        const normal = { ...options, fileNamesBySlug: NAMES, partIndexByFileSlug: null }
+        const [before] = buildNestedJobs(SOURCE, normal)
+        const [after] = buildNestedJobsFromSources([input], { [SLUG_HOST]: 0, [SLUG_FAN]: 0 }, normal)
+        expect(after.bytes).toEqual(before.bytes)
+    })
+
+    it('refuse les outils incompatibles sur la même tôle et préserve les autres variantes', () => {
+        const changed = parseSheetCamJob(fan)
+        const start = changed.lines.findIndex((line) => line.kind === 'section' && line.name === 'Tool0')
+        expect(start).toBeGreaterThan(-1)
+        changed.lines[start + 1].value += ' DIFF'
+        const incompatible = serializeSheetCamJob(changed)
+        expect(() => buildNestedJobsFromSources([host, incompatible], sources, options))
+            .toThrow(expect.objectContaining({ code: 'sheetcamNest.incompatibleSources' }))
+        const separated = buildNestedJobsFromSources([host, incompatible], sources, {
+            ...options, sheets: [[recipeSheet()[0]], [placement]], baseName: 'deux-toles',
+        })
+        expect(separated.map(({ sheet, fileName }) => [sheet, fileName]))
+            .toEqual([[1, 'deux-toles_tole1.job'], [2, 'deux-toles_tole2.job']])
+        expect(separated.map(({ bytes }) => parseSheetCamJob(bytes).parts.length)).toEqual([1, 1])
+        const alternatives = [{ dxfs: [{ content: 'first dxf' }], positions: [{ sheet: 1, rows: [] }] },
+            { dxfs: [{ content: 'second dxf' }], positions: [{ sheet: 1, rows: [] }] }]
+        const sheetcamContext = {
+            ...options, jobSources: [host, incompatible], sourceByFileSlug: sources,
+        }
+        attachSheetcamJobs(alternatives, {
+            sheetcamContext, jobSheets: [options.sheets, [[recipeSheet()[0]]]],
+        }, { buildNestedJobsFromSources })
+        const hydrated = hydrateLocalItem({ slug: 'mixed' }, { alternatives })
+        expect(hydrated.alternatives[0].sheetcamJobError?.code).toBe('sheetcamNest.incompatibleSources')
+        expect(hydrated.alternatives[0].jobs).toHaveLength(0)
+        expect(hydrated.alternatives[1].sheetcamJobError).toBeUndefined()
+        expect(hydrated.alternatives[1].jobs).toHaveLength(1)
+        expect(hydrated.alternatives.map((a) => [a.dxfs.length, a.hasPositions])).toEqual([[1, true], [1, true]])
+    })
+
+    it('réutilise une source redéposée et laisse distincte une source homonyme', () => {
+        const drawing = { name: 'Shared.DXF', label: 'Shared.DXF', partIndex: 0, originalRank: 0 }
+        const existing = [{ slug: SLUG_HOST, name: drawing.name, source: 'job', sheetcamJobBytes: host,
+            sheetcam: { partIndex: 0, drawingName: drawing.name } }]
+        const h = resolveJobDrawingSources({ job: parseSheetCamJob(host), drawings: [drawing] }, [], existing, host)
+        expect(h.reusable.map((r) => r.slug)).toEqual([SLUG_HOST])
+        const f = resolveJobDrawingSources({ job: parseSheetCamJob(fan), drawings: [drawing] }, [], existing, fan)
+        expect(f.reusable).toHaveLength(0)
+        expect(f.fromJob[0].block.paths.map((p) => p.segments))
+            .toEqual(jobDrawings(parseSheetCamJob(fan).binary)[0].paths.map((p) => p.segments))
+        const ambiguous = ambiguousJobDrawingNames([{ jobBytes: host }, { jobBytes: fan }])
+        expect(ambiguous).toEqual(new Set(['shared.dxf']))
+        const unlinked = [{ slug: 'plain', name: 'Shared.DXF' }]
+        const group = resolveJobDrawingSources({ job: parseSheetCamJob(fan), drawings: [drawing] }, [], unlinked, fan, ambiguous)
+        expect(group.reusable).toHaveLength(0)
+        expect(group.fromJob).toHaveLength(1)
+    })
+})
 
 describe('J4 — la structure du `.job` rendu est celle de la recette', () => {
     it('Count, copyOf, Optimisation=3, chemins masqués, binaire intact', () => {

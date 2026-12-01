@@ -455,8 +455,11 @@
                      devient secondaire et dit son nom. Ordre et thèmes
                      Mesurés au harnais ; sans `.job` déposé, rien ne bouge. -->
                 <NewBadge feature="job-download-primary" />
+                <p v-if="sheetcamJobError" class="report__imported-lock" data-testid="sheetcam-export-unavailable">
+                    {{ t(sheetcamJobError.code, sheetcamJobError.params) }}
+                </p>
                 <MainButton
-                    v-if="isLocal && resultModalData.hasJobs && resultModalData.isMultiSheet"
+                    v-if="isLocal && activeJobCount > 1"
                     :label="jobGate.anyLocked && !importedLock ? t('jobImport.downloadFirstJobs', { n: jobGate.cap }) : t('jobImport.downloadAllJobs')"
                     :icon="importedLock ? iconType.lock : undefined"
                     :isDisable="isHaveError || isUnfit"
@@ -466,7 +469,7 @@
                     @click="downloadLocalAllJobs"
                 />
                 <MainButton
-                    v-if="isLocal && resultModalData.hasJobs && !resultModalData.isMultiSheet"
+                    v-if="isLocal && activeJobCount === 1"
                     :label="t('jobImport.downloadJob')"
                     :icon="importedLock ? iconType.lock : undefined"
                     :isDisable="isHaveError || isUnfit"
@@ -480,10 +483,10 @@
                     :icon="importedLock ? iconType.lock : undefined"
                     :label="downloadGate.anyLocked && !importedLock
                         ? t('results.downloadFirstSheets', { n: downloadGate.cap })
-                        : t(resultModalData.hasJobs ? 'results.downloadAllDxf' : 'results.downloadAll')"
+                        : t(activeJobCount ? 'results.downloadAllDxf' : 'results.downloadAll')"
                     :isDisable="isHaveError || isUnfit"
                     :size="sizeType.s"
-                    :theme="resultModalData.hasJobs ? themeType.secondary : themeType.primary"
+                    :theme="activeJobCount ? themeType.secondary : themeType.primary"
                     trackingTag="result_download_all"
                     @click="downloadLocalAll"
                 />
@@ -500,11 +503,11 @@
                 />
                 <MainButton
                     v-if="!resultModalData.isMultiSheet && isLocal"
-                    :label="t(resultModalData.hasJobs ? 'results.downloadDxf' : 'results.download')"
+                    :label="t(activeJobCount ? 'results.downloadDxf' : 'results.download')"
                     :icon="importedLock ? iconType.lock : undefined"
                     :isDisable="isHaveError || isUnfit"
                     :size="sizeType.s"
-                    :theme="resultModalData.hasJobs ? themeType.secondary : themeType.primary"
+                    :theme="activeJobCount ? themeType.secondary : themeType.primary"
                     trackingTag="result_download"
                     @click="downloadLocalSingle"
                 />
@@ -592,6 +595,8 @@ const copied = computed(() => props.d.copied)
 const EMPTY_GATE = { anyLocked: false, cap: 0, total: 0 }
 const downloadGate = computed(() => props.d.downloadGate || EMPTY_GATE)
 const jobGate = computed(() => props.d.jobGate || EMPTY_GATE)
+const activeJobCount = computed(() => props.d.activeJobCount || 0)
+const sheetcamJobError = computed(() => props.d.sheetcamJobError)
 const unlockOffered = computed(() => Boolean(props.d.unlockOffered))
 // Lot positions : choix du zéro des fichiers et bouton « Positions (CSV) ».
 const originOffered = computed(() => Boolean(props.d.originOffered))

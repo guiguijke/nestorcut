@@ -37,6 +37,11 @@ import { liveShapeFields, withLiveShapes } from '~~/app/utils/sheetDraw.js'
 import { liveFormatFields } from '~~/app/utils/liveSheetFormats.js'
 import { perimeterSplitOf } from '~~/app/utils/sheetShape.js'
 import { maxFillSlugs } from '~~/app/utils/maxFillReport.js'
+import { sameSheetCamSource, SheetCamJobError } from '~~/shared/sheetcamJob.js'
+
+const sheetcamExportError = (error) => error instanceof SheetCamJobError
+    ? { code: error.code, params: error.params }
+    : { code: 'sheetcamJob.writeFailed', params: {} }
 
 /**
  * Lot J4 : un `.job` SheetCam par tôle pour chaque alternative AFFICHÉE ; MUTE
@@ -45,12 +50,13 @@ import { maxFillSlugs } from '~~/app/utils/maxFillReport.js'
  * SVG, du DXF et du CSV : ni la mutation des layouts, ni le retour du worker, ni
  * un appariement par rang n'en décident). À défaut (record d'avant), les layouts
  * de `result.alternatives[k]`, que la finalisation remet dans l'ordre affiché.
- * Lève l'erreur du rédacteur (`SheetCamJobError`, code i18n).
- * `lib` : { buildNestedJobs, sheetsFromLayouts, parseSheetCamJob,
+ * Une erreur d'écriture est portée par l'alternative concernée.
+ * `lib` : { buildNestedJobs, buildNestedJobsFromSources, sheetsFromLayouts, parseSheetCamJob,
  * layoutTransforms, nestedInForLayout, normalizeLayouts }.
  */
 export function attachSheetcamJobs(alternatives, { jobSheets, result, payload, sheetcamContext }, lib) {
-    const job = lib.parseSheetCamJob(sheetcamContext.jobBytes)
+    const sources = sheetcamContext.jobSources
+    const job = sources ? null : lib.parseSheetCamJob(sheetcamContext.jobBytes)
     const partsById = new Map((payload?.parts || []).map((p) => [String(p.id), p]))
     const base = (sheetcamContext.baseName || 'nestorcut').replace(/\.job$/i, '')
     for (let k = 0; k < alternatives.length; k++) {
@@ -70,7 +76,7 @@ export function attachSheetcamJobs(alternatives, { jobSheets, result, payload, s
                 : []
         }
         if (!sheets.length) continue
-        const built = lib.buildNestedJobs(job, {
+        const options = {
             sheets,
             ringsByFileSlug: sheetcamContext.ringsByFileSlug,
             fileNamesBySlug: sheetcamContext.fileNamesBySlug,
@@ -80,7 +86,19 @@ export function attachSheetcamJobs(alternatives, { jobSheets, result, payload, s
             // section originale) — quatre originales du même dessin
             // rendent quatre sections, pas une + trois copies.
             partIndexByFileSlug: sheetcamContext.partIndexByFileSlug || null,
-        })
+        }
+        let built
+        try {
+            built = sources
+                ? lib.buildNestedJobsFromSources(sources, sheetcamContext.sourceByFileSlug, options)
+                : lib.buildNestedJobs(job, options)
+        } catch (e) {
+            alternatives[k] = {
+                ...alternatives[k],
+                sheetcamJobError: sheetcamExportError(e),
+            }
+            continue
+        }
         alternatives[k] = {
             ...alternatives[k],
             jobs: built.map((f, s) => ({
@@ -549,9 +567,9 @@ async function buildClientPayload(meta) {
  * Rend `null` dès qu'aucune fiche ne vient d'un `.job` : un projet ordinaire
  * ne paie rien et ne voit rien changer. Les octets du `.job` sont portés par
  * chaque fiche issue du dépôt (quelques kilo-octets, dupliqués pour que
- * chaque fiche soit autonome) : on prend le premier trouvé.
+ * chaque fiche soit autonome). Les rangs sont relatifs à la source de chaque fiche.
  */
-function jobContextFromRecords(records) {
+export function jobContextFromRecords(records) {
     const ringsByFileSlug = {}
     const fileNamesBySlug = {}
     const startsByFileSlug = {}
@@ -559,13 +577,20 @@ function jobContextFromRecords(records) {
     // le `.job` rendu réutilise les sections existantes au lieu d'en
     // ajouter (quatre originales entrent, quatre sections sortent).
     const partIndexByFileSlug = {}
-    let jobBytes = null
+    const jobSources = []
+    const sourceByFileSlug = {}
     let baseName = null
     for (const rec of records) {
         if (!rec.sheetcam) continue
-        if (!jobBytes && rec.sheetcamJobBytes) {
-            jobBytes = new Uint8Array(rec.sheetcamJobBytes)
-            baseName = rec.sheetcam.jobName || null
+        if (rec.sheetcamJobBytes) {
+            const bytes = new Uint8Array(rec.sheetcamJobBytes)
+            let source = jobSources.findIndex((previous) => sameSheetCamSource(previous, bytes))
+            if (source < 0) {
+                source = jobSources.length
+                if (source === 0) baseName = rec.sheetcam.jobName || null
+                jobSources.push(bytes)
+            }
+            sourceByFileSlug[rec.slug] = source
         }
         fileNamesBySlug[rec.slug] = rec.sheetcam.drawingName || rec.name
         if (Number.isInteger(rec.sheetcam.partIndex)) {
@@ -583,9 +608,9 @@ function jobContextFromRecords(records) {
             .flatMap((p) => [p.coordinates, ...(p.holes || [])])
             .filter((ring) => Array.isArray(ring) && ring.length >= 3)
     }
-    if (!jobBytes) return null
+    if (!jobSources.length) return null
     return {
-        jobBytes, ringsByFileSlug, fileNamesBySlug, startsByFileSlug, baseName,
+        jobSources, sourceByFileSlug, ringsByFileSlug, fileNamesBySlug, startsByFileSlug, baseName,
         ...(Object.keys(partIndexByFileSlug).length ? { partIndexByFileSlug } : {}),
     }
 }
@@ -1040,17 +1065,18 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             // de la source — le build de l'image le refuse, celui du poste ne
             // le voit pas). Les imports dynamiques VOISINS (`./…`) sont sûrs.
             const {
-                buildNestedJobs, sheetsFromLayouts, parseSheetCamJob,
+                buildNestedJobs, buildNestedJobsFromSources, sheetsFromLayouts, parseSheetCamJob,
             } = await import('./sheetcamJobResult')
             const { layoutTransforms, nestedInForLayout } = await import('./localBridge')
             attachSheetcamJobs(alternatives, { jobSheets, result, payload, sheetcamContext }, {
-                buildNestedJobs, sheetsFromLayouts, parseSheetCamJob, layoutTransforms, nestedInForLayout, normalizeLayouts,
+                buildNestedJobs, buildNestedJobsFromSources, sheetsFromLayouts, parseSheetCamJob,
+                layoutTransforms, nestedInForLayout, normalizeLayouts,
             })
         } catch (e) {
             // `SheetCamJobError.code` est DÉJÀ une clé i18n : elle voyage
             // telle quelle jusqu'à la fiche, jamais un message technique
             // brut à l'écran (piège #24).
-            jobError = { code: e?.code || 'sheetcamJob.writeFailed', params: e?.params || {} }
+            jobError = sheetcamExportError(e)
         }
     }
 

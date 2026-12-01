@@ -28,7 +28,7 @@
  * refus pour rien.
  */
 
-import { isSheetCamJob, jobDrawings, jobSheet } from '~~/shared/sheetcamJob.js'
+import { isSheetCamJob, jobDrawings, jobSheet, parseSheetCamJob, sameSheetCamSource } from '~~/shared/sheetcamJob.js'
 import {
     DEFAULT_KERF_SAFETY_MM, spacingFromKerf,
 } from '~~/shared/sheetcamReserve.js'
@@ -69,6 +69,34 @@ export async function splitSheetCamDrop(files) {
         // traite chacun (fiches, quantités, réglages) sans rien relire.
         jobs: jobFiles.map((f) => ({ jobFile: f, jobBytes: bytesOf.get(f) })),
     }
+}
+
+/** Un DXF homonyme ne désigne plus une géométrie unique dans un dépôt groupé. */
+export function ambiguousJobDrawingNames(jobs) {
+    const sourcesByName = new Map()
+    const ambiguous = new Set()
+    for (const { jobBytes } of jobs) {
+        let job
+        try { job = parseSheetCamJob(jobBytes) } catch { continue }
+        for (const part of job.parts) {
+            if (part.copyOf >= 0) continue
+            const name = key(part.drawingName)
+            const previous = sourcesByName.get(name)
+            if (!previous) sourcesByName.set(name, jobBytes)
+            else if (!sameSheetCamSource(previous, jobBytes)) ambiguous.add(name)
+        }
+    }
+    return ambiguous
+}
+
+function existingJobDrawing(drawing, projectFiles, jobBytes) {
+    const matches = projectFiles.filter((file) => {
+        const index = file.sheetcam?.partIndex
+        const sameDrawing = Number.isInteger(index) ? index === drawing.partIndex
+            : drawing.label === drawing.name && key(file.sheetcam?.drawingName || file.name) === key(drawing.name)
+        return sameDrawing && sameSheetCamSource(file.sheetcamJobBytes, jobBytes)
+    })
+    return matches.length === 1 ? matches[0] : null
 }
 
 /**
@@ -124,11 +152,18 @@ export function matchDrawings(read, droppedFiles) {
  *                  `jobDrawings`, sans erreur ;
  *  - `refused`   : `[{ drawing, code, params }]` — refus NOMMÉ.
  */
-export function resolveJobDrawingSources(read, droppedFiles, projectFiles = []) {
+export function resolveJobDrawingSources(read, droppedFiles, projectFiles = [], jobBytes = null, ambiguousNames = new Set()) {
     const { matched, missing } = matchDrawings(read, droppedFiles)
     const projectByName = new Map()
     for (const f of projectFiles || []) {
-        if (f?.name && !projectByName.has(key(f.name))) projectByName.set(key(f.name), f.slug)
+        if (!f?.name || f.sheetcam || f.sheetcamJobBytes || f.source === 'job') continue
+        const name = key(f.name)
+        if (ambiguousNames.has(name)) continue
+        projectByName.set(name, projectByName.has(name) ? null : f.slug)
+    }
+    for (const match of matched) {
+        const existing = existingJobDrawing(match.drawing, projectFiles, jobBytes)
+        if (existing) match.existing = existing
     }
 
     // Les blocs du cache, DANS L'ORDRE DU FICHIER — et le lien par rang.
@@ -150,9 +185,12 @@ export function resolveJobDrawingSources(read, droppedFiles, projectFiles = []) 
     const fromJob = []
     const refused = []
     for (const drawing of missing) {
-        const slug = projectByName.get(key(drawing.name))
+        const name = key(drawing.name)
+        const existing = existingJobDrawing(drawing, projectFiles, jobBytes)
+        const slug = existing?.slug ?? projectByName.get(name)
         if (slug != null) {
             reusable.push({ drawing, slug })
+            if (!existing) projectByName.delete(name)
             continue
         }
         if (!linkKnown) {
@@ -191,6 +229,7 @@ export function resolveJobDrawingSources(read, droppedFiles, projectFiles = []) 
         blockByName: linkKnown
             ? new Map(rankedOriginals.map((part, k) => [part.drawingName, blocks[k]]))
             : new Map(),
+        blockByRank: linkKnown ? blocks : [],
     }
 }
 

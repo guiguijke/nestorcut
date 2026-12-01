@@ -790,9 +790,10 @@ async function importDxfReplacingJobFiche(file, slug, options = {}) {
     const { importLocalFiles } = await import('./localImport')
     const nameEq = (a, b) => String(a || '').trim().toLowerCase()
         === String(b || '').trim().toLowerCase()
-    const existing = (state.projectFiles || []).find(
+    const candidates = (state.projectFiles || []).filter(
         (f) => f?.source === 'job' && nameEq(f.name, file.name))
-    if (!existing) return importLocalFiles(file, slug, options)
+    if (candidates.length !== 1) return importLocalFiles(file, slug, options)
+    const [existing] = candidates
     const { getLocalFile } = await import('./localFilesStore')
     const previous = await getLocalFile(existing.slug)
     return importLocalFiles(file, slug, {
@@ -824,16 +825,31 @@ async function addFiles(files, slug) {
         // silence). Réglages pré-remplis : le DERNIER `.job` gagne (ordre du
         // dépôt), les fiches et quantités s'accumulent.
         {
-            const { splitSheetCamDrop } = await import('./sheetcamJobImport')
+            const { splitSheetCamDrop, ambiguousJobDrawingNames } = await import('./sheetcamJobImport')
             const drop = await splitSheetCamDrop(files)
             if (drop) {
                 const wanted = new Map()
+                const { listLocalFiles } = await import('./localFilesStore')
+                const projectRecords = new Map((await listLocalFiles(slug)).map((r) => [r.slug, r]))
+                const ambiguous = drop.jobs.length > 1 ? ambiguousJobDrawingNames(drop.jobs) : new Set()
+                const drawings = drop.drawings.filter((file) => !ambiguous.has(String(file.name || '').trim().toLowerCase()))
                 for (const one of drop.jobs) {
                     const w = await addSheetCamJobDrop(
-                        { ...one, drawings: drop.drawings },
+                        { ...one, drawings, ambiguous },
                         slug,
+                        projectRecords,
                     )
                     for (const [k, v] of w || []) wanted.set(k, v)
+                }
+                const ambiguousNames = drop.drawings.filter((file) => !drawings.includes(file)).map((file) => file.name)
+                if (ambiguousNames.length) {
+                    const names = ambiguousNames.join(', ')
+                    if (state.localImportNotice) {
+                        state.localImportNoticeParams = { ...state.localImportNoticeParams, ambiguousNames: names }
+                    } else {
+                        state.localImportNotice = 'jobImport.ambiguousDrawings'
+                        state.localImportNoticeParams = { names }
+                    }
                 }
                 await getProject(API_ROUTES.PROJECT(slug))
                 // Les quantités du `.job`, une fois la liste rechargée.
@@ -961,9 +977,9 @@ async function uploadToServer(files, slug) {
  * Les réglages restent MODIFIABLES : on pré-remplit, on n'impose pas
  * (consigne §5 point 2).
  */
-async function addSheetCamJobDrop(drop, slug) {
+async function addSheetCamJobDrop(drop, slug, projectRecords) {
     const state = filesState()
-    const { readSheetCamJob, importLocalFiles, importLocalBytes, assignJobStarts } = await import('./localImport')
+    const { readSheetCamJob, importLocalFiles, importLocalBytes } = await import('./localImport')
     const {
         prefillFromJob, cutSettingsFor, resolveJobDrawingSources,
     } = await import('./sheetcamJobImport')
@@ -1005,10 +1021,9 @@ async function addSheetCamJobDrop(drop, slug) {
     }
 
     // 2. La source de géométrie de chaque dessin (lot J6).
+    const { getLocalFile, saveLocalFile } = await import('./localFilesStore')
     const sources = resolveJobDrawingSources(
-        read,
-        drop.drawings,
-        (state.projectFiles || []).map((f) => ({ name: f.name, slug: f.slug })),
+        read, drop.drawings, [...projectRecords.values()], drop.jobBytes, drop.ambiguous,
     )
     const jobName = drop.jobFile?.name || null
     const wanted = new Map()
@@ -1027,6 +1042,7 @@ async function addSheetCamJobDrop(drop, slug) {
         importedByRank.set(drawing.originalRank ?? drawing.name, records)
         imported += records?.length || 1
         for (const rec of records || []) {
+            projectRecords.set(rec.slug, rec)
             wanted.set(rec.slug, Number(drawing.quantity) || 1)
         }
     }
@@ -1034,11 +1050,12 @@ async function addSheetCamJobDrop(drop, slug) {
     // a) le DXF déposé : la géométrie source exacte gagne. Lot J6-bis : si
     //    la fiche de ce nom dans le projet vient du BINAIRE (dépôt `.job`
     //    seul précédent), le DXF la REMPLACE en place — jamais de doublon.
-    for (const { drawing, file } of sources.matched) {
+    for (const { drawing, file, existing } of sources.matched) {
         try {
-            const records = await importDxfReplacingJobFiche(file, slug, {
+            const records = await importLocalFiles(file, slug, {
                 sheetcam: cutSettingsFor(drawing, { jobName, kerfWidth: read.kerfWidth }),
                 sheetcamJobBytes: drop.jobBytes,
+                ...(existing ? { replace: { slug: existing.slug, addedAt: existing.addedAt } } : {}),
             })
             if (records?.length) remember(drawing, records)
         } catch (err) {
@@ -1053,11 +1070,10 @@ async function addSheetCamJobDrop(drop, slug) {
     //    Une fiche disparue entre-temps retombe sur le bloc binaire : la
     //    source « projet » est une OPTIMISATION, pas une dépendance.
     const fromJob = [...sources.fromJob]
-    const { getLocalFile, saveLocalFile } = await import('./localFilesStore')
     for (const { drawing, slug: fileSlug } of sources.reusable) {
         const record = await getLocalFile(fileSlug)
         if (!record) {
-            const block = sources.blockByName.get(drawing.name)
+            const block = sources.blockByRank?.[drawing.originalRank] ?? sources.blockByName.get(drawing.name)
             if (block && !block.error) fromJob.push({ drawing, block })
             else refused.push({ drawing, code: 'sheetcamJobDrawing.linkUnknown', params: {} })
             continue

@@ -410,6 +410,8 @@ export default {
     'sheetcamNest.emptySheet': "La tôle {sheet} ne contient aucune pièce.",
     'sheetcamNest.missingCentre': "Le dessin de la pièce {part} manque — déposez son DXF et relancez l'imbrication.",
     'sheetcamNest.drawingNotInJob': "Aucun fichier .job ne peut être écrit : {drawing} (tôle {sheet}) ne fait pas partie des dessins du fichier .job déposé, et SheetCam ne coupe que ce que son propre .job contient. Retirez ce fichier du projet, ou repartez d'un .job qui le contient.",
+    'sheetcamNest.incompatibleSources': "Les sources SheetCam de ce résultat ont des réglages de coupe différents ou des caches incompatibles. Réunissez les pièces dans un même fichier .job SheetCam pour les exporter.",
+    'sheetcamNest.unknownSourcePart': "La section de coupe d’origine de {drawing} est introuvable dans sa source SheetCam.",
     // Raisons d'une reserve d'amorce refusee (lot J3), affichees telles
     // quelles dans jobImport.reserveRefused / jobImport.holeDropped.
     'sheetcamReserve.ringTooSmall': "le contour a trop peu de points",
@@ -653,6 +655,7 @@ export default {
     'home.jobSwitched': "Fichier .job SheetCam détecté — passage en « Cet appareil », le mode qui les neste.",
     'home.jobPlusDwg': "Un .job SheetCam demande « Cet appareil », un DWG demande « Nos serveurs ». Déposez-les dans deux projets séparés.",
         'jobImport.keepoutDeclared': "Ce fichier de travail déclare une zone d'exclusion sur la tôle (Work/keepout) que NestorCut ne sait pas encore respecter — l'imbrication peut poser des pièces dedans.",
+    'jobImport.ambiguousDrawings': "Les noms de DXF suivants correspondent à plusieurs sources SheetCam. Pour {names}, chaque fiche utilise le dessin de son propre fichier .job.",
         'jobImport.userPoint': "Point de départ posé à la main — conservé tel quel.",
     'jobImport.legendCut': "contour de coupe",
     'jobImport.legendLead': "trajet d'amorce",

@@ -462,6 +462,145 @@ function afterLastPartSection(lines) {
     return end
 }
 
+export function sameSheetCamSource(a, b) {
+    const bytes = (v) => v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : null
+    const left = bytes(a)
+    const right = bytes(b)
+    return !!left && !!right && left.length === right.length && left.every((v, i) => v === right[i])
+}
+
+function sharedCutSettings(lines) {
+    let section = ''
+    return lines.flatMap((line) => {
+        if (line.kind === 'section') section = line.name
+        if (/^Part \d+(?:\/|$)/.test(section) || section === 'OpOrder') return []
+        if (section === 'Misc' && ['Count', 'Optimisation'].includes(line.key)) return []
+        return line.kind === 'entry' ? [[section, line.key, line.value]]
+            : line.kind === 'section' ? [[section]] : []
+    })
+}
+
+function independentDrawingCache(job) {
+    const binary = job.binary
+    const drawings = jobDrawings(binary)
+    if (!drawings || drawings.length !== job.parts.filter((p) => p.copyOf < 0).length
+        || drawings.some((d) => d.error)) return null
+    const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength)
+    let open = false
+    let count = 0
+    for (let cursor = BINARY_MARKER.length; cursor < binary.length;) {
+        if (cursor + 6 > binary.length) return null
+        const tag = view.getUint16(cursor, true)
+        const length = view.getUint16(cursor + 4, true)
+        if (tag === 0x0025) {
+            if (open || length !== 16) return null
+            open = true
+        } else if (tag === 0x000b) {
+            if (!open || length !== 0) return null
+            open = false
+            count += 1
+        } else if (!open) return null
+        cursor += 6 + length
+    }
+    return !open && count === drawings.length ? count : null
+}
+
+/**
+ * Compose uniquement les fichiers aux réglages de coupe globaux identiques.
+ * Les blocs de dessin sont transférés avec leurs octets et dans l'ordre de
+ * chaque source : la sentinelle d'origine de SheetCam reste liée à son bloc.
+ */
+export function mergeSheetCamJobs(jobs) {
+    const incompatible = () => new SheetCamJobError('sheetcamNest.incompatibleSources')
+    const base = jobs[0]
+    const expected = JSON.stringify(sharedCutSettings(base.lines))
+    const lines = []
+    const binary = [base.binary.subarray(0, BINARY_MARKER.length)]
+    const mappings = []
+    let partCount = 0
+    let blockCount = 0
+    const nameOwners = new Map()
+    const usedNames = new Set(jobs.flatMap((job) => job.parts.map((p) => p.drawingName.toLowerCase())))
+
+    for (const [source, job] of jobs.entries()) {
+        const count = independentDrawingCache(job)
+        if (count === null || JSON.stringify(sharedCutSettings(job.lines)) !== expected) throw incompatible()
+        const parts = new Map(job.parts.map((part, i) => [part.index, partCount + i]))
+        if (parts.size !== job.parts.length) throw incompatible()
+        const sourceNames = new Map()
+        const rename = (value) => {
+            const name = jobDrawingName(value)
+            const key = name.toLowerCase()
+            if (!nameOwners.has(key)) nameOwners.set(key, source)
+            if (nameOwners.get(key) === source) return { file: value, suffix: '' }
+            if (!sourceNames.has(key)) {
+                const dot = name.lastIndexOf('.')
+                const stem = dot > 0 ? name.slice(0, dot) : name
+                const extension = dot > 0 ? name.slice(dot) : ''
+                let i = 2
+                let file, suffix
+                do {
+                    suffix = ` (${i++})`
+                    file = stem + suffix + extension
+                } while (usedNames.has(file.toLowerCase()))
+                usedNames.add(file.toLowerCase())
+                sourceNames.set(key, { file, suffix })
+            }
+            return sourceNames.get(key)
+        }
+        const aliases = new Map(job.parts.map((p) => [parts.get(p.index), rename(p.drawingFile)]))
+        let part = null
+        let section = ''
+        const sourceLines = []
+        for (const line of job.lines) {
+            if (line.kind === 'section') {
+                const m = /^Part (\d+)(.*)$/.exec(line.name)
+                part = m ? parts.get(Number(m[1])) : null
+                section = m?.[2] || ''
+                if (m && (part == null || (section && !/^\/(GroupSources|Operation\d+(?:\/Custom)?)$/.test(section)))) {
+                    throw incompatible()
+                }
+                if (m) {
+                    sourceLines.push({ ...line, name: `Part ${part}${section}` })
+                    continue
+                }
+            }
+            if (part != null && line.kind === 'entry') {
+                if (section === '/GroupSources') throw incompatible()
+                if (!section && line.key === 'copyOf' && Number(line.value) >= 0) {
+                    const original = job.parts.find((p) => p.index === Number(line.value) && p.copyOf < 0)
+                    if (!original) throw incompatible()
+                    sourceLines.push({ ...line, value: String(parts.get(original.index)) })
+                    continue
+                }
+                if (!section && line.key === 'DrawingFile') {
+                    sourceLines.push({ ...line, value: aliases.get(part).file })
+                    continue
+                }
+                if (!section && line.key === 'name' && aliases.get(part).suffix) {
+                    sourceLines.push({ ...line, value: line.value + aliases.get(part).suffix })
+                    continue
+                }
+            }
+            if (part != null || source === 0) sourceLines.push({ ...line })
+        }
+        if (source === 0) lines.push(...sourceLines)
+        else lines.splice(afterLastPartSection(lines), 0, ...sourceLines)
+        mappings.push({ parts, blockOffset: blockCount })
+        partCount += job.parts.length
+        blockCount += count
+        binary.push(job.binary.subarray(BINARY_MARKER.length))
+    }
+    const cache = new Uint8Array(binary.reduce((n, b) => n + b.length, 0))
+    let offset = 0
+    for (const block of binary) {
+        cache.set(block, offset)
+        offset += block.length
+    }
+    setEntry(lines, 'Misc', 'Count', String(partCount))
+    return { job: parseSheetCamJob(serializeSheetCamJob({ lines, binary: cache })), mappings }
+}
+
 /**
  * Réécrit le `.job` avec de nouvelles poses, ses copies, son ordre de coupe.
  *

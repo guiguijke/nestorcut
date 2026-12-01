@@ -422,6 +422,8 @@ export default {
     'sheetcamNest.emptySheet': 'Sheet {sheet} holds no part.',
     'sheetcamNest.missingCentre': 'The drawing of part {part} is missing — drop its DXF and run the nesting again.',
     'sheetcamNest.drawingNotInJob': 'No .job file can be written: {drawing} (sheet {sheet}) is not one of the drawings of the job file you dropped, and SheetCam only cuts what its own job file holds. Remove that file from the project, or start from a .job that contains it.',
+    'sheetcamNest.incompatibleSources': "The SheetCam sources for this layout have different cutting settings or incompatible drawing caches. Put the parts in one SheetCam .job file to export them.",
+    'sheetcamNest.unknownSourcePart': "The original cutting section for {drawing} could not be found in its SheetCam source.",
     // Raisons d'une reserve d'amorce refusee (lot J3), affichees telles
     // quelles dans jobImport.reserveRefused / jobImport.holeDropped.
     'sheetcamReserve.ringTooSmall': 'the outline has too few points',
@@ -672,6 +674,7 @@ export default {
     'home.jobSwitched': 'SheetCam .job detected — switched to "This device", the mode that nests them.',
     'home.jobPlusDwg': 'A SheetCam .job needs "This device"; a DWG needs "Our servers". Drop them in two separate projects.',
         'jobImport.keepoutDeclared': 'This job file declares an exclusion zone on the sheet (Work/keepout) that NestorCut cannot honour yet — nesting may place parts inside it.',
+    'jobImport.ambiguousDrawings': "These DXF names match more than one SheetCam source. Drawing geometry was read from each .job file for {names}.",
         'jobImport.userPoint': 'Start point you placed by hand — kept as-is.',
     'jobImport.legendCut': 'cut contour',
     'jobImport.legendLead': 'lead-in / lead-out path',
