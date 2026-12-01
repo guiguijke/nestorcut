@@ -4,6 +4,38 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.31
+
+*FR*
+
+- La page du projet regroupe le titre et le nombre de pièces et de fichiers. Le bouton d’enregistrement reste accessible sur les petits écrans.
+- En fin de calcul, le résumé et le bouton d’ouverture du résultat sont réunis sous l’aperçu. Le rapport met davantage en évidence le taux d’utilisation de la matière.
+
+*EN*
+
+- The project page groups the title with the part and file counts. The save button stays accessible on small screens.
+- When a calculation finishes, the summary and the button to open the result sit together below the preview. The report makes material utilization easier to read.
+
+*PT*
+
+- A página do projeto reúne o título e as contagens de peças e arquivos. O botão de salvar continua acessível em telas pequenas.
+- Ao fim do cálculo, o resumo e o botão para abrir o resultado ficam juntos abaixo da prévia. O relatório destaca o aproveitamento do material.
+
+*IT*
+
+- La pagina del progetto raggruppa il titolo con il numero di pezzi e file. Il pulsante di salvataggio resta accessibile sugli schermi piccoli.
+- Al termine del calcolo, il riepilogo e il pulsante per aprire il risultato sono riuniti sotto l’anteprima. Il rapporto mette in evidenza l’utilizzo del materiale.
+
+*DE*
+
+- Die Projektseite zeigt den Titel zusammen mit der Anzahl der Teile und Dateien. Die Schaltfläche zum Speichern bleibt auf kleinen Bildschirmen erreichbar.
+- Nach der Berechnung stehen die Zusammenfassung und die Schaltfläche zum Öffnen des Ergebnisses gemeinsam unter der Vorschau. Die Materialausnutzung ist im Bericht leichter abzulesen.
+
+*ES*
+
+- La página del proyecto agrupa el título y el número de piezas y archivos. El botón de guardado sigue accesible en pantallas pequeñas.
+- Al terminar el cálculo, el resumen y el botón para abrir el resultado quedan juntos debajo de la vista previa. El informe destaca el aprovechamiento del material.
+
 ## V0.9.30
 
 *FR*
