@@ -187,3 +187,43 @@ fn the_header_declares_units_as_an_integer() {
     assert!(mm.contains("$INSUNITS\n70\n4\n"), "en-tête mm non entier");
     assert!(mm.contains("$MEASUREMENT\n70\n1\n"), "en-tête mesure non entier");
 }
+
+
+/// Chaque entrée LAYER d'un DXF AC1027 appartient à la table et possède son
+/// propre handle, dans le même espace d'identifiants que les entités tracées.
+#[test]
+fn layer_table_preserves_distinct_handles_and_owners() {
+    for unit in ["mm", "inch"] {
+        let dxf = export(PIECE_TROU, unit, true);
+        let lines: Vec<_> = dxf.lines().collect();
+        let tags: Vec<_> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+
+        let mut records = tags.chunk_by(|_, next| next.0 != "0");
+        let table = records
+            .find(|r| r[0] == ("0", "TABLE") && r.contains(&("2", "LAYER")))
+            .expect("table LAYER");
+        let handle = table
+            .iter()
+            .find_map(|&(code, value)| (code == "5").then_some(value))
+            .expect("handle de la table LAYER");
+        assert!(table.contains(&("330", "0")));
+        assert!(table.contains(&("100", "AcDbSymbolTable")));
+
+        let layers: Vec<_> = records.take_while(|r| r[0] == ("0", "LAYER")).collect();
+        assert!(layers.iter().any(|r| r.contains(&("2", "BIN_BOUNDARY"))));
+        assert!(layers.iter().any(|r| r.contains(&("2", "OUT_SHAPE"))));
+        assert!(table.contains(&("70", layers.len().to_string().as_str())));
+        for layer in layers {
+            assert!(layer.iter().any(|&(code, _)| code == "5"));
+            assert!(layer.contains(&("330", handle)));
+            assert!(layer.contains(&("100", "AcDbSymbolTableRecord")));
+            assert!(layer.contains(&("100", "AcDbLayerTableRecord")));
+        }
+
+        let mut handles = std::collections::HashSet::new();
+        for (_, value) in tags.iter().filter(|(code, _)| *code == "5") {
+            let id = u64::from_str_radix(value, 16).expect("handle hexadécimal");
+            assert!(id > 0 && handles.insert(id), "handle non unique : {value}");
+        }
+    }
+}

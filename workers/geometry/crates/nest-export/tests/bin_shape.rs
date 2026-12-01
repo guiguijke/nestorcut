@@ -6,9 +6,9 @@ use nest_export::{build_part_dxf, build_part_dxf_shaped, BinShape, Coord, Placem
 use nest_import::dxf::entities::{Common, Entity, Line};
 use std::collections::HashMap;
 
-/// Sortie de HEAD (bundle d'avant le lot, option active, tôle 100 x 50, une
-/// ligne posée en (5,5), espacement 2) : le job sans tôle importée ne bouge pas.
-const GOLDEN_PLAIN: &str = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\n0\n70\n0\n62\n7\n0\nLAYER\n2\nBIN_BOUNDARY\n70\n0\n62\n5\n0\nLAYER\n2\nOUT_SHAPE\n70\n0\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n1\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n5.0\n20\n5.0\n11\n15.0\n21\n5.0\n0\nLWPOLYLINE\n5\n2\n100\nAcDbEntity\n8\nBIN_BOUNDARY\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n100.0\n20\n0.0\n10\n100.0\n20\n50.0\n10\n0.0\n20\n50.0\n0\nLWPOLYLINE\n5\n3\n100\nAcDbEntity\n8\nOUT_SHAPE\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n3.0\n20\n3.0\n10\n17.0\n20\n3.0\n10\n17.0\n20\n7.0\n10\n3.0\n20\n7.0\n0\nENDSEC\n0\nEOF\n";
+/// Référence DXF (option active, tôle 100 x 50, une
+/// ligne posée en (5,5), espacement 2), avec les handles de la table LAYER.
+const GOLDEN_PLAIN: &str = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n5\n4\n330\n0\n100\nAcDbSymbolTable\n70\n3\n0\nLAYER\n5\n5\n330\n4\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n0\n70\n0\n62\n7\n0\nLAYER\n5\n6\n330\n4\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nBIN_BOUNDARY\n70\n0\n62\n5\n0\nLAYER\n5\n7\n330\n4\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nOUT_SHAPE\n70\n0\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n1\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n5.0\n20\n5.0\n11\n15.0\n21\n5.0\n0\nLWPOLYLINE\n5\n2\n100\nAcDbEntity\n8\nBIN_BOUNDARY\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n100.0\n20\n0.0\n10\n100.0\n20\n50.0\n10\n0.0\n20\n50.0\n0\nLWPOLYLINE\n5\n3\n100\nAcDbEntity\n8\nOUT_SHAPE\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n3.0\n20\n3.0\n10\n17.0\n20\n3.0\n10\n17.0\n20\n7.0\n10\n3.0\n20\n7.0\n0\nENDSEC\n0\nEOF\n";
 
 fn sources() -> HashMap<String, (Vec<Entity>, Vec<nest_import::dxf::entities::Block>)> {
     let line = Entity::Line(Line {
@@ -81,7 +81,7 @@ fn polylines_on(dxf: &str, layer: &str) -> Vec<Vec<(f64, f64)>> {
 }
 
 #[test]
-fn plain_job_bytes_are_the_head_golden() {
+fn plain_job_matches_the_dxf_golden() {
     let out = build_part_dxf(&sources(), &placement(), true, 2.0, Some(100.0), Some(50.0), "mm");
     assert_eq!(out, GOLDEN_PLAIN);
     // Sans forme, la variante « shaped » est la même fonction.
@@ -133,7 +133,7 @@ fn option_on_draws_the_true_outline_and_the_zone() {
     let zones = polylines_on(&out, "FORBIDDEN_ZONE");
     assert_eq!(zones, vec![vec![(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)]]);
     // Calque des zones déclaré, couleur explicite 6.
-    assert!(out.contains("0\nLAYER\n2\nFORBIDDEN_ZONE\n70\n0\n62\n6\n"));
+    assert!(out.contains("100\nAcDbLayerTableRecord\n2\nFORBIDDEN_ZONE\n70\n0\n62\n6\n"));
     // Les pièces : la section d'entités commence par la même LINE, au même octet.
     let part = &GOLDEN_PLAIN[GOLDEN_PLAIN.find("0\nLINE").unwrap()..GOLDEN_PLAIN.find("0\nLWPOLYLINE").unwrap()];
     assert!(out.contains(part));

@@ -475,8 +475,19 @@ pub fn build_part_dxf_shaped(
     grp(&mut s, 2, "TABLES");
     grp(&mut s, 0, "TABLE");
     grp(&mut s, 2, "LAYER");
+    // All handles share an allocator. Reserve table handles after the drawing
+    // entities so the existing entity handles are kept in the exported DXF.
+    let layer_table_handle = next_handle(&mut hid);
+    grp(&mut s, 5, &layer_table_handle);
+    grp(&mut s, 330, "0");
+    grp(&mut s, 100, "AcDbSymbolTable");
+    int_grp(&mut s, 70, layers.len() as i32);
     for (name, color) in &layers {
         grp(&mut s, 0, "LAYER");
+        grp(&mut s, 5, &next_handle(&mut hid));
+        grp(&mut s, 330, &layer_table_handle);
+        grp(&mut s, 100, "AcDbSymbolTableRecord");
+        grp(&mut s, 100, "AcDbLayerTableRecord");
         grp(&mut s, 2, name);
         int_grp(&mut s, 70, 0);
         int_grp(&mut s, 62, *color);
