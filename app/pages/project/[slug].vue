@@ -998,7 +998,13 @@ const statusLine = computed(() => {
 // au post-pass du résultat final) — le dire tant que le réglage est actif.
 // Sauf au remplissage maximum quand tous les trous sont remplis par des
 // gabarits : les images en direct les montrent déjà remplis.
-const holesFillNote = computed(() => unref(params)?.fillHoles !== false && !unref(localHolesLive));
+const holesFillNote = computed(() => {
+    if (unref(params)?.fillHoles === false || unref(localHolesLive)) return false;
+    // Au remplissage maximum, attendre une image du calcul en cours : le
+    // gabarit et son indicateur holesLive arrivent après la préparation.
+    const currentFrame = progressFor(unref(pageSlug))?.frame;
+    return !unref(maxFillOn) || (currentFrame?.items?.length ?? 0) > 0;
+});
 
 // Première tôle (vignette du résultat serveur, qui n'en montre qu'une).
 const idleSheet = computed(() => {
