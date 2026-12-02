@@ -1087,6 +1087,7 @@ export default {
     'reportPdf.unit.inch': "Pollici",
     'reportPdf.footer': "Rapporto NestorCut · nestorcut.com",
     'reportPdf.page': "Pagina {n} / {total}",
+    'reportPdf.fig.missingPlacements': "Posizionamenti mancanti",
     'reportPdf.fig.poses': "Posizionamenti eseguiti / richiesti",
     'reportPdf.fig.physical': "Pezzi fisici posizionati",
     'reportPdf.fig.placed': "Pezzi posizionati / richiesti",

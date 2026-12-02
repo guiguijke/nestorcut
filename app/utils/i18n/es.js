@@ -1092,6 +1092,7 @@ export default {
     'reportPdf.unit.inch': "Pulgadas",
     'reportPdf.footer': "Informe NestorCut · nestorcut.com",
     'reportPdf.page': "Página {n} / {total}",
+    'reportPdf.fig.missingPlacements': "Colocaciones pendientes",
     'reportPdf.fig.poses': "Colocaciones realizadas / solicitadas",
     'reportPdf.fig.physical': "Piezas físicas colocadas",
     'reportPdf.fig.placed': "Piezas colocadas / pedidas",

@@ -705,7 +705,7 @@ const reportPdfInput = () => {
         totals: unref(reportTotals),
         materialFormats: unref(materialFormats),
         // Remplissage maximum : les lots passent en remarque, pas en coche.
-        badges: unref(reportBadges).filter((b) => !b.maxFill),
+        badges: unref(reportBadges).filter((b) => !b.maxFill && !b.quantityCheck),
         maxFillLines: unref(maxFillSentences),
         unfit: unref(isUnfit),
         edgeMm,
@@ -895,13 +895,14 @@ const reportBadges = computed(() => {
         badges.push({
             ok: allPlaced && !unref(isUnfit),
             label: tp('report.allPlaced', unref(resultModalData).placed),
+            quantityCheck: true,
         })
     }
     // X2 (vérif tour 4) : solution partielle — le compte non placé est un
     // badge visible, jamais un job en erreur.
     const unplaced = r.unplaced || 0
     if (unplaced > 0) {
-        badges.push({ ok: false, label: t('report.unplaced', { n: unplaced }) })
+        badges.push({ ok: false, label: t('report.unplaced', { n: unplaced }), quantityCheck: true })
     }
     return badges
 })

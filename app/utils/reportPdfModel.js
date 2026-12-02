@@ -171,9 +171,9 @@ export function buildReportPdfModel(input) {
         ? Math.max(Number(report?.unplaced) || 0, Number(mf.unplaced) || 0)
         : Math.max(Number(report?.unplaced) || 0, requested - poseCount, 0)
     if (!mf && Number.isInteger(inp.requested)) {
-        figures.push({ label: t(blockExtras ? 'reportPdf.fig.poses' : 'reportPdf.fig.placed'), value: String(poseCount) + ' / ' + String(requested) })
+        figures.push({ label: t(report?.blocks ? 'reportPdf.fig.poses' : 'reportPdf.fig.placed'), value: String(poseCount) + ' / ' + String(requested) })
     }
-    if (unplaced > 0) figures.push({ label: t('reportPdf.fig.unplaced'), value: String(unplaced) })
+    if (unplaced > 0) figures.push({ label: t(report?.blocks ? 'reportPdf.fig.missingPlacements' : 'reportPdf.fig.unplaced'), value: String(unplaced) })
     // Remplissage maximum : le nombre de lots complets (sans nom de fiche, valable en base).
     if (report?.maxFill && Number.isFinite(Number(report.maxFill.lots))) {
         figures.push({ label: t('reportPdf.fig.lots'), value: String(Number(report.maxFill.lots)) })

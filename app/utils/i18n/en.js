@@ -1221,6 +1221,7 @@ export default {
     'reportPdf.unit.inch': "Inches",
     'reportPdf.footer': "NestorCut report · nestorcut.com",
     'reportPdf.page': "Page {n} of {total}",
+    'reportPdf.fig.missingPlacements': "Missing placements",
     'reportPdf.fig.poses': "Placements made / requested",
     'reportPdf.fig.physical': "Physical pieces placed",
     'reportPdf.fig.placed': "Parts placed / requested",

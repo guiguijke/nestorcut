@@ -1090,6 +1090,7 @@ export default {
     'reportPdf.unit.inch': "Zoll",
     'reportPdf.footer': "NestorCut-Bericht · nestorcut.com",
     'reportPdf.page': "Seite {n} / {total}",
+    'reportPdf.fig.missingPlacements': "Fehlende Platzierungen",
     'reportPdf.fig.poses': "Platzierungen erfolgt / angefordert",
     'reportPdf.fig.physical': "Platzierte Einzelteile",
     'reportPdf.fig.placed': "Teile platziert / angefordert",

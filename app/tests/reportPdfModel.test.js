@@ -293,6 +293,14 @@ describe('physical pieces in the selected option', () => {
             report: { blocks: { placed: 2, pieces: 10 } } })).toBe('11')
     })
 
+    it('names missing placements in mixed block jobs, where one missing block can contain several parts', () => {
+        const { figures } = buildReportPdfModel(input({ requested: 5, sheets: [sheetRow(0, 4)], previews: [], slugs: null,
+            report: { unplaced: 1, blocks: { placed: 1, pieces: 2 } } }))
+        expect(figures).toContainEqual({ label: 'reportPdf.fig.physical', value: '5' })
+        expect(figures).toContainEqual({ label: 'reportPdf.fig.poses', value: '4 / 5' })
+        expect(figures).toContainEqual({ label: 'reportPdf.fig.missingPlacements', value: '1' })
+    })
+
     it('counts the old SVG pieces when the job has no physical count and uses placed as a last resort', () => {
         expect(figure({ sheets: [sheetRow(0, 1)], slugs: [['a', 'a', 'a']], previews: [], requested: 99, placed: 1 })).toBe('3')
         expect(figure({ sheets: [], slugs: null, previews: [], requested: 99, placed: 2 })).toBe('2')
