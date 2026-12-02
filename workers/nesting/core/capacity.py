@@ -147,6 +147,8 @@ def capacity_report(parts, sheets, space):
     maxPartsAtSpacing (par classe, proportionnel), maxSpacingForFit,
     refused} ou None si aucune géométrie/tôle.
     """
+    sheets = [sh for sh in sheets or []
+              if sh.get("count") is None or int(sh["count"]) > 0]
     s = max(0.0, float(space or 0))
     total_inflated = 0.0
     counts = []

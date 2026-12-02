@@ -12,6 +12,14 @@ const FAN = [[-19.8, 22.6], [0.0, 2.8], [19.8, 22.6], [0.0, 30.8], [-19.8, 22.6]
 const HOST = [[50.0, -50.0], [-50.0, -50.0], [-50.0, 50.0], [50.0, 50.0], [50.0, -50.0]]
 
 describe('capacityClient — miroir capacity.py (plan 2026-09-05 §1.2a)', () => {
+    it('écarte les formats de stock zéro de la surface et de la preuve par grille', () => {
+        const parts = [{ coords: HOST, count: 10 }]
+        const stock = { width: 120, height: 120, count: 1 }
+        const absent = { width: 2000, height: 3000, count: 0 }
+        expect(capacityReport(parts, [stock, absent], 2)).toEqual(capacityReport(parts, [stock], 2))
+        expect(capacityReport(parts, [absent], 2)).toBeNull()
+    })
+
     it('fan à 4 mm : +38-50 %', () => {
         const a0 = inflatedArea({ coords: FAN }, 0)
         const a4 = inflatedArea({ coords: FAN }, 4)

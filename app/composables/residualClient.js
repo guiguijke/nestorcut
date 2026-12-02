@@ -461,7 +461,13 @@ export function occupancyRings(part, rot, tx, ty) {
 /** §2.2b : l'anneau est-il entièrement dans un des TROUS de l'autre
  * pièce (bbox inclue + centroïde strictement intérieur) — miroir du
  * calcul de distance shapely sur Polygon(outer, holes). */
-function ringInsideAHole(ring, holeRings) {
+function ringInsideAHole(ring, holeRings, space = 0) {
+    if (space > EPS) {
+        // A connected contour disjoint from the hole boundary stays on the
+        // same side as its first vertex, including for concave outlines.
+        return holeRings.some(hole => pointInRingLocal(ring[0], hole)
+            && !ringDistBelow(ring, hole, space - EPS))
+    }
     let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity
     let cx = 0, cy = 0
     for (const [x, y] of ring) {
@@ -503,7 +509,9 @@ export function validateBatch(newPis, layout, partsById, sheetW, sheetH, space) 
     // une pièce posée DANS un trou de l'hôte n'est PAS un chevauchement
     // (sa distance au trou est déjà jugée ≥ space par l'anneau du trou).
     const holeRingsByPi = new Map()
+    const batch = new Set(newPis)
     for (const pi of layout.placed_items || []) {
+        if (batch.has(pi)) continue
         const part = partsById.get(String(pi.item_id))
         if (!part) continue
         const t = pi.transformation || {}
@@ -537,6 +545,7 @@ export function validateBatch(newPis, layout, partsById, sheetW, sheetH, space) 
         const key = `${pi.item_id}|${(Number(t.rotation) || 0).toFixed(4)}`
             + `|${(tx).toFixed(3)}|${(ty).toFixed(3)}`
         if (seenKeys.has(key)) return false
+        seenKeys.add(key)
         const ring = placedRing(part, t.rotation, tx, ty)
         let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity
         for (const [x, y] of ring) {
@@ -549,13 +558,12 @@ export function validateBatch(newPis, layout, partsById, sheetW, sheetH, space) 
             return false
         }
         for (const { pi: other, ring: otherRing } of occIndex.near(ring, space + 1)) {
-            if (other === pi) continue
             if (pairViolates(ring, otherRing, space)) {
                 // Miroir du polygone À TROUS : le « chevauchement » n'est
                 // réel que si la pièce n'est pas entièrement dans un trou
                 // de CETTE pièce-là.
                 const holes = holeRingsByPi.get(other)
-                if (holes && ringInsideAHole(ring, holes)) continue
+                if (holes && ringInsideAHole(ring, holes, space)) continue
                 return false
             }
         }
@@ -670,13 +678,13 @@ export function fillOneBatch(layouts, dstI, srcI, partsById, sheetDimsOf, space,
             const ox = oldTr.translation?.[0] ?? 0
             const oy = oldTr.translation?.[1] ?? 0
             const orot = Number(oldTr.rotation) || 0
-            if (Math.abs((Number(lp.rotation) || 0) - orot) > 1e-9
+            if (src !== dst || Math.abs((Number(lp.rotation) || 0) - orot) > 1e-9
                 || Math.abs((lp.translation?.[0] ?? 0) - ox) > 1e-9
                 || Math.abs((lp.translation?.[1] ?? 0) - oy) > 1e-9) {
                 committed++
             }
         }
-        if (committed) return committed
+        if (newRings.length) return committed
     }
     return 0
 }
@@ -957,7 +965,7 @@ function relayFreesBehindAnchor(layouts, sheetI, free, pocketRects,
         }
         const n = fillOneBatch(layouts, sheetI, sheetI, partsById,
             sheetDimsOf, space, payload, remaining, bands)
-        if (!n) {
+        if (!n && !remaining.some(placedHas)) {
             if (pocketsLeft) {
                 pocketsLeft = false
                 bands = null
@@ -1013,7 +1021,7 @@ export function validateReturn(pis, layout, partsById, space, changedIds = null)
 // (receveuse + donneuse) dans les bandes de l'ancre de la receveuse —
 // ne restaure RIEN (l'appelant répartit les non-posées à leur tôle
 // d'origine). min_poses=2 (bandes classiques, contrat A8).
-function relayCandidatesInBands(layouts, recvI, candidates, partsById, sheetDimsOf, space, payload) {
+function relayCandidatesInBands(layouts, recvI, candidates, partsById, sheetDimsOf, space, payload, srcI = recvI) {
     const recv = layouts[recvI]
     const [sw, sh] = sheetDimsOf(recv)
     let moved = 0
@@ -1024,11 +1032,12 @@ function relayCandidatesInBands(layouts, recvI, candidates, partsById, sheetDims
         if (!used) break
         const bl = residualBands(used, sw, sh, space)
         bl.sort((a, b) => (a.rect[0] - b.rect[0]) || (b.area - a.area))
-        const n = fillOneBatch(layouts, recvI, recvI, partsById, sheetDimsOf,
+        const n = fillOneBatch(layouts, recvI, srcI, partsById, sheetDimsOf,
             space, payload, remaining, bl, 2)
-        if (!n) break
         moved += n
-        remaining = remaining.filter((pi) => !placedHas(pi))
+        const unplaced = remaining.filter((pi) => !placedHas(pi))
+        if (unplaced.length === remaining.length) break
+        remaining = unplaced
     }
     return { moved, remaining }
 }
@@ -1053,6 +1062,15 @@ function mergeFillCompactReceivers(layouts, donorI, partsById, sheetDimsOf, spac
         const donorFree = freePis(donor, partsById)
         const candidates = recvFree.concat(donorFree)
         if (!candidates.length) continue
+        if (recvFree.length === (recv.placed_items || []).length) {
+            // Garder les pièces déjà sur la receveuse : elles délimitent
+            // les bandes où les pièces de la donneuse peuvent encore entrer.
+            const { moved } = relayCandidatesInBands(layouts, recvI, donorFree,
+                partsById, sheetDimsOf, space, payload, donorI)
+            movedTotal += moved
+            if (moved) mergedSheets++
+            continue
+        }
         const recvBeforeCount = (recv.placed_items || []).length
         const snapRecv = JSON.parse(JSON.stringify(recv.placed_items || []))
         const snapDonor = JSON.parse(JSON.stringify(donor.placed_items || []))
@@ -1120,8 +1138,8 @@ function mergeFillCompactReceivers(layouts, donorI, partsById, sheetDimsOf, spac
                     if (!recvFailedBatch.length) break
                     fillOneBatch(layouts, dstI, dstI, partsById,
                         sheetDimsOf, space, payload, recvFailedBatch, null, 1)
-                    recvFailedBatch = recvFailedBatch.filter((pi) =>
-                        JSON.stringify(pi.transformation) === JSON.stringify(savedPoses.get(pi)))
+                    const placed = new Set(layouts[dstI].placed_items)
+                    recvFailedBatch = recvFailedBatch.filter((pi) => !placed.has(pi))
                 }
                 if (recvFailedBatch.length) {
                     okRecv = false

@@ -201,7 +201,7 @@ export function stockFirstEstimate(report, parts, sheets, space, opts = {}) {
         (sum, p) => sum + inflatedArea(p, s) * Math.trunc(Number(p?.count) || 0), 0)
     let used = 0
     const stock = sheets.filter((sh) => sh?.unlimited !== true)
-        .map((sh) => ({ area: filled(sh), count: Math.trunc(Number(sh?.count) || 1) }))
+        .map((sh) => ({ area: filled(sh), count: Math.trunc(Number(sh?.count ?? 1)) }))
         .filter((f) => f.area > 0)
         .sort((a, b) => b.area - a.area)
     for (const f of stock) {
@@ -227,6 +227,7 @@ export function stockFirstEstimate(report, parts, sheets, space, opts = {}) {
  *   l'espacement maximal (`maxSpacingForFitMm`) garde le bord FIXE.
  */
 export function capacityReport(parts, sheets, space, opts = {}) {
+    sheets = (sheets || []).filter((sh) => Number(sh?.count ?? 1) > 0)
     const s = Math.max(0, Number(space) || 0)
     const edge = edgeOption(opts)
     let totalInflated = 0

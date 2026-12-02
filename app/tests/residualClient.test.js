@@ -3,6 +3,7 @@ import {
     fillResidualBands,
     layoutAabb,
     residualBands,
+    validateBatch,
 } from '../composables/residualClient'
 import { smallLattice, rotatedBbox, bbox, ringDist } from '../composables/structureClient'
 
@@ -13,6 +14,27 @@ const QUARTERS = [0, 90, 180, 270]
 const HOST = { id: 0, coords: SQUARE, holes: [[[35, 0], [0, 35], [-35, 0], [0, -35]]], rotations: QUARTERS }
 const FAN_PART = { id: 1, coords: FAN, holes: [], rotations: QUARTERS }
 const PARTS = [HOST, FAN_PART]
+
+it('valide une pose restaurée et rejette une seconde pièce à la même pose', () => {
+    const part = { id: 8, coords: [[0, 0], [20, 0], [20, 20], [0, 20]], holes: [] }
+    const parts = new Map([['8', part]])
+    const pose = { item_id: 8, transformation: { rotation: 0, translation: [30, 30] } }
+    const copy = structuredClone(pose)
+    const valid = (added, placed) => validateBatch(added, { placed_items: placed }, parts, 100, 100, 2)
+    expect(valid([pose], [pose])).toBe(true)
+    expect(valid([pose], [pose, copy])).toBe(false)
+    expect(valid([pose, copy], [pose, copy])).toBe(false)
+})
+
+it('mesure le jeu entre une pièce restaurée et le contour intérieur du trou', () => {
+    const square = n => [[0, 0], [n, 0], [n, n], [0, n]]
+    const hole = square(40).map(([x, y]) => [x + 20, y + 20])
+    const parts = new Map([['0', { coords: square(100), holes: [hole] }], ['1', { coords: square(8) }]])
+    const pose = (id, x, y) => ({ item_id: id, transformation: { rotation: 0, translation: [x, y] } })
+    const stock = { placed_items: [pose(0, 0, 0)] }
+    expect(validateBatch([pose(1, 21, 30)], stock, parts, 100, 100, 2)).toBe(false)
+    expect(validateBatch([pose(1, 22, 30)], stock, parts, 100, 100, 2)).toBe(true)
+})
 
 // payload minimal : sheetDims(payload, containerId) lit instance.bins
 const payload = {
@@ -607,4 +629,14 @@ describe("AD1 (L2-quater) — rendues d'origine receveuse : cascade, jamais de c
             ? (stats.errors || []).some((e) => /ceinture/.test(e.message || ''))
             : true).toBe(true)
     })
+})
+it('remplit la bande d’une tôle qui ne contient que des pièces libres', () => {
+    const stock = layout([pi(1, 50, 50), pi(1, 100, 50), pi(1, 150, 50)])
+    const extra = layout([pi(1, 50, 50), pi(1, 100, 50)])
+    const sheets = [stock, extra]
+    const original = structuredClone(stock.placed_items)
+    expect(fillResidualBands([FAN_PART], sheets, 2, payload)).toBe(2)
+    expect(sheets).toHaveLength(1)
+    expect(stock.placed_items).toHaveLength(5)
+    expect(stock.placed_items.slice(0, 3)).toEqual(original)
 })

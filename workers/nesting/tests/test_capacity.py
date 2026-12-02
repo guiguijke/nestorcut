@@ -55,6 +55,13 @@ class TestInflatedArea:
 
 
 class TestCapacityReport:
+    def test_zero_stock_format_contributes_no_area_or_grid_capacity(self):
+        pieces = [{"coords": _host(), "count": 10}]
+        stock = {"width": 120, "height": 120, "count": 1}
+        absent = {"width": 2000, "height": 3000, "count": 0}
+        assert capacity_report(pieces, [stock, absent], 2) == capacity_report(pieces, [stock], 2)
+        assert capacity_report(pieces, [absent], 2) is None
+
     def _parts(self):
         return [{"coords": _host(), "count": 100},
                 {"coords": _fan(), "count": 900}]
