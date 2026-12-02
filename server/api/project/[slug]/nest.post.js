@@ -149,6 +149,9 @@ export default defineEventHandler(async (event) => {
     const hasRatio = (file) => file?.ratio !== undefined && file?.ratio !== null
     const isRatioValue = (raw) => Number.isInteger(raw) && raw >= 1 && raw <= 999
     const maxFillOn = files.some(hasRatio) || (rawMaxFill !== undefined && rawMaxFill !== null)
+    if (files.some(f => f?.maxFillPriority != null && (!hasRatio(f) || !isRatioValue(f.maxFillPriority)))) {
+        throw maxFillRefusal('max_fill_invalid')
+    }
     if (maxFillOn) {
         const validRatios = files.filter(hasRatio).every((file) => isRatioValue(file.ratio) && file.count === file.ratio)
         const validOption = rawMaxFill != null && typeof rawMaxFill === 'object' && !Array.isArray(rawMaxFill)
@@ -173,6 +176,7 @@ export default defineEventHandler(async (event) => {
                   // Remplissage maximum : proportion de la fiche cochée (clé
                   // absente sinon, le document reste ce qu'il était).
                   ...(file.ratio != null ? { ratio: file.ratio } : {}),
+                  ...(file.maxFillPriority != null && !maxFill?.exact ? { maxFillPriority: file.maxFillPriority } : {}),
               }))
               .filter((file) => file.count > 0 && file.slug)
         : userDxfFilesDatabase.map((file) => {

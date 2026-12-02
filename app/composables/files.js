@@ -132,7 +132,11 @@ function markCuratedDefaults(path) {
 // { ratioBySlug } des fiches cochées, ou rien.
 function ratioMapOf(files) {
     const entries = (files || []).filter((file) => file.ratio != null).map((file) => [file.slug, file.ratio])
-    return entries.length ? { ratioBySlug: Object.fromEntries(entries) } : {}
+    const priorities = (files || []).filter(f => f.ratio != null && f.maxFillPriority != null)
+    return {
+        ...(entries.length ? { ratioBySlug: Object.fromEntries(entries) } : {}),
+        ...(priorities.length ? { priorityBySlug: Object.fromEntries(priorities.map(f => [f.slug, f.maxFillPriority])) } : {}),
+    }
 }
 
 function snapshotCurrentProject() {
@@ -258,6 +262,8 @@ function createFilesState() {
                 // Per-file rotation override wins; otherwise use the global setting.
                 rotation: file.rotation || JSON.stringify(buildRotationAngles(Number(state.params.rotationCount))),
                 ...(file.ratio != null ? { ratio: effectiveRatio(file, state.maxFillCount) } : {}),
+                ...(file.ratio != null && file.maxFillPriority != null && !state.params.maxFillExact
+                    && state.maxFillCount >= 2 ? { maxFillPriority: file.maxFillPriority } : {}),
                 // Projet 100 % privé : pas de `name` — le serveur n'en a pas
                 // besoin (quota + slugs opaques suffisent). Le libellé reste
                 // dans IndexedDB, affiché ici seulement.
@@ -544,6 +550,9 @@ function setProjectFiles(files, path, state = filesState()) {
             ? (state.projectFiles || []).filter((file) => file.ratio != null).map((file) => [file.slug, file.ratio])
             : Object.entries(snap?.ratioBySlug || {})
     )
+    const priorityBySlug = sameProject
+        ? ratioMapOf(state.projectFiles).priorityBySlug
+        : snap?.priorityBySlug
     state.projectFiles = files.map((file) => ({
         ...file,
         // Demo files carry their suggested quantity from the seed; anything
@@ -552,6 +561,8 @@ function setProjectFiles(files, path, state = filesState()) {
         count: countBySlug.has(file.slug) ? countBySlug.get(file.slug) : (file.demoQuantity ?? 1),
         rotation: rotationBySlug.has(file.slug) ? rotationBySlug.get(file.slug) : null,
         ratio: ratioBySlug.has(file.slug) ? ratioBySlug.get(file.slug) : null,
+        ...(ratioBySlug.has(file.slug) && priorityBySlug?.[file.slug] != null
+            ? { maxFillPriority: priorityBySlug[file.slug] } : {}),
     }))
     state.projectSlug = path ?? null
     if (!sameProject) {
@@ -760,6 +771,7 @@ async function explodeFiche(file) {
         // La case et la proportion de la fiche d'origine, comme la quantité.
         if (f.explodedFromSlug === parentSlug && parentRatio !== null) {
             state.projectFiles[index].ratio = parentRatio
+            if (file.maxFillPriority != null) state.projectFiles[index].maxFillPriority = file.maxFillPriority
         }
     })
 }
@@ -1530,7 +1542,15 @@ function toggleMaxFill(index, on) {
         file.ratio = 1
     } else {
         file.ratio = null
+        delete file.maxFillPriority
     }
+    scheduleSnapshotPersist()
+}
+function updateMaxFillPriority(value, index) {
+    const file = filesState().projectFiles?.[index]
+    if (!file || file.ratio == null) return
+    if (value === '') delete file.maxFillPriority
+    else if (isValidRatio(value)) file.maxFillPriority = Number(value)
     scheduleSnapshotPersist()
 }
 /** Proportion d'une fiche cochée : la saisie est gardée telle quelle (le contrôle est dans isInvalidParams). */
@@ -1720,6 +1740,7 @@ function projectFileSettings() {
             count: Number(file.count) || 0,
             rotation: file.rotation ?? null,
             ...(file.ratio != null ? { ratio: file.ratio } : {}),
+            ...(file.ratio != null && file.maxFillPriority != null ? { maxFillPriority: file.maxFillPriority } : {}),
         })),
     }
 }
@@ -1830,6 +1851,7 @@ export const filesStore = readonly({
         updateCount,
         toggleMaxFill,
         updateRatio,
+        updateMaxFillPriority,
         updateRotation,
         getProject,
         increment,

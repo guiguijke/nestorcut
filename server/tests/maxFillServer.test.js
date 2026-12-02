@@ -88,6 +88,21 @@ beforeEach(() => {
 })
 
 describe('POST nest - remplissage maximum', () => {
+    it('enregistre uniquement le rang des fiches prioritaires', async () => {
+        state.db = localDb()
+        await nestHandler(ev('u1', 'p1', req([{ ...ticked[0], maxFillPriority: 1 }, ticked[1]], { maxFill: { exact: false } })))
+        const [queued] = state.enqueued
+        expect(queued.fileMetadata[0].maxFillPriority).toBe(1)
+        expect(queued.fileMetadata[1]).not.toHaveProperty('maxFillPriority')
+    })
+
+    it.each([0, -1, 1.5, '2', 1000])('refuse le rang invalide %s avant mise en file', async value => {
+        state.db = localDb()
+        await expect(nestHandler(ev('u1', 'p1', req([{ ...ticked[0], maxFillPriority: value }, ticked[1]],
+            { maxFill: { exact: false } })))).rejects.toMatchObject({ statusMessage: 'max_fill_invalid' })
+        expect(state.enqueued).toHaveLength(0)
+    })
+
     it('projet local : ratio et maxFill sont enregistrés dans le job', async () => {
         state.db = localDb()
         await nestHandler(ev('u1', 'p1', req(ticked, { maxFill: { exact: true } })))
@@ -225,6 +240,15 @@ describe('GET local-payload - remplissage maximum', () => {
             { slug: F2, count: 2, rotations: null, ratio: 2 },
         ])
         expect(res.params.maxFill).toEqual({ exact: true })
+    })
+
+    it('renvoie le rang enregistré au constructeur du navigateur', async () => {
+        const ranked = job({ maxFill: { exact: false } })
+        ranked.files[1].maxFillPriority = 2
+        state.db = fakeDb({ nesting_jobs: [ranked] })
+        const res = await payloadHandler(ev('u1', 'job-1', null, 'GET'))
+        expect(res.files[1]).toMatchObject({ ratio: 2, maxFillPriority: 2 })
+        expect(res.files[0]).not.toHaveProperty('maxFillPriority')
     })
 
     it('sans maxFill : aucune clé nouvelle', async () => {

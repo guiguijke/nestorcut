@@ -547,6 +547,13 @@ describe('fichier de projet .nestorcut : remplissage maximum', () => {
         }
     }
 
+    it('restaure les priorités sur les nouveaux slugs des pièces du projet', async () => {
+        const input = withRatios()
+        input.pieces[0].maxFillPriority = 2
+        const restored = materializeProject(await readProjectFile(await writeProjectFile(input)), deps())
+        expect(restored.snapshot.priorityBySlug).toEqual({ [restored.fileRecords[0].slug]: 2 })
+    })
+
     it('garde la proportion de chaque fiche cochée et la case « proportion exacte »', async () => {
         const out = materializeProject(await readProjectFile(await writeProjectFile(withRatios())), deps())
         const slugs = out.fileRecords.map((r) => r.slug)

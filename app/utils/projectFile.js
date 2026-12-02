@@ -203,7 +203,7 @@ export async function writeProjectFile({
     }
     const pieceList = []
     for (let i = 0; i < pieces.length; i++) {
-        const { record, count, rotation, ratio } = pieces[i]
+        const { record, count, rotation, ratio, maxFillPriority } = pieces[i]
         const id = `p${i + 1}`
         const dxf = toBytes(record?.dxfBytes)
         if (!dxf) fail('invalid', `piece_${id}_dxf_missing`)
@@ -215,6 +215,7 @@ export async function writeProjectFile({
         const entry = { id, count: Number(count) || 0, rotation: rotation ?? null, meta: `pieces/${id}.json`, dxf: `pieces/${id}.dxf` }
         // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion invalide : 1).
         if (ratio != null) entry.ratio = isValidRatio(ratio) ? Number(ratio) : 1
+        if (ratio != null && maxFillPriority != null && isValidRatio(maxFillPriority)) entry.maxFillPriority = Number(maxFillPriority)
         await put(entry.meta, encoder.encode(JSON.stringify(plainJson(meta))))
         await put(entry.dxf, dxf)
         const orig = toBytes(record.origDxfBytes)
@@ -636,6 +637,12 @@ export async function readProjectFile(input, { limits = {} } = {}) {
         if (dxf.byteLength === 0) fail('invalid', `piece_${p.id}_dxf_empty`)
         const piece = { id: p.id, count: p.count, rotation, meta: known, dxfBytes: toArrayBuffer(dxf) }
         if (p.ratio != null) piece.ratio = p.ratio
+        if (p.maxFillPriority != null) {
+            if (p.ratio == null || !Number.isInteger(p.maxFillPriority) || !isValidRatio(p.maxFillPriority)) {
+                fail('invalid', `piece_${p.id}_priority`)
+            }
+            piece.maxFillPriority = p.maxFillPriority
+        }
         if (p.origDxf != null) piece.origDxfBytes = toArrayBuffer(await entry(p.origDxf))
         if (p.job != null) piece.sheetcamJobBytes = toArrayBuffer(await entry(p.job))
         pieces.push(piece)
@@ -715,6 +722,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
     const countBySlug = {}
     const rotationBySlug = {}
     const ratioBySlug = {}
+    const priorityBySlug = {}
     const fileRecords = project.pieces.map((piece) => {
         const slug = slugById.get(piece.id)
         const record = {
@@ -730,6 +738,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
         countBySlug[slug] = piece.count
         rotationBySlug[slug] = piece.rotation
         if (piece.ratio != null) ratioBySlug[slug] = piece.ratio
+        if (piece.maxFillPriority != null) priorityBySlug[slug] = piece.maxFillPriority
         return record
     })
 
@@ -750,6 +759,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
             rotationBySlug,
             // Ajout facultatif : la carte n'existe que s'il y a une fiche cochée.
             ...(Object.keys(ratioBySlug).length ? { ratioBySlug } : {}),
+            ...(Object.keys(priorityBySlug).length ? { priorityBySlug } : {}),
         },
     }
 }

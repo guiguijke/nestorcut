@@ -67,6 +67,20 @@ describe('cocher et décocher', () => {
         expect(files()[0].ratio ?? null).toBeNull()
     })
 
+    it('conserve le rang pour le surplus et le retire en décochant la fiche', async () => {
+        await setup()
+        tick(0)
+        tick(1, 2)
+        store.actions.updateMaxFillPriority('2', 1)
+        expect(fileOf('f-b.dxf')).toMatchObject({ ratio: 2, maxFillPriority: 2 })
+        store.actions.updateParams({ maxFillExact: true })
+        expect(fileOf('f-b.dxf')).not.toHaveProperty('maxFillPriority')
+        store.actions.updateParams({ maxFillExact: false })
+        expect(fileOf('f-b.dxf').maxFillPriority).toBe(2)
+        store.actions.toggleMaxFill(1, false)
+        expect(files()[1]).not.toHaveProperty('maxFillPriority')
+    })
+
     it('décocher rend la quantité d\'avant, et la fiche repart avec elle', async () => {
         await setup()
         store.actions.updateCount('4', 1)

@@ -59,6 +59,7 @@ export default defineEventHandler(async (event) => {
                 // Remplissage maximum : proportion de la fiche cochée, clé
                 // présente seulement si le job la porte.
                 ...(Number.isInteger(f.ratio) ? { ratio: f.ratio } : {}),
+                ...(f.ratio != null && Number.isInteger(f.maxFillPriority) ? { maxFillPriority: f.maxFillPriority } : {}),
             })),
             params: {
                 // Liste blanche : dimensions, stock, quantité illimitée et, pour

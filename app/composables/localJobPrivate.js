@@ -517,6 +517,7 @@ async function buildClientPayload(meta) {
             rotations: f.rotations,
             // Remplissage maximum : proportion de la fiche cochée (clé absente sinon).
             ...(f.ratio != null ? { ratio: f.ratio } : {}),
+            ...(f.maxFillPriority != null ? { maxFillPriority: f.maxFillPriority } : {}),
             parts: record.parts,
             // Lot J4 — ce qu'un `.job` SheetCam nous apprend sur la COUPE de
             // ce dessin : longueur d'amorce et coin de départ, lus par

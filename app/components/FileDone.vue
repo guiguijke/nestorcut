@@ -86,6 +86,15 @@
                         @input="updateRatio($event.target.value, fileIndex)"
                     />
                 </label>
+                <label v-if="maxFillOn && maxFillCount >= 2 && !exactFill" class="file__ratio" data-testid="file-priority">
+                    <span class="counter__label" :title="t('file.priorityHint')">{{ t('file.priorityLabel') }}</span>
+                    <select class="counter__value" :value="file.maxFillPriority ?? ''"
+                        :aria-label="t('file.priority', { name: file.name })" :title="t('file.priorityHint')"
+                        @change="updateMaxFillPriority($event.target.value, fileIndex)">
+                        <option value="">{{ t('file.priorityDefault') }}</option>
+                        <option v-for="rank in priorityOptions" :key="rank" :value="rank">{{ rank }}</option>
+                    </select>
+                </label>
                 <p v-if="maxFillReason" :id="reasonId" :class="['file__maxfill-reason', { 'file__maxfill-reason--sr': !reasonVisible }]" data-testid="file-max-fill-reason">
                     {{ maxFillReason }}
                 </p>
@@ -172,6 +181,12 @@ const reasonId = useId()
 const maxFillOn = computed(() => props.file.ratio != null)
 const maxFillBlock = computed(() => unref(filesStore.getters.maxFillBlock))
 const maxFillCount = computed(() => unref(filesStore.getters.maxFillCount))
+const exactFill = computed(() => unref(filesStore.getters.params)?.maxFillExact === true)
+const priorityOptions = computed(() => {
+    const ranks = Array.from({ length: Math.min(999, maxFillCount.value) }, (_, i) => i + 1)
+    if (props.file.maxFillPriority > ranks.length) ranks.push(props.file.maxFillPriority)
+    return ranks
+})
 const maxFillDisabled = computed(() => !maxFillOn.value && maxFillBlock.value !== null)
 const maxFillReason = computed(() => {
     if (maxFillOn.value || maxFillBlock.value === null) return ''
@@ -194,7 +209,7 @@ const findingLine = computed(() =>
 const emit = defineEmits(['openModal', 'scale', 'resetScale', 'explode'])
 
 const { actions } = filesStore
-const { increment, decrement, updateCount, toggleMaxFill, updateRatio } = actions
+const { increment, decrement, updateCount, toggleMaxFill, updateRatio, updateMaxFillPriority } = actions
 
 const openModal = () => {
     emit('openModal')

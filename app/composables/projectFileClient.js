@@ -59,7 +59,7 @@ export async function saveProjectFile({ slug, title, unit, appVersion, settings 
         // Une fiche affichée mais absente du navigateur (stockage vidé entre-temps) :
         // jamais un fichier qui manquerait des pièces sans le dire.
         if (!record || record.projectSlug !== slug) throw new ProjectFileError('invalid', 'piece_missing')
-        pieces.push({ record, count: file.count, rotation: file.rotation, ratio: file.ratio })
+        pieces.push({ record, count: file.count, rotation: file.rotation, ratio: file.ratio, maxFillPriority: file.maxFillPriority })
     }
     const sheets = await listProjectSheets(slug)
     const bytes = await writeProjectFile({
