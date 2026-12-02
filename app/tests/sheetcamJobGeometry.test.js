@@ -32,6 +32,7 @@
  *      « géométrie lue dans le fichier de travail », EN et FR.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -416,12 +417,20 @@ describe('J6 — coïncidence géométrie du `.job` ↔ import du DXF (import or
             }
             return null
         }
+        // Une recette privée peut avoir gardé le nom d'un précédent dessin.
+        // Figer la paire vérifiée par ses deux empreintes plutôt que choisir
+        // après coup le DXF dont la géométrie ressemble à la sortie du test.
+        const manifest = path.join(dirs[0], 'sheetcam-references.json')
+        const references = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {}
+        const hash = bytes => createHash('sha256').update(bytes).digest('hex')
         let compared = 0
         const bad = []
         const inverted = []
         for (const dir of dirs) {
             for (const f of readdirSync(dir).filter((x) => x.toLowerCase().endsWith('.job'))) {
-                const job = parseSheetCamJob(read(path.join(dir, f)))
+                const bytes = read(path.join(dir, f))
+                const job = parseSheetCamJob(bytes)
+                const refs = references[hash(bytes)]
                 const blocks = jobDrawings(job.binary)
                 if (!blocks) { bad.push(`${f}: binaire illisible`); continue }
                 const names = []
@@ -430,7 +439,12 @@ describe('J6 — coïncidence géométrie du `.job` ↔ import du DXF (import or
                     if (!names.includes(p.drawingName)) names.push(p.drawingName)
                 }
                 for (let k = 0; k < names.length; k++) {
-                    const dxfPath = findDxf(names[k])
+                    const ref = refs?.[k]
+                    const dxfPath = findDxf(ref?.name || names[k])
+                    if (ref) {
+                        expect(dxfPath, `référence indépendante de ${f}`).toBeTruthy()
+                        expect(hash(read(dxfPath))).toBe(ref.sha256)
+                    }
                     if (!dxfPath) continue
                     const canon = drawingCanonicalDxf(blocks[k])
                     if (!canon) { bad.push(`${f}: canonique vide`); continue }
@@ -441,6 +455,7 @@ describe('J6 — coïncidence géométrie du `.job` ↔ import du DXF (import or
                         && Math.abs(a.area - b.area) / Math.max(1e-9, b.area) <= 0.001
                         && Math.abs(a.w - b.w) <= 0.01 && Math.abs(a.h - b.h) <= 0.01
                     if (!ok) {
+                        if (ref) { bad.push(`${f}: référence vérifiée différente`); continue }
                         // Les deux fichiers « ordre » (fabriqués en
                         // réordonnant les sections) lient leurs blocs aux
                         // noms par le RANG, règle 6 : l'échange des deux
