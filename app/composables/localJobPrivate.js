@@ -1084,8 +1084,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Noms affichés des fichiers posés (CSV des positions) : un record sans eux
     // retombe sur le slug. Additif, jamais envoyé au serveur.
     // Positions : seulement pour un job construit DANS le navigateur (projet « Cet
-    // appareil »). Un payload préparé par le serveur a perdu `blockParts` et les
-    // noms : un dessin à plusieurs pièces y deviendrait UNE ligne, sans nom.
+    // appareil »). Les noms de fichiers nécessaires au CSV proviennent des fiches locales.
     dropPositionsUnlessBrowserBuilt(alternatives, fetched?.mode)
     if (fileNames) {
         for (const alt of alternatives) {

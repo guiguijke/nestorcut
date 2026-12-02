@@ -434,6 +434,21 @@ def build_parity_cases():
     return cases
 
 
+def test_browser_prepared_block_has_every_part_without_edge_override(monkeypatch):
+    a = make_file("block", "block.dxf", 1, 25, 30)
+    b = make_file("other", "other.dxf", 1, 10, 15)["parts"][0]
+    b["coordinates"] = [[x + 50, y] for x, y in b["coordinates"]]
+    b["handles"] = ["B1"]
+    a["parts"].append(b)
+    job, error = run_job(monkeypatch, make_input([a], ONE_SHEET))
+    assert error is None
+    block, = payload_of(job)["parts"]
+    assert job["itemMap"] == [{"id": 0, "slug": "block", "part": 0, "parts": 2}]
+    assert block["block"]["parts"] == 2
+    assert [p["handles"] for p in block["blockParts"]] == [["A1"], ["B1"]]
+    assert [p["coords"] for p in block["blockParts"]] == [p["coordinates"] for p in a["parts"]]
+
+
 def test_parity_fixture_is_up_to_date():
     """Le fichier lu par vitest (edgeDistanceServerParity) est celui que le
     worker produit aujourd'hui : s'il diffère, relancer

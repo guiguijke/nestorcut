@@ -65,7 +65,7 @@ export function alternativePositions(containers, payload, entityIndex) {
 
 /** Les positions n'existent que pour un job construit DANS le navigateur
  * (`mode === 'client-built'`, projet « Cet appareil ») : le payload préparé par le
- * serveur a perdu `blockParts` et les noms de fichiers. Retire `positions` et
+ * serveur ne fournit pas les noms de fichiers. Retire `positions` et
  * `svgSlugs` des alternatives sinon (mutation). */
 export function dropPositionsUnlessBrowserBuilt(alternatives, mode) {
     if (mode === 'client-built') return alternatives

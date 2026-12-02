@@ -235,7 +235,7 @@ def _blocks_report(input_items, result_containers):
     return {"blocks": {"placed": placed_blocks, "pieces": pieces}}
 
 
-def convert_files_to_input_items(files, dek=None, stats=None, edge_extras=False):
+def convert_files_to_input_items(files, dek=None, stats=None):
     """Builds the nesting input items from the project's files.
 
     The requested gap (`space`) is enforced natively by jagua-rs via
@@ -243,9 +243,6 @@ def convert_files_to_input_items(files, dek=None, stats=None, edge_extras=False)
     (interior rings extracted at file processing time) are carried along and
     opened with a hairline channel so the engine nests parts inside cutouts
     natively. Geometry is lightly simplified first (see SIMPLIFY_MM).
-    `edge_extras` : vrai seulement à distance au bord réglée ; les blocs portent
-    alors poignées et enveloppe de chaque pièce (`_blockPartsExtra`), sinon rien
-    de plus n'est calculé.
     `stats` (dict, optionnel) reçoit l'écart de simplification mesuré
     (voir spacing_margin).
     """
@@ -280,8 +277,8 @@ def convert_files_to_input_items(files, dek=None, stats=None, edge_extras=False)
                 "holes": holes,
                 "handles": part.get("handles"),
                 # Enveloppe de l'anneau ORIGINAL (avant simplification) : ne sert
-                # qu'au payload à distance au bord (miroir de ringHullOf du JS).
-                "ring_hull": _ring_hull_of(part.get("coordinates")) if edge_extras else None,
+                # qu'au payload d'un bloc (miroir de ringHullOf du JS).
+                "ring_hull": _ring_hull_of(part.get("coordinates")) if len(plogonParts) > 1 else None,
                 # Display color (screen rendering only — never applied to the
                 # production DXF). Persisted at import; deterministic fallback
                 # for files imported before colors existed.
@@ -313,17 +310,12 @@ def convert_files_to_input_items(files, dek=None, stats=None, edge_extras=False)
                 'color': processed[0]["color"],
                 'block': {'parts': len(processed)},
                 'blockParts': [
-                    {'coords': p["coords"], 'holes': p["holes"], 'color': p["color"]}
+                    {'coords': p["coords"], 'holes': p["holes"], 'color': p["color"],
+                     'ringHull': p["ring_hull"],
+                     **({'handles': p["handles"]} if p["handles"] is not None else {})}
                     for p in processed
                 ],
                 '_blockPartHandles': [p["handles"] for p in processed],
-                # Clés en plus que le JS met dans blockParts (poignées, enveloppe
-                # de l'anneau d'origine) : lues seulement pour le payload à
-                # distance au bord, ailleurs elles ne servent à rien.
-                **({'_blockPartsExtra': [
-                    {'handles': p["handles"], 'ringHull': p["ring_hull"]}
-                    for p in processed
-                ]} if edge_extras else {}),
             })
             id += 1
             continue
@@ -696,10 +688,7 @@ def _nesting_process_impl(doc):
     # `space` devient l'INTERNE = demandé + marge, pour tout le pipeline.
     requested_space = space
     _simpl_stats = {}
-    # `edge_extras` : seulement à bord réglé (l'appel sans bord reste celui d'avant).
-    _edge_kw = ({"edge_extras": True}
-                if edge_shift_mm(requested_space, edge_request_of(params)) != 0 else {})
-    input_items = convert_files_to_input_items(files, dek, _simpl_stats, **_edge_kw)
+    input_items = convert_files_to_input_items(files, dek, _simpl_stats)
     circular_parts = {}
     circle_sources_checked = set()
 
@@ -1037,11 +1026,7 @@ def _nesting_process_impl(doc):
             "$set": {
                 "requested": total_requested_count,
                 "itemMap": [
-                    {"id": item_id, "slug": m["slug"], "part": m["part"],
-                     # Bord réglé seulement : le nombre de pièces d'un bloc,
-                     # comme l'itemMap du navigateur.
-                     **({"parts": m["parts"]}
-                        if edge_shift != 0 and "parts" in m else {})}
+                    {"id": item_id, **m}
                     for item_id, m in part_index_by_id.items()
                 ],
                 "update_ts": datetime.now()
@@ -1449,16 +1434,8 @@ def _nesting_process_impl(doc):
                 # était absorbée (idMap non identité).
                 "rotations": item.get("rotations")
                     or default_allowed_orientations or [0.0],
-                # Fiche à plusieurs pièces (bloc) : même clés que le JS, bord
-                # réglé seulement (sans bord, le payload reste celui d'avant).
-                **({"block": item["block"],
-                    "blockParts": [
-                        {**bp, **{k: v for k, v in extra.items()
-                                  if v is not None or k == "ringHull"}}
-                        for bp, extra in zip(item["blockParts"],
-                                             item["_blockPartsExtra"])
-                    ]}
-                   if edge_shift != 0 and item.get("block") else {}),
+                **({"block": item["block"], "blockParts": item["blockParts"]}
+                   if item.get("block") else {}),
             }
             for item in input_items
         ]
