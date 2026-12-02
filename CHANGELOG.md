@@ -4,6 +4,56 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.32
+
+*FR*
+
+- Quand plusieurs pièces identiques ont un trou, le moteur peut réutiliser le même placement de petites pièces dans chaque trou. Il vérifie l’espacement sur les contours de coupe du DXF et tient compte des quantités demandées.
+- Une fois les quantités demandées placées, vous pouvez remplir la matière restante avec des exemplaires supplémentaires. Réglez la priorité sur les fiches cochées « Insérer le maximum de pièces ». La priorité 1 passe en premier.
+- Le calcul sur serveur peut combiner vos chutes en stock avec des formats de tôle disponibles en quantité illimitée. Il privilégie le stock et le rapport indique les tôles neuves utilisées.
+- Le rapport PDF compte chaque pièce à découper, y compris les petites pièces placées dans les trous. Avec Unlimited ou Pro, enregistrez le logo et les coordonnées de votre entreprise dans votre profil pour les retrouver sur vos rapports avancés.
+- Unlimited et Pro sont disponibles à l’année pour 190 € et 390 € respectivement. Lors de la souscription, Stripe recueille l’adresse de facturation. Une entreprise peut indiquer sa raison sociale même sans numéro de TVA.
+
+*EN*
+
+- When identical parts have a hole, the nesting engine can reuse the same arrangement of smaller parts in each hole. It checks spacing against the DXF cutting contours and accounts for the quantities you requested.
+- Once the requested quantities are placed, you can fill the remaining material with extra copies. Set the priority on part cards marked “Insert as many parts as fit”. Priority 1 goes first.
+- Server nesting can combine offcuts in stock with sheet sizes available in unlimited quantities. It gives priority to stock, and the report shows which new sheets were used.
+- The PDF report counts every part to be cut, including smaller parts nested in holes. With Unlimited or Pro, save your company logo and contact details in your profile for use on advanced reports.
+- Unlimited and Pro are available for €190 and €390 per year respectively. Stripe collects the billing address at checkout. Businesses can enter their legal name even without a VAT number.
+
+*PT*
+
+- Quando várias peças iguais têm um furo, o motor pode repetir a mesma disposição de peças menores em cada furo. Ele verifica o espaçamento nos contornos de corte do DXF e considera as quantidades solicitadas.
+- Depois de posicionar as quantidades solicitadas, você pode preencher o material restante com cópias extras. Defina a prioridade nas fichas com a opção “Inserir o máximo de peças” marcada. A prioridade 1 vem primeiro.
+- O cálculo no servidor pode combinar sobras em estoque com formatos de chapa disponíveis em quantidade ilimitada. Ele dá preferência ao estoque, e o relatório mostra quais chapas novas foram usadas.
+- O relatório PDF conta cada peça a cortar, inclusive as peças menores posicionadas nos furos. Com Unlimited ou Pro, salve o logotipo e os dados de contato da empresa no seu perfil para usar nos relatórios avançados.
+- Os planos Unlimited e Pro estão disponíveis por 190 € e 390 € por ano, respectivamente. A Stripe solicita o endereço de cobrança na assinatura. A empresa pode informar a razão social mesmo sem um número de IVA.
+
+*IT*
+
+- Quando più pezzi identici hanno un foro, il motore può ripetere la stessa disposizione di pezzi più piccoli in ciascun foro. Verifica la distanza sui contorni di taglio del DXF e tiene conto delle quantità richieste.
+- Una volta posizionate le quantità richieste, puoi riempire il materiale rimanente con copie aggiuntive. Imposta la priorità nelle schede con l’opzione «Inserisci il massimo di pezzi» attiva. La priorità 1 viene prima delle altre.
+- Il calcolo sul server può combinare gli sfridi a magazzino con formati di lamiera disponibili in quantità illimitata. Dà la precedenza alle scorte e il rapporto indica quali lamiere nuove sono state utilizzate.
+- Il rapporto PDF conta ogni pezzo da tagliare, compresi quelli più piccoli posizionati nei fori. Con Unlimited o Pro puoi salvare il logo e i recapiti aziendali nel profilo per usarli nei rapporti avanzati.
+- Unlimited e Pro sono disponibili rispettivamente a 190 € e 390 € all’anno. Stripe richiede l’indirizzo di fatturazione al momento dell’abbonamento. Le aziende possono indicare la ragione sociale anche senza partita IVA.
+
+*DE*
+
+- Bei identischen Teilen mit einem Loch kann die Verschachtelung dieselbe Anordnung kleinerer Teile in jedem Loch wiederverwenden. Der Abstand wird anhand der DXF-Schneidkonturen geprüft. Die angeforderten Stückzahlen werden berücksichtigt.
+- Sobald die angeforderten Stückzahlen platziert sind, können zusätzliche Exemplare die verbleibende Fläche füllen. Legen Sie die Priorität auf den Teilekarten mit der Option „Maximal viele Teile einfügen“ fest. Priorität 1 kommt zuerst.
+- Die Berechnung auf dem Server kann vorhandene Restbleche mit Blechformaten in unbegrenzter Menge kombinieren. Der Bestand hat Vorrang. Der Bericht zeigt, welche neuen Bleche verwendet wurden.
+- Der PDF-Bericht zählt jedes zu schneidende Teil, auch kleinere Teile in Löchern. Mit Unlimited oder Pro können Sie Ihr Firmenlogo und Ihre Kontaktdaten im Profil für erweiterte Berichte speichern.
+- Unlimited und Pro sind im Jahresabo für 190 € bzw. 390 € erhältlich. Stripe erfasst beim Abschluss die Rechnungsadresse. Unternehmen können ihren Firmennamen auch ohne Umsatzsteuer-Identifikationsnummer angeben.
+
+*ES*
+
+- Cuando varias piezas idénticas tienen un agujero, el motor puede repetir la misma distribución de piezas pequeñas en cada agujero. Comprueba la separación en los contornos de corte del DXF y tiene en cuenta las cantidades solicitadas.
+- Una vez colocadas las cantidades solicitadas, puedes aprovechar el material restante con copias adicionales. Define la prioridad en las fichas con la opción «Insertar el máximo de piezas» activada. La prioridad 1 va primero.
+- El cálculo en el servidor puede combinar retales disponibles con formatos de chapa en cantidad ilimitada. Da prioridad a las existencias y el informe indica qué chapas nuevas se han utilizado.
+- El informe PDF cuenta cada pieza que se va a cortar, incluidas las piezas pequeñas colocadas en los agujeros. Con Unlimited o Pro, guarda el logotipo y los datos de contacto de tu empresa en el perfil para usarlos en los informes avanzados.
+- Unlimited y Pro están disponibles por 190 € y 390 € al año, respectivamente. Stripe solicita la dirección de facturación al suscribirse. Las empresas pueden indicar su razón social aunque no tengan número de IVA.
+
 ## V0.9.31
 
 *FR*
