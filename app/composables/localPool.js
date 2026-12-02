@@ -1,3 +1,4 @@
+import { prepareOfflineReport } from './reportTemplate'
 /**
  * J-093 — Pool de Web Workers moteur pour le solve navigateur multi-walks.
  *
@@ -515,6 +516,7 @@ function startWalk(jobSlug, pool, payload, masterSeed, w) {
     const slot = pool.slots[w]
     const n = pool.slots.length
     try {
+        prepareOfflineReport()
         slot.worker = new Worker('/workers/engine.worker.js', { type: 'module' })
     } catch (err) {
         slot.outcome = { ok: false, error: String(err?.message || err) }

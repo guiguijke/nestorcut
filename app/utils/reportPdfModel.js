@@ -143,11 +143,36 @@ export function buildReportPdfModel(input) {
         ? (mf.fiches || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
             + (mf.fixes || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
         : null
-    const placed = mf ? mfPlaced : (Number(inp.placed) || 0)
-    const requested = mf ? mfPlaced + (Number(mf.unplaced) || 0) : (Number(inp.requested) || 0)
-    const unplaced = Math.max(Number(report?.unplaced) || 0, requested - placed, 0)
-    const figures = []
-    figures.push({ label: t('reportPdf.fig.placed'), value: `${placed} / ${requested}` })
+    const requested = Number(inp.requested) || 0
+    // Quantités de l'option affichée. Les rapports historiques comptaient chaque
+    // bloc rigide comme une pose et détaillaient ses composants dans report.blocks.
+    const counts = rows.map((row, i) => {
+        if (Number.isInteger(row.physicalPartCount)) return row.physicalPartCount
+        if (Array.isArray(inp.slugs?.[i])) return inp.slugs[i].length
+        if (readable(previews[i], row)) return previews[i].parts.length
+        return null
+    })
+    const posesPerSheet = rows.every((row) => Number.isInteger(row.partCount))
+    const poseCount = rows.length && posesPerSheet ? rows.reduce((sum, row) => sum + row.partCount, 0) : (mf ? mfPlaced : Number(inp.placed) || 0)
+    const blockExtras = Math.max(0, (Number(report?.blocks?.pieces) || 0) - (Number(report?.blocks?.placed) || 0))
+    const physicalBySheet = counts.reduce((sum, count, i) => sum + (count ?? rows[i].partCount ?? 0), 0)
+    const physical = Math.max(poseCount + blockExtras, physicalBySheet)
+    const knownExtras = counts.reduce((sum, count, i) => sum + Math.max(0, (count ?? 0) - (rows[i].partCount || 0)), 0)
+    const unresolvedExtra = Math.max(0, blockExtras - knownExtras)
+    const ambiguous = counts.map((count, i) => unresolvedExtra > 0 && rows[i].physicalPartCount == null
+        && (count ?? 0) <= (rows[i].partCount || 0))
+    const ambiguousSheets = ambiguous.filter(Boolean).length
+    const sheetPieces = counts.map((count, i) => {
+        if (!ambiguous[i]) return count ?? rows[i].partCount ?? null
+        return ambiguousSheets === 1 ? (rows[i].partCount ?? 0) + unresolvedExtra : null
+    })
+    const figures = [{ label: t('reportPdf.fig.physical'), value: String(physical) }]
+    const unplaced = mf
+        ? Math.max(Number(report?.unplaced) || 0, Number(mf.unplaced) || 0)
+        : Math.max(Number(report?.unplaced) || 0, requested - poseCount, 0)
+    if (!mf && Number.isInteger(inp.requested)) {
+        figures.push({ label: t(blockExtras ? 'reportPdf.fig.poses' : 'reportPdf.fig.placed'), value: String(poseCount) + ' / ' + String(requested) })
+    }
     if (unplaced > 0) figures.push({ label: t('reportPdf.fig.unplaced'), value: String(unplaced) })
     // Remplissage maximum : le nombre de lots complets (sans nom de fiche, valable en base).
     if (report?.maxFill && Number.isFinite(Number(report.maxFill.lots))) {
@@ -228,7 +253,7 @@ export function buildReportPdfModel(input) {
             const r = {
                 n: String((Number(s.index) || i) + 1),
                 format: `${inp.fmtLength(s.widthMm)} × ${inp.fmtLength(s.heightMm)}${s.shaped ? ` (${badge})` : ''}`,
-                parts: String(s.partCount ?? ''),
+                parts: String(sheetPieces[i] ?? '—'),
                 used: inp.fmtArea(s.partsAreaMm2),
                 free: inp.fmtArea(s.freeAreaMm2),
                 density: s.densityPct != null ? inp.fmtPercent(s.densityPct) : '—',
@@ -271,7 +296,7 @@ export function buildReportPdfModel(input) {
         const origin = supply?.cells[i] ? ` · ${supply.cells[i]}` : ''
         const sheet = {
             title: t('result.sheet', { n: (Number(s.index) || i) + 1, total: sheetCount }),
-            subtitle: `${inp.fmtLength(s.widthMm)} × ${inp.fmtLength(s.heightMm)}${s.shaped ? ` (${badge})` : ''}${origin} · ${inp.tp('reportPdf.sheetParts', Number(s.partCount) || 0)} · ${t('report.sheet.density')} ${pct}`,
+            subtitle: `${inp.fmtLength(s.widthMm)} × ${inp.fmtLength(s.heightMm)}${s.shaped ? ` (${badge})` : ''}${origin}${sheetPieces[i] == null ? '' : ' · ' + inp.tp('reportPdf.sheetParts', sheetPieces[i])} · ${t('report.sheet.density')} ${pct}`,
             plan: p && image ? { image, widthMm: p.widthMm, heightMm: p.heightMm, labels: [] } : null,
             note: p && image ? null : t('reportPdf.note.noPlan'),
         }

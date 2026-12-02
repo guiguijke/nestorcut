@@ -1,8 +1,4 @@
 <template>
-    <!-- Rapport PDF : « base » (tout le monde) ou « avancé » (Unlimited et Pro).
-         La fenêtre n'exprime qu'une INTENTION (`download`) : le verrou, la relecture
-         de l'offre et la fabrication restent dans ResultModal. Le logo et le nom de
-         l'entreprise sont gardés dans CE navigateur (reportBranding.js), jamais envoyés. -->
     <DialogWrapper
         :isModalOpen="isModalOpen"
         trackingTag="report_pdf"
@@ -11,7 +7,7 @@
     >
         <div class="rpd" data-testid="report-pdf-dialog">
             <h2 class="rpd__title">{{ t('reportPdf.dialog.title') }}</h2>
-            <p class="rpd__intro">{{ t('reportPdf.dialog.intro') }}</p>
+            <p class="rpd__intro">{{ t('reportPdf.template.intro') }}</p>
 
             <UiSegmented
                 v-model="mode"
@@ -72,14 +68,14 @@
                         @change="onPick"
                     />
                 </div>
-                <p class="rpd__note" data-testid="report-pdf-logo-note">{{ t('reportPdf.brand.kept') }}</p>
+                <p class="rpd__note" data-testid="report-pdf-logo-note">{{ t('reportPdf.template.privacy') }}</p>
                 <p v-if="logoError" class="rpd__error" role="alert" data-testid="report-pdf-logo-error">{{ logoError }}</p>
 
                 <UiField v-model="company" :label="t('reportPdf.brand.company')" maxlength="120" autocomplete="organization" />
                 <UiField v-model="line" :label="t('reportPdf.brand.line')" maxlength="200" />
 
                 <h3 class="rpd__h">{{ t('reportPdf.fields.title') }}</h3>
-                <p class="rpd__note">{{ t('reportPdf.fields.hint') }}</p>
+                <p class="rpd__note">{{ t('reportPdf.template.fields') }}</p>
                 <UiField v-model="fields.client" :label="t('reportPdf.field.client')" maxlength="200" />
                 <UiField v-model="fields.reference" :label="t('reportPdf.field.reference')" maxlength="200" />
                 <UiField v-model="fields.material" :label="t('reportPdf.field.material')" maxlength="200" />
@@ -93,14 +89,13 @@
 
             <div class="rpd__actions">
                 <MainButton
-                    :label="busy ? t('reportPdf.working') : t('reportPdf.download')"
+                    :label="t('common.save')"
                     :icon="advancedChosen && locked ? iconType.lock : undefined"
-                    :isDisable="busy"
+                    :isDisable="busy || processingLogo || (advancedChosen && locked)"
                     :size="sizeType.m"
                     :theme="themeType.primary"
-                    trackingTag="report_pdf_download"
-                    data-testid="report-pdf-download"
-                    @click="onDownload"
+                    data-testid="report-template-save"
+                    @click="onSave"
                 />
             </div>
         </div>
@@ -112,16 +107,17 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { iconType } from '~~/constants/icon.constants'
 import { sizeType } from '~~/constants/size.constants'
 import { themeType } from '~~/constants/theme.constants'
-import { clearBranding, loadBranding, saveBranding } from '~/utils/reportBranding'
+
 
 const props = defineProps({
+    initial: { type: Object, default: () => ({ mode: 'basic' }) },
     isModalOpen: { type: Boolean, default: false },
     // 'enabled' | 'locked' | 'disabled' (reportPdfState(...).advanced)
     advancedState: { type: String, default: 'locked' },
     busy: { type: Boolean, default: false },
     errorText: { type: String, default: '' },
 })
-const emit = defineEmits(['update:isModalOpen', 'download'])
+const emit = defineEmits(['update:isModalOpen', 'save'])
 
 const { t } = useLocale()
 
@@ -149,60 +145,40 @@ watch(disabled, (d) => {
     if (d && mode.value === 'advanced') mode.value = 'basic'
 })
 
-// Écriture de la marque dans ce navigateur. Déclarée AVANT le watcher (qui s'exécute
-// tout de suite). Tout vide : la clé est retirée, pas réécrite à vide.
-let loaded = false
-let saveTimer = null
-const flushSave = () => {
-    clearTimeout(saveTimer)
-    saveTimer = null
-    if (!loaded) return null
-    if (!company.value.trim() && !line.value.trim() && !logo.value) {
-        clearBranding()
-        return { ok: true }
-    }
-    const r = saveBranding({ company: company.value, line: line.value, logo: logo.value })
-    if (!r.ok && r.reason === 'quota') logoError.value = t('reportPdf.brand.quota')
-    return r
-}
-
-// Lecture de la marque gardée dans ce navigateur, à chaque ouverture.
-watch(() => props.isModalOpen, (isOpen) => {
-    if (!isOpen) {
-        flushSave()
-        loaded = false
-        return
-    }
-    const saved = loadBranding()
-    company.value = saved.company
-    line.value = saved.line
-    logo.value = saved.logo
+const processingLogo = ref(false)
+let logoRevision = 0
+watch(() => props.isModalOpen, (open) => {
+    logoRevision++
+    processingLogo.value = false
+    if (!open) return
+    const saved = props.initial
+    mode.value = saved.mode === 'advanced' && canEdit.value ? 'advanced' : 'basic'
+    company.value = saved.branding?.company || ''
+    line.value = saved.branding?.line || ''
+    logo.value = saved.branding?.logo || null
     logoError.value = ''
-    loaded = true
+    for (const key of Object.keys(fields)) fields[key] = saved.fields?.[key] || ''
 }, { immediate: true })
-
-watch([company, line, logo], () => {
-    if (!loaded) return
-    clearTimeout(saveTimer)
-    saveTimer = setTimeout(flushSave, 500)
-})
-onBeforeUnmount(() => flushSave())
+onBeforeUnmount(() => { logoRevision++ })
 
 const pickFile = () => fileEl.value?.click()
 const REASONS = { tooBig: 'reportPdf.brand.tooBig', badType: 'reportPdf.brand.badType', unreadable: 'reportPdf.brand.unreadable' }
 const takeFile = async (file) => {
     if (!file) return
     logoError.value = ''
-    const { processCompanyLogo } = await import('~/composables/reportPdfExport')
-    const r = await processCompanyLogo(file)
-    if (!r.ok) {
-        logoError.value = t(REASONS[r.reason] || REASONS.unreadable)
-        return
+    const seq = ++logoRevision
+    processingLogo.value = true
+    try {
+        const { processCompanyLogo } = await import('~/composables/reportPdfExport')
+        const r = await processCompanyLogo(file)
+        if (seq !== logoRevision) return
+        if (r.ok) logo.value = r.dataUri
+        else logoError.value = t(REASONS[r.reason] || REASONS.unreadable)
+    } catch {
+        if (seq === logoRevision) logoError.value = t(REASONS.unreadable)
+    } finally {
+        if (seq === logoRevision) processingLogo.value = false
     }
-    logo.value = r.dataUri
-    // Le logo est écrit tout de suite : un quota plein se dit ici, pas au téléchargement.
-    const saved = flushSave()
-    if (saved && !saved.ok && saved.reason === 'quota') logoError.value = t('reportPdf.brand.quota')
 }
 const onPick = async (e) => {
     const file = e.target.files?.[0]
@@ -216,22 +192,17 @@ const onDrop = async (e) => {
 const removeLogo = () => {
     logo.value = null
     logoError.value = ''
-    // Tout vide : la clé disparaît vraiment (flushSave la retire).
-    flushSave()
+    logoRevision++
+    processingLogo.value = false
 }
 
-const onDownload = () => {
-    if (props.busy) return
-    if (advancedChosen.value) {
-        if (canEdit.value) flushSave()
-        emit('download', {
-            advanced: true,
-            branding: { company: company.value.trim(), line: line.value.trim(), logo: logo.value },
-            fields: { ...fields },
-        })
-    } else {
-        emit('download', { advanced: false })
-    }
+const onSave = () => {
+    if (props.busy || processingLogo.value || (advancedChosen.value && !canEdit.value)) return
+    emit('save', advancedChosen.value ? {
+        mode: 'advanced',
+        branding: { company: company.value.trim(), line: line.value.trim(), logo: logo.value },
+        fields: { ...fields },
+    } : { mode: 'basic' })
 }
 </script>
 

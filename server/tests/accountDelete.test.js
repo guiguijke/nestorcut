@@ -100,6 +100,7 @@ const traces = [
     // Idem, retrouvé uniquement par le client Stripe.
     ['payment_failures', { userId: null, email: null, stripeCustomerId: CUS }],
     ['supportMessages', { userId: UID, text: 'bonjour' }],
+    ['report_templates', { _id: UID, template: { mode: 'advanced' } }],
     ['tracking', { userId: UID, action: 'x' }],
     [
         'adminActions',
@@ -146,7 +147,7 @@ describe('deleteUserAccount', () => {
                 expect(json, `${name} garde une trace`).not.toContain(CUS)
             }
         }
-        expect(seen.size).toBe(14)
+        expect(seen.size).toBe(15)
     })
 
     it('garde la trace admin sans donnée personnelle, et les comptes tiers', async () => {

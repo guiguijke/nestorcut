@@ -102,13 +102,11 @@ describe('câblage : rien de nouveau ne part au serveur, le verrou passe par onE
         expect(btn).toContain("$emit('report-pdf')")
     })
 
-    it('l’avancé passe par reportPdfClick et le chemin verrouillé des exports, état relu au clic', () => {
-        const at = modal.indexOf('const onReportPdfDownload')
-        const body = modal.slice(at, modal.indexOf('\n})\n', at))
-        expect(body).toContain('reportPdfClick({')
-        expect(body).toContain("onExportClick(onProceed, 'report_pdf_locked_click', beforePaywall)")
-        expect(body).toContain('readState: () => unref(pdfState).advanced')
-        expect(body).toContain('closeDialog: () => { reportPdfOpen.value = false }')
+    it('télécharge le modèle du compte sans ouvrir un dialogue', () => {
+        expect(modal).toContain('@report-pdf="onReportPdfDownload"')
+        expect(modal).not.toContain('<ReportPdfDialog')
+        expect(modal).toContain('cachedReportTemplate(id)')
+        expect(modal).toContain("saved.mode === 'advanced' && advancedPdfEnabled()")
         // Le contenu avancé exige l'état 'enabled' relu, deux fois (au départ et avant le modèle).
         expect(modal).toContain("const advancedPdfEnabled = () => unref(pdfState).advanced === 'enabled'")
         expect(modal).toContain('stillAdvanced: advancedPdfEnabled')

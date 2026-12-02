@@ -32,6 +32,14 @@
         <UserStats class="profile__block" />
         <Subscription class="profile__block" />
         <PromoCodeSettings class="profile__block" />
+        <section class="profile__block report-settings">
+            <MainTitle :label="t('reportPdf.template.title')" />
+            <p>{{ t('reportPdf.template.intro') }}</p>
+            <UiButton variant="secondary" data-testid="report-template-edit" :disabled="loadingTemplate" @click="editTemplate">{{ t('reportPdf.template.edit') }}</UiButton>
+            <p v-if="templateError && !templateOpen" role="alert">{{ templateError }}</p>
+            <ReportPdfDialog v-if="templateOpen" :key="user.id" v-model:isModalOpen="templateOpen"
+                :initial="savedTemplate" :advanced-state="advancedState" :busy="savingTemplate" :error-text="templateError" @save="saveTemplate" />
+        </section>
         <NewsletterSettings class="profile__block" />
         <!-- Lot S : le panneau du coffre n'est plus derriere le drapeau
              `isStripFeatureEnable` (seul garde qui le cachait). Le serveur
@@ -43,6 +51,10 @@
     </div>
 </template>
 <script setup>
+    import { cachedReportTemplate, saveReportTemplate, selectReportAccount, syncReportTemplate } from '~/composables/reportTemplate'
+    import { reportPdfState } from '~/utils/reportExport'
+    import { flagOn } from '~/utils/runtimeFlag'
+
     const router = useRouter()
     const { t } = useLocale()
 
@@ -57,6 +69,39 @@
     const { getters, actions } = authStore
     const { logout } = actions
     const user = computed(() => getters.user)
+
+    const config = useRuntimeConfig()
+    const advancedState = computed(() => reportPdfState(user.value?.compute?.level, flagOn(config.public.paidPlansDisabled)).advanced)
+    const templateOpen = ref(false)
+    const loadingTemplate = ref(false)
+    const savingTemplate = ref(false)
+    const savedTemplate = ref({ mode: 'basic' })
+    const templateError = ref('')
+    watch(() => user.value?.id, () => { templateOpen.value = false })
+    const editTemplate = async () => {
+        if (loadingTemplate.value) return
+        const id = user.value?.id
+        if (!id) return
+        loadingTemplate.value = true
+        templateError.value = ''
+        selectReportAccount(id)
+        try {
+            if (navigator.onLine !== false) await syncReportTemplate(id, true)
+            if (user.value?.id !== id) return
+            savedTemplate.value = cachedReportTemplate(id)
+            templateOpen.value = true
+        } catch { templateError.value = t('reportPdf.template.error') }
+        finally { loadingTemplate.value = false }
+    }
+    const saveTemplate = async (value) => {
+        if (savingTemplate.value) return
+        savingTemplate.value = true
+        templateError.value = ''
+        try {
+            if (await saveReportTemplate(user.value.id, value)) templateOpen.value = false
+        } catch { templateError.value = t('reportPdf.template.error') }
+        finally { savingTemplate.value = false }
+    }
 
     const emailVerified = computed(() => {
         const u = unref(getters.user)
@@ -80,6 +125,16 @@
         &__block {
             width: 100%;
         }
+    }
+
+    .report-settings {
+        display: grid;
+        gap: var(--sp-3);
+        justify-items: start;
+        padding: var(--sp-4);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        p { margin: 0; color: var(--text-2); }
     }
 
     .identity {

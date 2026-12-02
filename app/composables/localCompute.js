@@ -1,3 +1,4 @@
+import { prepareOfflineReport } from './reportTemplate'
 /**
  * Phase 2 (flag-gated internal QA — NOT a privacy feature): drives a local
  * (browser) solve for a job the Python worker prepared. DXF/SVG parsing and
@@ -33,6 +34,7 @@ const liveHandlers = new Map()
 
 function getWorker() {
     if (engineWorker) return engineWorker
+    prepareOfflineReport()
     engineWorker = new Worker('/workers/engine.worker.js', { type: 'module' })
     engineWorker.onmessage = (event) => {
         const { jobSlug, live, ...rest } = event.data || {}

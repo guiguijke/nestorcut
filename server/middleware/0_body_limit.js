@@ -56,6 +56,7 @@ export function isUploadRoute(pathname) {
 }
 
 export function bodyLimitFor(pathname) {
+    if (pathname === '/api/user/report-template') return 2 * MB
     if (isUploadRoute(pathname)) return UPLOAD_LIMIT
     if (/^\/api\/results\/[^/]+\/local-result$/.test(pathname)) return LOCAL_RESULT_LIMIT
     return JSON_LIMIT

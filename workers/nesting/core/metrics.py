@@ -254,6 +254,7 @@ def per_sheet_metrics(containers, input_items):
         sheet_area = sheet_w * sheet_h
         parts_area = 0.0
         part_count = 0
+        physical_count = 0
         for transform in container.transforms:
             item = items_by_id.get(getattr(transform, "item_id", None))
             if item is None:
@@ -269,6 +270,7 @@ def per_sheet_metrics(containers, input_items):
             else:
                 parts_area += _placed_polygon(item, transform).area
             part_count += 1
+            physical_count += len(item.get("blockParts") or []) or 1
         sheets.append({
             "index": index,
             "widthMm": round(sheet_w, 3),
@@ -278,6 +280,7 @@ def per_sheet_metrics(containers, input_items):
             "freeAreaMm2": round(max(0.0, sheet_area - parts_area), 1),
             "densityPct": round(parts_area / sheet_area * 100, 1) if sheet_area > 0 else None,
             "partCount": part_count,
+            **({"physicalPartCount": physical_count} if physical_count != part_count else {}),
             "offcut": enrich_offcut(largest_empty_rectangle([container], input_items)),
         })
     return sheets

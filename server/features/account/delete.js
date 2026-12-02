@@ -165,6 +165,7 @@ export async function deleteUserAccount(event, user) {
     )
 
     // 7. The user document itself, last.
+    await db.collection('report_templates').deleteOne({ _id: userId })
     await db.collection('users').deleteOne({ id: userId })
 
     // 8. Confirmation email — best-effort, after everything (address already

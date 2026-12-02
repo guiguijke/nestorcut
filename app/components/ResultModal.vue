@@ -35,7 +35,7 @@
                     @download-all="downloadLocalAll"
                     @download-single="downloadLocalSingle"
                     @download-positions="downloadLocalPositionsCsv"
-                    @report-pdf="reportPdfOpen = true"
+                    @report-pdf="onReportPdfDownload"
                     @origin="setOrigin"
                     @download-job="downloadLocalSheetJob"
                     @download-all-jobs="downloadLocalAllJobs"
@@ -43,15 +43,8 @@
                     @close="resultDialog = false"
                 />
             </div>
-            <!-- Rapport PDF : choix base / avancé. Le verrou et la fabrication
-                 restent ici (onReportPdfDownload) ; la fenêtre n'émet qu'une intention. -->
-            <ReportPdfDialog
-                v-model:isModalOpen="reportPdfOpen"
-                :advanced-state="pdfState.advanced"
-                :busy="pdfBusy"
-                :error-text="pdfError"
-                @download="onReportPdfDownload"
-            />
+            <p v-if="pdfError" role="alert">{{ pdfError }}</p>
+            <p v-else-if="pdfBusy" role="status">{{ t('reportPdf.working') }}</p>
         </div>
     </DialogWrapper>
 </template>
@@ -73,7 +66,7 @@ import { SQMM_PER_SQIN, fmtLengthValue as fmtLengthValueRaw } from '~/utils/unit
 import { directionWordKey, displayDirectionArrow } from '~/utils/sheetView'
 import { onMounted, nextTick } from 'vue'
 import { reportExportState, reportPdfState } from '~/utils/reportExport'
-import { reportPdfClick } from '~/utils/reportPdfClick'
+import { cachedReportTemplate, hasCachedReportTemplate, syncReportTemplate } from '~/composables/reportTemplate'
 import { capacityPanelModel } from '~/utils/capacityPanel'
 import { sheetsForProject } from '~/utils/sheetStock'
 import { hasSupply, materialBySupply, supplyColumn } from '~/utils/reportSupply'
@@ -376,7 +369,6 @@ onMounted(() => {
 })
 
 watch(resultDialog, async (isOpen) => {
-    reportPdfOpen.value = false
     // Fabrication en cours d'un autre résultat : abandonnée, ses suites ne touchent plus rien ici.
     pdfToken += 1
     pdfBusy.value = false
@@ -658,13 +650,7 @@ const exportCsv = () => {
     trackEvent('report_csv_exported', { altId: unref(activeAlt) })
 }
 // ---- Rapport PDF -------------------------------------------------------------------
-// Le PDF de BASE est pour tout le monde (Free compris). Le PDF AVANCÉ suit
-// exactement le verrou de « Copier le rapport » et « Exporter CSV » : même source
-// d'offre (`exportState`, ci-dessus), même chemin de clic verrouillé (`onExportClick` :
-// offre relue, puis fenêtre d'abonnement ; drapeau = option grisée, sans fenêtre).
-// L'état avancé est relu AU CLIC puis une dernière fois avant de construire le
-// contenu : sans 'enabled', le modèle ne contient rien d'avancé.
-const reportPdfOpen = ref(false)
+// Le modèle du profil est relu au clic sur cet appareil.
 const pdfBusy = ref(false)
 const pdfError = ref('')
 const pdfState = computed(() => reportPdfState(
@@ -741,22 +727,15 @@ const reportPdfSvgSources = () => {
     return shown.map((src, i) => (typeof rawSvgs?.[i] === 'string' ? widenSvgViewBox(rawSvgs[i], margin) : src))
 }
 
-// Jeton de fabrication : une fabrication dont le contexte a changé (résultat fermé ou
-// autre résultat ouvert, fenêtre du PDF fermée) ne télécharge rien et ne touche ni
-// `reportPdfOpen`, ni `pdfError`, ni `pdfBusy`.
 let pdfToken = 0
-watch(reportPdfOpen, (isOpen) => {
-    pdfToken += 1
-    pdfBusy.value = false
-    if (isOpen) pdfError.value = ''
-})
 
 const makeReportPdf = async ({ advanced, branding, fields }) => {
     if (unref(pdfBusy)) return
     // Tout ce qui dépend du clic est lu AVANT le premier await.
     const isCurrent = stillCurrent()
     const token = (pdfToken += 1)
-    const live = () => token === pdfToken && isCurrent()
+    const accountId = unref(userData)?.id
+    const live = () => token === pdfToken && isCurrent() && unref(userData)?.id === accountId
     const slug = unref(resultModalData).slug
     const altId = unref(activeAlt)
     const input = reportPdfInput()
@@ -788,7 +767,6 @@ const makeReportPdf = async ({ advanced, branding, fields }) => {
         downloadPdfBytes(out.bytes, reportPdfFileName(slug, altId + 1))
         // Suivi sans contenu (deux noms, comme le CSV : seulement l'option).
         trackEvent(out.advanced ? 'report_pdf_advanced_exported' : 'report_pdf_exported', { altId })
-        reportPdfOpen.value = false
     } catch (e) {
         if (!live()) return
         console.warn('report pdf failed', e)
@@ -798,14 +776,28 @@ const makeReportPdf = async ({ advanced, branding, fields }) => {
     }
 }
 
-// Le PDF de base part tout de suite. L'avancé : voir `reportPdfClick` (pur, testé).
-const onReportPdfDownload = (payload) => reportPdfClick({
-    wantAdvanced: payload?.advanced === true,
-    readState: () => unref(pdfState).advanced,
-    lockedClick: (onProceed, beforePaywall) => onExportClick(onProceed, 'report_pdf_locked_click', beforePaywall),
-    make: (advanced) => makeReportPdf(advanced ? payload : { advanced: false, branding: null, fields: null }),
-    closeDialog: () => { reportPdfOpen.value = false },
-})
+const onReportPdfDownload = async () => {
+    if (unref(pdfBusy)) return
+    const id = unref(userData)?.id
+    const isCurrent = stillCurrent()
+    if (id && advancedPdfEnabled() && !hasCachedReportTemplate(id)) {
+        const token = ++pdfToken
+        pdfBusy.value = true
+        try {
+            if (navigator.onLine !== false) await syncReportTemplate(id)
+            if (!hasCachedReportTemplate(id)) throw new Error('Report template unavailable')
+        } catch {
+            if (token === pdfToken && isCurrent()) pdfError.value = t('reportPdf.template.error')
+            return
+        } finally {
+            if (token === pdfToken) pdfBusy.value = false
+        }
+        if (!isCurrent() || token !== pdfToken || id !== unref(userData)?.id) return
+    }
+    const saved = cachedReportTemplate(id)
+    const advanced = saved.mode === 'advanced' && advancedPdfEnabled()
+    return makeReportPdf({ advanced, branding: advanced ? saved.branding : null, fields: advanced ? saved.fields : null })
+}
 // Lot E2 : constat de nesting « pièces plus fines que l'espacement ». Le
 // moteur les a préparées autrement (repli du lot E0) et le job est livré :
 // c'est une information, pas une erreur.

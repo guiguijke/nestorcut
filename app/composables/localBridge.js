@@ -241,13 +241,16 @@ export function applyTrueAreasToReport(report, containers, partsById) {
         const c = containers[i]
         if (!c || !s) return
         let area = 0
+        let physicalCount = 0
         for (const t of c.transforms || []) {
             const part = partsById.get(String(t.item_id))
             if (!part) continue
+            physicalCount += part.blockParts?.length || 1
             area += part.blockParts?.length
                 ? part.blockParts.reduce((a, bp) => a + _partArea(bp), 0)
                 : _partArea(part)
         }
+        if (physicalCount !== s.partCount) s.physicalPartCount = physicalCount
         trueTotal += area
         s.partsAreaMm2 = Math.round(area * 10) / 10
         if (Number.isFinite(s.sheetAreaMm2)) {

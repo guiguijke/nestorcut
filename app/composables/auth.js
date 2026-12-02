@@ -1,4 +1,5 @@
 import { customRef, reactive, readonly, unref } from 'vue'
+import { selectReportAccount } from '~/composables/reportTemplate'
 import { clearBranding } from '~/utils/reportBranding'
 
 const emptyState = () => ({ userIsSet: false, user: {} })
@@ -104,6 +105,7 @@ async function logout() {
         clearNuxtData('user')
         // Logo et nom de l'entreprise du rapport PDF : gardés dans ce navigateur
         // seulement, effacés à la déconnexion (poste partagé).
+        selectReportAccount(null)
         clearBranding()
     } catch (err) {
         console.error('Logout failed:', err)

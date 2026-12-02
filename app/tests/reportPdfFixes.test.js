@@ -4,7 +4,6 @@ import { reactive } from 'vue'
 import { encodeWinAnsi } from '~~/app/utils/pdfWriter'
 import { buildReportPdf } from '~~/app/utils/reportPdf'
 import { buildReportPdfModel } from '~~/app/utils/reportPdfModel'
-import { reportPdfClick } from '~~/app/utils/reportPdfClick'
 import { parseSheetSvg } from '~~/app/utils/sheetSvgReport'
 import { translate } from '~~/app/utils/i18n'
 import { checkPdfStructure, pageStreams } from './pdfTestHelpers'
@@ -163,63 +162,13 @@ describe('modèle : coupe fiable, blocs, formats', () => {
     })
 })
 
-describe('reportPdfClick : le chemin du clic', () => {
-    const make = () => {
-        const calls = []
-        const locked = (mode) => async (onProceed, beforePaywall) => {
-            calls.push('locked')
-            if (mode === 'paywall') {
-                beforePaywall()
-                calls.push('paywall')
-            } else if (mode === 'proceed') onProceed()
-            // 'stale' : contexte périmé, rien
-        }
-        return { calls, locked, make: async (adv) => { calls.push(`make:${adv}`) }, closeDialog: () => calls.push('close') }
-    }
-    it('base : toujours fabriqué, sans verrou ni lecture d’offre', async () => {
-        const c = make()
-        const readState = vi.fn(() => 'locked')
-        expect(await reportPdfClick({ wantAdvanced: false, readState, lockedClick: c.locked('paywall'), make: c.make, closeDialog: c.closeDialog })).toBe('base')
-        expect(c.calls).toEqual(['make:false'])
-        expect(readState).not.toHaveBeenCalled()
-    })
-    it('toujours verrouillé : fenêtre PDF fermée AVANT l’abonnement, une seule fois, rien fabriqué', async () => {
-        const c = make()
-        const r = await reportPdfClick({ wantAdvanced: true, readState: () => 'locked', lockedClick: c.locked('paywall'), make: c.make, closeDialog: c.closeDialog })
-        expect(r).toBe('paywall')
-        expect(c.calls).toEqual(['locked', 'close', 'paywall'])
-    })
-    it('relu payant : rien fabriqué, la fenêtre reste ouverte pour remplir les champs', async () => {
-        const c = make()
-        const r = await reportPdfClick({ wantAdvanced: true, readState: () => 'locked', lockedClick: c.locked('proceed'), make: c.make, closeDialog: c.closeDialog })
-        expect(r).toBe('unlocked')
-        expect(c.calls).toEqual(['locked'])
-    })
-    it('abonnements coupés : ni abonnement ni fabrication', async () => {
-        const c = make()
-        expect(await reportPdfClick({ wantAdvanced: true, readState: () => 'disabled', lockedClick: c.locked('paywall'), make: c.make, closeDialog: c.closeDialog })).toBe('disabled')
-        expect(c.calls).toEqual([])
-    })
-    it('déjà payant : fabriqué en avancé', async () => {
-        const c = make()
-        expect(await reportPdfClick({ wantAdvanced: true, readState: () => 'enabled', lockedClick: c.locked('paywall'), make: c.make, closeDialog: c.closeDialog })).toBe('advanced')
-        expect(c.calls).toEqual(['make:true'])
-    })
-    it('contexte périmé : rien du tout', async () => {
-        const c = make()
-        const r = await reportPdfClick({ wantAdvanced: true, readState: () => 'locked', lockedClick: c.locked('stale'), make: c.make, closeDialog: c.closeDialog })
-        expect(r).toBe('none')
-        expect(c.calls).toEqual(['locked'])
-    })
-})
-
 describe('ReportPdfDialog montée', () => {
     const dict = (key, params) => translate(key, 'fr', params)
     async function mount(state) {
         const props = reactive({ isModalOpen: true, advancedState: state, busy: false, errorText: '' })
         const emitted = []
         props['onUpdate:isModalOpen'] = () => {}
-        props.onDownload = (p) => emitted.push(p)
+        props.onSave = (p) => emitted.push(p)
         const view = await mountSfc(file('../components/ReportPdfDialog.vue'), {
             props,
             modules: { '~/utils/track': { trackEvent() {} } },
@@ -251,8 +200,8 @@ describe('ReportPdfDialog montée', () => {
         expect(btn.props.disabled).toBe(true)
         await view.click(btn)
         expect(view.byTestId('report-pdf-locked')).toBeNull()
-        await view.click(view.byTestId('report-pdf-download'))
-        expect(emitted).toEqual([{ advanced: false }])
+        await view.click(view.byTestId('report-template-save'))
+        expect(emitted).toEqual([{ mode: 'basic' }])
     })
 
     it('payant : champs affichés ; passage à « coupé » : retour au PDF de base', async () => {
@@ -262,7 +211,7 @@ describe('ReportPdfDialog montée', () => {
         props.advancedState = 'disabled'
         await new Promise((r) => setTimeout(r, 20))
         expect(view.byTestId('report-pdf-advanced')).toBeNull()
-        await view.click(view.byTestId('report-pdf-download'))
-        expect(emitted.at(-1)).toEqual({ advanced: false })
+        await view.click(view.byTestId('report-template-save'))
+        expect(emitted.at(-1)).toEqual({ mode: 'basic' })
     })
 })

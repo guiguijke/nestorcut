@@ -266,9 +266,9 @@ describe('buildReportPdfModel : remplissage maximum', () => {
 
     it("« posées / demandées » suit l'option montrée, pas les scalaires de l'option 1", () => {
         const opt2 = { ...maxFill, lots: 2, fiches: [{ slug: 'a', proportion: 1, posees: 2, enPlus: 0 }] }
-        const m = buildReportPdfModel(input({ report: { unplaced: 0, maxFill: opt2 }, requested: 194, placed: 194 }))
-        const fig = m.figures.find((f) => f.label.includes('fig.placed'))
-        expect(fig.value).toBe('3 / 3')
+        const m = buildReportPdfModel(input({ sheets: [], report: { unplaced: 0, maxFill: opt2 }, requested: 194, placed: 194 }))
+        expect(m.figures.find((f) => f.label.includes('fig.physical')).value).toBe('3')
+        expect(m.figures.some((f) => f.label.includes('fig.placed'))).toBe(false)
         expect(m.figures.some((f) => f.label.includes('fig.unplaced'))).toBe(false)
     })
 
@@ -276,5 +276,25 @@ describe('buildReportPdfModel : remplissage maximum', () => {
         const m = buildReportPdfModel(input())
         expect(m.notes.some((n) => n.includes('maxFill'))).toBe(false)
         expect(m.partsTable.rows[0]).toMatchObject({ requested: '3' })
+    })
+})
+
+
+describe('physical pieces in the selected option', () => {
+    const figure = (inp) => buildReportPdfModel(input(inp)).figures.find((f) => f.label === 'reportPdf.fig.physical').value
+
+    it('counts repeated blocks, loose parts and surplus across all sheets', () => {
+        expect(figure({ sheets: [sheetRow(0, 3, { physicalPartCount: 9 }), sheetRow(1, 5, { physicalPartCount: 7 })],
+            slugs: null, previews: [], placed: 7, requested: 500, report: { maxFill: { lots: 3, fiches: [{ posees: 8 }] } } })).toBe('16')
+    })
+
+    it('uses the historical placed block breakdown without previews or slug lists', () => {
+        expect(figure({ sheets: [sheetRow(0, 2), sheetRow(1, 1)], slugs: null, previews: [], placed: 1, requested: 99,
+            report: { blocks: { placed: 2, pieces: 10 } } })).toBe('11')
+    })
+
+    it('counts the old SVG pieces when the job has no physical count and uses placed as a last resort', () => {
+        expect(figure({ sheets: [sheetRow(0, 1)], slugs: [['a', 'a', 'a']], previews: [], requested: 99, placed: 1 })).toBe('3')
+        expect(figure({ sheets: [], slugs: null, previews: [], requested: 99, placed: 2 })).toBe('2')
     })
 })
