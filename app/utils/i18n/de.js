@@ -1029,7 +1029,7 @@ export default {
     "file.maxFillAria": "Maximal viele Teile einfügen: {name}",
     "file.priorityLabel": "Priorität für Zusatzteile",
     "file.priority": "Priorität für zusätzliche Teile von {name}",
-    "file.priorityDefault": "Auto",
+    "file.priorityDefault": "Ohne Priorität",
     "file.priorityHint": "Zusatzteile mit Priorität 1 zuerst versuchen. Teile ohne Priorität kommen zuletzt.",
     "file.ratioLabel": "Verhältnis",
     "file.ratio": "Verhältnis für {name}",

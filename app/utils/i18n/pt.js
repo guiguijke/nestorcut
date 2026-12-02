@@ -1023,7 +1023,7 @@ export default {
     "file.maxFillAria": "Inserir o máximo de peças: {name}",
     "file.priorityLabel": "Prioridade das peças extra",
     "file.priority": "Prioridade das peças extra de {name}",
-    "file.priorityDefault": "Auto",
+    "file.priorityDefault": "Sem prioridade",
     "file.priorityHint": "Ao acrescentar peças, tenta-se primeiro a prioridade 1. As peças sem prioridade ficam para o fim.",
     "file.ratioLabel": "Proporção",
     "file.ratio": "Proporção para {name}",

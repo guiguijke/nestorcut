@@ -337,17 +337,17 @@ describe('ordre des options affichées', () => {
     const counts = (list) => list.map((sheets) => sheets.map((s) => s.length))
 
     it('le moins de neuves, puis la plus grande aire sur le stock ; résultat, `.job` et frame finale suivent', async () => {
-        const out = await deliver([stock(600, 800, 1), open(1000, 2000)])
+        const out = await deliver([stock(110, 160, 1), open(1000, 2000)])
         expect(out.alternatives.map((a) => a.strategy)).toEqual(['bottom', 'balanced', 'left'])
         expect(out.alternatives.map((a) => shape(a.report.sheets))).toEqual([
-            ['stock 600x800', 'new 1000x2000'],
+            ['stock 110x160', 'new 1000x2000'],
             ['new 1000x2000'],
             ['new 1000x2000', 'new 1000x2000'],
         ])
         expect(out.alternatives.map((a) => a.altId)).toEqual([0, 1, 2])
         expect(out.result.alternatives.map((a) => a.bias)).toEqual(['bottom', 'balanced', 'left'])
         expect(counts(out.jobSheets)).toEqual([[1, 2], [3], [2, 1]])
-        expect(finalView({ out })).toEqual({ sheets: [[600, 800], [1000, 2000]], counts: [1, 2] })
+        expect(finalView({ out })).toEqual({ sheets: [[110, 160], [1000, 2000]], counts: [1, 2] })
         expect(out.placed).toBe(3)
         out.alternatives.forEach((a) => {
             expect(a.svgs).toHaveLength(a.layoutCount)
@@ -357,7 +357,7 @@ describe('ordre des options affichées', () => {
 
     it('à neuves égales, l\'aire sur le stock passe avant le nombre de ses tôles', async () => {
         const { payload } = await buildLocalPayload(
-            { files: [part('p', 4, 100, 150)], params: { sheets: [stock(600, 800, 2), open(1000, 2000)], space: 2 }, profile: { timeBudgetSec: 2 } }, deps)
+            { files: [{ ...part('p', 4, 100, 150), rotations: [0, 45, 90, 180, 270] }], params: { sheets: [stock(600, 800, 2), open(1000, 2000)], space: 2 }, profile: { timeBudgetSec: 2 } }, deps)
         // Conteneurs : 0 et 1 = les deux tôles du stock, 2 = illimitée.
         const result = {
             problem: 'bpp',
@@ -365,6 +365,12 @@ describe('ordre des options affichées', () => {
                 { rank: 0, bias: 'left', solution: { layouts: [sheetOf(0, 1), sheetOf(1, 1), sheetOf(2, 2)] } },
                 { rank: 1, bias: 'bottom', solution: { layouts: [sheetOf(0, 3), sheetOf(2, 1)] } },
             ],
+        }
+        // Une pièce en diagonale sur la neuve : le placement mixte est
+        // valide et la finition en rangées orthogonales conserve les deux propositions.
+        for (const alt of result.alternatives) {
+            const fresh = alt.solution.layouts.find(layout => layout.container_id === 2)
+            fresh.placed_items[0].transformation = { rotation: 45, translation: [500, 500] }
         }
         const out = await assembleBrowserArtifacts({ result, payload, sources: {}, jobSlug: 'e2e', withPositions: false })
         expect(out.alternatives.map((a) => a.strategy)).toEqual(['bottom', 'left'])

@@ -1160,7 +1160,7 @@ export default {
     "file.maxFillAria": "Insert as many parts as fit: {name}",
     "file.priorityLabel": "Extra part priority",
     "file.priority": "Extra part priority for {name}",
-    "file.priorityDefault": "Auto",
+    "file.priorityDefault": "Unranked",
     "file.priorityHint": "Try priority 1 first when adding extra parts. Unranked parts come last.",
     "file.ratioLabel": "Ratio",
     "file.ratio": "Ratio for {name}",
