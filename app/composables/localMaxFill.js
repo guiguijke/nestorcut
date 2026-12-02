@@ -50,6 +50,7 @@
  * poses brutes (la demande du moteur ne compte pas les pièces des trous).
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
+import { packBlockRows } from './blockRowPacking.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
 
@@ -913,10 +914,10 @@ function noteBest(ctx, st, alt, lots) {
     // Proportion exacte avec blocs : jamais plus que la demande (les pièces de trou d'un
     // hôte fixe au-delà de lots x p_f sont retirées). Sans hôte fixe à gabarit, sans effet.
     if (ctx.plan.exact && ctx.plan.blocks.length) alt = trimToLots(alt, lots, ctx.plan)
-    const ownBefore = st.bestLots
+    const ownBefore = ctx.bestLots.get(st.bias) ?? -1
     st.best = alt
     st.bestLots = lots
-    ctx.bestLots.set(st.bias, lots)
+    ctx.bestLots.set(st.bias, Math.max(ownBefore, lots))
     // Une image finale par progrès d'un sens : chaque carte de la vue garde SON meilleur résultat.
     if (!ctx.onLive || ctx.cancelled || !(lots > ownBefore) || !placedTotal(alt)) return
     ctx.displayedLots = Math.max(ctx.displayedLots, lots)
@@ -969,7 +970,7 @@ async function runSub(ctx, st, stage, prepared) {
     if (!(budget >= 1)) return { stop: 'time' }
     const index = st.sub++
     const seed = deriveSeed(st.dirSeed, index).toString()
-    const live = stage === 'step1' && Boolean(ctx.onLive)
+    const live = stage === 'step1' && Boolean(ctx.onLive) && !st.rowsShown
     const engineConfig = {
         ...(prepared.base.engineConfig || {}),
         time_budget_sec: budget,
@@ -1134,6 +1135,97 @@ function deliverOf(st, alt, topUpStatus, extra = {}) {
     return { alt, topUp: topUpStatus, log: st.log, nStar: Math.max(0, st.bestLots), ...extra }
 }
 
+function materialArea(part) {
+    return ringArea(part.coords) - (part.holes || []).reduce((a, h) => a + ringArea(h), 0)
+}
+
+// Une seule tôle rectangulaire du constructeur, un hôte à gabarit et un seul
+// type de pièce libre. Tout autre stock ou géométrie conserve le parcours 3i.
+function blockRowCandidate(ctx, st) {
+    const { payload, plan } = ctx
+    if (plan.blocks.length !== 1 || plan.fiches.length !== 2 || plan.itemIds.length !== 2
+        || plan.fixed.size || payload.meta || payload.stockPriority || payload.shapedSheets?.length
+        || payload.edgeShift || !plan.holesLive || payload.parts?.some((p) => p.blockParts?.length)) return null
+    const bins = payload.instance.bins
+    const bin = bins?.[0]
+    if (bins?.length !== 1 || bin.stock !== 1 || bin.shape?.type !== 'polygon'
+        || bin.shape.data?.inner?.length || bin.zones?.length || bin.quality_zones?.length) return null
+    const outer = openRing(bin.shape.data?.outer)
+    // buildBin place les quatre coins dans cet ordre. Une ancienne instance ou
+    // un contour libre dont la boîte serait rectangulaire ne suffit pas.
+    if (outer.length !== 4) return null
+    const width = outer[1][0], height = outer[2][1]
+    if (!(width > 0 && height > 0) || outer[0][0] !== 0 || outer[0][1] !== 0
+        || outer[1][1] !== 0 || outer[2][0] !== width || outer[3][0] !== 0 || outer[3][1] !== height) return null
+    const [block] = plan.blocks
+    const hostRatio = plan.propById.get(block.hostId)
+    if (block.k.size !== 1 || !hostRatio) return null
+    const [fillId] = block.k.keys()
+    const host = payload.instance.items.find((it) => it.id === block.hostId)
+    const fill = payload.instance.items.find((it) => it.id === fillId)
+    const fillRatio = plan.propById.get(fillId)
+    if (!fillRatio || fillId === block.hostId || host?.shape?.type !== 'simple_polygon'
+        || fill?.shape?.type !== 'simple_polygon' || !fill.allowed_orientations?.length
+        || !host.allowed_orientations?.length || host.allowed_orientations.some((r) => r % 90 !== 0)) return null
+    const rotations = new Set(fill.allowed_orientations.map(normDeg))
+    const hostRotations = host.allowed_orientations.filter((h) => block.fills.every((f) => rotations.has(normDeg(h + f.rot))))
+    if (!hostRotations.length) return null
+    const areas = new Map((payload.parts || []).map((p) => [p.id, materialArea(p)]))
+    if (!(areas.get(host.id) > 0 && areas.get(fill.id) > 0)) return null
+    const spacing = Number(payload.engineConfig?.min_item_separation) || 0
+    // Cette passe synchrone partage le fil de la vue. Les gros contours doivent
+    // rendre la main même quand le plafond général laisse encore une minute.
+    const until = Math.min(remainingMs(ctx), 100) + ctx.now()
+    const rows = packBlockRows({
+        width, height, spacing, minimumBorder: payload.requestedSpace ?? 0,
+        hostRing: host.shape.data, fillRing: fill.shape.data, hostRotations, fillRotations: fill.allowed_orientations,
+        hostRatio, fillRatio, fillsPerHost: block.fills.length, exact: plan.exact,
+        hostMaterialArea: areas.get(host.id), fillMaterialArea: areas.get(fill.id),
+        maxPieces: MAX_FILL_TOTAL_CEILING, bias: st.bias, shouldStop: () => stopped(ctx) || ctx.now() >= until,
+    })
+    if (!rows || stopped(ctx)) return null
+    const placed = [
+        ...rows.hosts.map((transformation) => ({ item_id: host.id, transformation })),
+        ...rows.fillers.map((transformation) => ({ item_id: fill.id, transformation })),
+    ]
+    let alt = expandBlocks({
+        bias: st.bias, seed: st.dirSeed.toString(), layout_count: 1,
+        solution: { layouts: [{ container_id: bin.id, placed_items: placed }] },
+    }, plan)
+    const lots = lotsOf(placedCounts(alt), plan)
+    if (lots < 1 || lots > plan.maxLots || placedTotal(alt) > MAX_FILL_TOTAL_CEILING) return null
+    if (plan.exact) alt = trimToLots(alt, lots, plan)
+    const certified = hostRotations.length === host.allowed_orientations.length && rows.lotUpperBound === lots
+    st.log.push({ stage: 'blockRows', lots, placed: placedTotal(alt), certified })
+    return { alt, lots, certified, width, height, areas, remnant: rows.remnant }
+}
+
+// À nombre de lots égal, les surplus se comparent en aire de matière, trous
+// déduits. La bande libre le long d'un bord départage les surfaces égales.
+function preferRows(ctx, rows, other) {
+    if (!other?.alt) return true
+    const counts = placedCounts(other.alt)
+    const otherLots = lotsOf(counts, ctx.plan)
+    if (rows.lots !== otherLots) return rows.lots > otherLots
+    const rowCounts = placedCounts(rows.alt)
+    let difference = 0
+    for (const [id, area] of rows.areas) {
+        difference += ((rowCounts.get(id) || 0) - (counts.get(id) || 0)) * area
+    }
+    if (difference) return difference > 0
+    let left = rows.width, right = rows.width, bottom = rows.height, top = rows.height
+    for (const layout of layoutsOf(other.alt)) for (const p of layout.placed_items) {
+        const t = p.transformation
+        const ring = ctx.payload.maxFill.closedOuterById[p.item_id]
+        const [x0, y0, x1, y1] = bboxOf(transformRing(ring, t.rotation, ...t.translation))
+        left = Math.min(left, x0)
+        right = Math.min(right, rows.width - x1)
+        bottom = Math.min(bottom, y0)
+        top = Math.min(top, rows.height - y1)
+    }
+    return rows.remnant > Math.max(Math.max(left, right) * rows.height, Math.max(bottom, top) * rows.width)
+}
+
 /** Un parcours 3i pour un sens. Rend la proposition du sens, ou null (échec, annulation, temps). */
 async function runDirection(ctx, bias) {
     const index = DIR_ORDER.indexOf(bias)
@@ -1141,8 +1233,48 @@ async function runDirection(ctx, bias) {
         bias, index, sub: 0, trials: 0, best: null, bestLots: -1, step1Full: null, lb1: null, log: [],
         dirSeed: deriveSeed(ctx.masterSeed, SEED_BASE + index),
     }
+    let rows = null
     try {
-        return await runSteps(ctx, st)
+        try {
+            rows = blockRowCandidate(ctx, st)
+        } catch (e) {
+            console.warn('[local] rangées de blocs indisponibles, poursuite de la recherche', e)
+        }
+        if (stopped(ctx)) return null
+        if (rows) {
+            ctx.rowsFeasible = true
+            noteBest(ctx, st, rows.alt, rows.lots)
+            st.rowsShown = true
+            progress(ctx, st, rows.lots)
+            if (rows.certified) {
+                // Laisser la vue traiter cette image et une éventuelle annulation
+                // même si le candidat suffit à terminer le calcul.
+                await new Promise((resolve) => setTimeout(resolve, 0))
+                if (stopped(ctx)) return null
+                if (ctx.plan.exact) return deliverOf(st, rows.alt, { status: 'none' })
+                // La borne prouve les lots, pas la matière des surplus. Donner au
+                // solveur son essai habituel avant de recharger le meilleur.
+                const n = Math.max(1, ctx.plan.nUb)
+                const trial = await runSub(ctx, st, 'step1', prepare(ctx, trialDemands(ctx.plan, n), n))
+                if (stopped(ctx)) return null
+                let base = rows.alt
+                if (trial.ok) {
+                    const lots = lotsOf(placedCounts(trial.alt), ctx.plan)
+                    st.log.push({ stage: 'step1', n, lots })
+                    if (!preferRows(ctx, rows, trial)) {
+                        base = trial.alt
+                        noteBest(ctx, st, base, lots)
+                    }
+                }
+                const top = await topUp(ctx, st, base)
+                return top.stop ? null : deliverOf(st, top.alt, top.status)
+            }
+        }
+        const found = await runSteps(ctx, st)
+        if (rows && !stopped(ctx) && preferRows(ctx, rows, found)) {
+            return deliverOf(st, rows.alt, { status: 'none' }, { nStar: rows.lots })
+        }
+        return found
     } catch (e) {
         // Exception hors du moteur (utilitaire, affichage) : le meilleur résultat complet
         // déjà trouvé est livré, sans recharge (plan 4.3) ; sans lui, le sens échoue.
@@ -1151,7 +1283,8 @@ async function runDirection(ctx, bias) {
         st.log.push({ stage: 'error' })
         // Aucun essai n'a fait mieux que l'étape 1 : elle est livrée telle quelle (ses pièces en plus comprises).
         const alt = !ctx.plan.exact && st.step1Full && st.bestLots === st.lb1 ? st.step1Full : st.best
-        return deliverOf(st, alt, { status: ctx.plan.exact ? 'none' : 'failed' })
+        const found = deliverOf(st, alt, { status: ctx.plan.exact ? 'none' : 'failed' })
+        return rows && preferRows(ctx, rows, found) ? { ...found, alt: rows.alt, nStar: rows.lots } : found
     }
 }
 
@@ -1216,7 +1349,9 @@ async function runSteps(ctx, st) {
     if (r1.stop) return null
     if (!r1.ok) {
         // Règle du 07/11 : une pièce qui ne tient nulle part arrête tout le calcul, pièce nommée.
-        if (REFUSAL.test(r1.error)) ctx.refusal = ctx.refusal || r1.error
+        // Une autre direction a pu déjà placer chaque type dans une rangée
+        // faisable. Le refus de cet essai ne peut alors invalider le job.
+        if (REFUSAL.test(r1.error) && !ctx.rowsFeasible) ctx.refusal = ctx.refusal || r1.error
         else ctx.errors.push(r1.error)
         return null
     }
@@ -1262,7 +1397,7 @@ async function runSteps(ctx, st) {
         const z = await zeroTrial(ctx)
         if (z.stop) return null
         if (!z.ok) {
-            if (REFUSAL.test(z.error)) ctx.refusal = ctx.refusal || z.error
+            if (REFUSAL.test(z.error) && !ctx.rowsFeasible) ctx.refusal = ctx.refusal || z.error
             else ctx.errors.push(z.error)
             return null
         }

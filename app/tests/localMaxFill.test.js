@@ -1032,10 +1032,10 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
     const FIXED_HOST = () => [holedSquare('h', 3), fan('f', 5, { ratio: 5 }), square('q', 1, 50, { ratio: 1 })]
     const HF = { 0: 'H', 1: 'F', 2: 'Q' }
 
-    async function blockPayload(files, { exact = false, nUb = null } = {}) {
+    async function blockPayload(files, { exact = false, nUb = null, stock = 1 } = {}) {
         const { payload } = await buildLocalPayload({
             files,
-            params: { sheets: S1000, space: 2, maxFill: { exact }, directions: ['left'] },
+            params: { sheets: S1000.map((s) => ({ ...s, count: stock })), space: 2, maxFill: { exact }, directions: ['left'] },
             profile: { timeBudgetSec: 600 },
         }, { openHoles })
         if (nUb != null) payload.maxFill.nUb = nUb
@@ -1201,7 +1201,7 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
         })
 
         it('runSub : un essai est jugé sur les poses brutes (pièces du dehors absentes ou hôte manquant : raté)', async () => {
-            const payload = await blockPayload(OWNER(), { nUb: 10 })
+            const payload = await blockPayload(OWNER(), { nUb: 10, stock: 2 })
             const engine = blockEngine((c) => {
                 if (c.stage === 'topUp') return reply([], c.idOf)
                 const n = c.n
@@ -1220,7 +1220,7 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
         })
 
         it('image de l\'étape 1 : ids du constructeur et 4 éventails par hôte (1 pour 2, éventail retiré, ids décalés)', async () => {
-            const payload = await blockPayload([fan('f', 2, { ratio: 2 }), holedSquare('h', 1, { ratio: 1 })], { nUb: 2 })
+            const payload = await blockPayload([fan('f', 2, { ratio: 2 }), holedSquare('h', 1, { ratio: 1 })], { nUb: 2, stock: 2 })
             const plan = maxFillPlan(payload)
             expect(plan.blockOf.get(1).fills.every((f) => f.itemId === 0)).toBe(true)
             const engine = blockEngine((c) => {
@@ -1358,7 +1358,7 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
         })
 
         it('item_unplaceable:<hôte> retire la fiche de l\'hôte ; la relance demande les éventails libres', async () => {
-            const payload = await blockPayload(OWNER(2), { nUb: 4 })
+            const payload = await blockPayload(OWNER(2), { nUb: 4, stock: 2 })
             const engine = blockEngine((c) => {
                 if (c.stage === 'step1') return reply(grid('H', 4), c.idOf)
                 if (c.stage === 'trial') return reply(grid('H', 4), c.idOf, { unplaced: 1 })
@@ -1380,8 +1380,65 @@ describe('blocs (lot 2) : l\'orchestrateur déplie les hôtes fermés', () => {
     })
 
     describe('résultat de runMaxFill', () => {
+        it('rangées certifiées : lots exacts après translation et inversion des fiches, image avec les trous dépliés', async () => {
+            const files = OWNER().reverse()
+            for (const f of files) for (const part of f.parts) {
+                part.coordinates = BS.moved(part.coordinates, 430, -710)
+                part.holes = part.holes.map((h) => BS.moved(h, 430, -710))
+            }
+            const payload = await blockPayload(files, { exact: true })
+            const pool = vi.fn()
+            const live = []
+            const out = await runMaxFill('rows', payload, { runPool: pool, onLive: (e) => live.push(e) })
+            expect(pool).not.toHaveBeenCalled()
+            const alt = out.result.alternatives[0]
+            expect(alt.maxFill.search).toContainEqual({ stage: 'blockRows', lots: 171, placed: 1026, certified: true })
+            expect(byKind(alt, { 0: 'F', 1: 'H' })).toEqual({ H: 171, F: 855 })
+            expect(allPlaced(alt).every((p) => !p._block)).toBe(true)
+            const frame = live.find((e) => e.stage === 'final')
+            expect(frame).toMatchObject({ holesLive: true, lots: 171, feasible: true })
+            expect(frame.items).toHaveLength(1026)
+        })
+
+        it('rangées avec surplus : un calcul général moins rempli et sa recharge vide gardent les pièces des bandes', async () => {
+            const payload = await blockPayload(OWNER())
+            const engine = blockEngine((c) => reply([], c.idOf))
+            const out = await runMaxFill('rows-extra', payload, { runPool: engine.runPool })
+            const alt = out.result.alternatives[0]
+            expect(engine.calls.map((c) => c.stage)).toEqual(['step1', 'topUp'])
+            expect(alt.maxFill.lots).toBe(171)
+            expect(byKind(alt, HF).F).toBeGreaterThanOrEqual(868)
+        })
+
+        it('annulation après la première image de rangées : aucun résultat ni sous-calcul', async () => {
+            let cancelled = false
+            const pool = vi.fn()
+            const out = await runMaxFill('rows-cancel', await blockPayload(OWNER()), {
+                runPool: pool,
+                onLive: (e) => { if (e.stage === 'final') cancelled = true },
+                isCancelled: () => cancelled,
+            })
+            expect(out).toEqual({ ok: false, error: 'cancelled' })
+            expect(pool).not.toHaveBeenCalled()
+        })
+
+        it('un refus du solveur ne perd les rangées faisables d’aucun sens, même sans borne atteinte', async () => {
+            const host = BS.file('h', 1, BS.centered(120, 100), { ratio: 1 }, [BS.circle(0, 0, 35)])
+            const payload = await blockPayload([host, fan('f', 5, { ratio: 5 })], { exact: true })
+            payload.engineConfig.biases = ['left', 'bottom', 'balanced']
+            const pool = vi.fn(async () => ({ ok: false, error: 'item_unplaceable:1' }))
+            const out = await runMaxFill('rows-refusal', payload, { runPool: pool, concurrency: 2 })
+            expect(pool).toHaveBeenCalledTimes(3)
+            expect(out.ok).toBe(true)
+            expect(out.result.alternatives).toHaveLength(3)
+            for (const alt of out.result.alternatives) {
+                expect(alt.maxFill.lots).toBeGreaterThan(0)
+                expect(alt.maxFill.search[0]).toMatchObject({ stage: 'blockRows', certified: false })
+            }
+        })
+
         it('aucune marque _block ; les comptes et les images finales comptent les éventails des trous', async () => {
-            const payload = await blockPayload(OWNER(), { nUb: 6 })
+            const payload = await blockPayload(OWNER(), { nUb: 6, stock: 2 })
             const engine = blockEngine((c) => {
                 if (c.stage === 'step1') return reply([...grid('H', 6), ...grid('F', 6, 1200)], c.idOf)
                 if (c.stage === 'trial') {

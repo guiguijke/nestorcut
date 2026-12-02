@@ -43,7 +43,7 @@
  *
  * Usage :
  *   node scripts/qa-maxfill-wasm.mjs --scenario S1 --seed 1 [--dirs left,bottom,balanced]
- *        [--exact] [--concurrency 1] [--out <dossier>] [--space mm] [--edge mm] [--cap s]
+ *        [--exact] [--reverse-cards] [--concurrency 1] [--out <dossier>] [--space mm] [--edge mm] [--cap s]
  *        [--sheet LxH] [--ratios A=1,B=2] [--fillsize S] [--move FAN=dx:dy] [--min-fill x] [--tag t] [--finalize] [--nolive] [--topup-skip-pieces N] [--topup-skip-zero] [--budgets '{"trial":6}']
  * Sortie : <out>/maxfill_<scénario>_s<graine>_<sens>[_exact].json — sous-calculs (étape, N,
  * budget, temps, posées / demandées), lots et comptes par fiche, et pour chaque
@@ -94,6 +94,7 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i]
         if (a === '--exact') out.exact = true
+        else if (a === '--reverse-cards') out.reverseCards = true
         else if (a === '--finalize') out.finalize = true
         else if (a === '--nolive') out.nolive = true
         else if (a === '--topup-skip-zero') out['topup-skip-zero'] = true
@@ -275,6 +276,7 @@ const files = [
     ...(ratio != null ? { ratio } : {}),
     parts: [{ coordinates: SHAPES[card], holes: HOLES[card] || [], handles: ['1'] }],
 }))
+if (args.reverseCards) files.reverse()
 // Dépendances du constructeur : trous (géométrie wasm) et, pour DISC, l'enregistrement de la tôle importée.
 const geo = await mod('app/composables/geometryClient.js')
 const { makeSheetRecord } = await mod('app/utils/sheetShape.js')
@@ -443,11 +445,12 @@ if (args.finalize && outcome.ok) {
         })),
     }))
 }
-const tag = `maxfill_${args.scenario}_s${args.seed}_${directions.join('-')}${args.exact ? '_exact' : ''}${args.tag ? `_${args.tag}` : ''}`
+const tag = `maxfill_${args.scenario}_s${args.seed}_${directions.join('-')}${args.exact ? '_exact' : ''}${args.reverseCards ? '_reversed' : ''}${args.tag ? `_${args.tag}` : ''}`
 fs.mkdirSync(args.out, { recursive: true })
 const file = path.join(args.out, `${tag}.json`)
 fs.writeFileSync(file, JSON.stringify({
     scenario: args.scenario, seed: args.seed, directions, exact: args.exact, concurrency: args.concurrency,
+    cardOrder: files.map((file) => file.slug),
     space: payload.engineConfig.min_item_separation ?? 0, requestedSpace: SPACE, edge: EDGE, edgeShift: shift,
     ticked: scn.ticked, fixed: scn.fixed, move: args.move ?? null, nUb: payload.maxFill.nUb, minFill: argMinFill, instanceItems: payload.instance.items.length,
     blocks: (payload.maxFill.blocks || []).map((b) => ({ host: b.hostItemId, fills: b.fills.map((f) => ({ item: f.itemId, rot: f.rot })) })),
