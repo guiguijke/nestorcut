@@ -226,6 +226,20 @@ describe('planBlockTemplates', () => {
 })
 
 describe('constructeur : le cas du propriétaire', () => {
+    it('canaux fermés à 4 mm : construit le moulinet sans ouvrir le contour au solveur', async () => {
+        const { payload } = await build(OWNER(), { space: 4, deps: {} })
+        expect(payload.hasHoles).toBe(false)
+        expect(payload.engineConfig.raw_holes).toBeUndefined()
+        expect(payload.instance.items[0].shape.data).toEqual(payload.parts[0].coords)
+        expect(payload.maxFill.blocks).toHaveLength(1)
+        expect(rotsOf(payload.maxFill.blocks[0])).toEqual([0, 90, 180, 270])
+        // Un placement réalisable sur cette tôle fournit 162 lots.
+        expect(payload.maxFill.nUb).toBeGreaterThanOrEqual(162)
+        expect(await blocksOf(OWNER(), { space: 4, fillHoles: false, deps: {} })).toEqual([])
+        // Même un gabarit fermé doit réellement tenir dans le trou.
+        expect(await blocksOf(OWNER(), { space: 35, deps: {} })).toEqual([])
+    })
+
     it('un bloc de 4 poses (0, 90, 180, 270) en moulinet au centre du trou ; 2 items, hôte fermé et sans embouchure', async () => {
         const { payload } = await build(OWNER())
         const blocks = payload.maxFill.blocks
@@ -310,6 +324,20 @@ describe('constructeur : le cas du propriétaire', () => {
 })
 
 describe('constructeur : qui est hôte, qui remplit', () => {
+    it('paquets fixes sans canal : deux hôtes utilisent le stock partagé de cinq pièces, rotations compatibles uniquement', async () => {
+        const files = [holedSquare('h', 2), file('f', 5, fanApexAt(234, -75))]
+        const options = { space: 4, maxFill: null, deps: {} }
+        const { payload } = await build(files, options)
+        expect(payload.meta.packs.map(p => p.fills.length)).toEqual([4, 1])
+        expect(payload.meta.idMap).toEqual([0])
+        expect(payload.instance.items[0].demand).toBe(2)
+        const limited = await build([files[0], { ...files[1], rotations: [0] }], options)
+        expect(limited.payload.meta).toBeNull()
+        expect(limited.payload.instance.items.map(it => it.demand)).toEqual([2, 5])
+        const disabled = await build(files, { ...options, fillHoles: false })
+        expect(disabled.payload.meta).toBeNull()
+    })
+
     it('hôte fixe + éventail coché : bloc, hôte fermé', async () => {
         const { payload } = await build([holedSquare('h', 3), fan('f', 5, { ratio: 5 })])
         expect(payload.maxFill.blocks).toHaveLength(1)

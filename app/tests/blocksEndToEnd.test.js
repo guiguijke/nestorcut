@@ -91,7 +91,7 @@ import { buildLocalPayload } from '../composables/localPayloadBuilder'
 import { runPool } from '../composables/localPool'
 import { runMaxFill } from '../composables/localMaxFill'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
-import { nestedInForLayout } from '../composables/localBridge'
+import { nestedInForLayout, normalizeLayouts } from '../composables/localBridge'
 import { geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
 import { centered, circle, fan, fanApexAt, file, holedSquare, moved } from './helpers/blockShapes'
 
@@ -150,6 +150,28 @@ function expectSpacing(report) {
 const idOfSlug = (payload, slug) => payload.parts.find((p) => p.file_slug === slug).id
 
 describe('trous remplis par blocs, avec le vrai moteur', () => {
+    it('jeu de 4 mm en quantités fixes : quatre éventails dans le trou, le cinquième sur la tôle', async () => {
+        const { payload } = await buildLocalPayload({
+            files: [holedSquare('cadre', 1), file('secteur', 5, fanApexAt(234, -75))],
+            params: { sheets: [{ width: 160, height: 150, count: 1 }], space: 4, directions: ['left'] },
+            profile: { timeBudgetSec: 2 },
+        }, deps)
+        expect(payload.hasHoles).toBe(false)
+        expect(payload.engineConfig.raw_holes).toBeUndefined()
+        const result = await runPool('fixe-jeu', payload, { walks: 1, concurrency: 1 })
+        expect(result.ok, String(result.error)).toBe(true)
+        const out = await assembleBrowserArtifacts({ result: result.result, payload, sources: {}, jobSlug: 'fixe-jeu', withPositions: false })
+        expect(out.alternatives.length).toBeGreaterThan(0)
+        for (const [k, alt] of out.alternatives.entries()) {
+            const layouts = normalizeLayouts(out.result.alternatives[k].solution)
+            expect(nestedPerHost(payload, layouts, idOfSlug(payload, 'cadre'))).toEqual([4])
+            expect(countOf(layouts, idOfSlug(payload, 'secteur'))).toBe(5)
+            expect(alt.report.overlapFree).toBe(true)
+            expect(alt.report.insideSheet).toBe(true)
+            expect((alt.report.verify ?? alt.report).smallestGapMm).toBeGreaterThanOrEqual(3.999)
+        }
+    })
+
     it('tole 420 x 320 : quatre eventails nichés dans chaque carre, comptes du rapport = comptes de l\'orchestrateur', async () => {
         const { payload, outcome, out } = await runJob(
             [holedSquare('carre', 1, { ratio: 1 }), fan('eventail', 5, { ratio: 5 })], { width: 420, height: 320 })

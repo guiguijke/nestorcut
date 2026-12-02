@@ -827,6 +827,61 @@ const _isQuarterTurn = (r) => Number.isFinite(r) && _normRot(r) % 90 === 0
 // Rotations de l'instance du moteur : une liste vide vaut [0] (même règle que le constructeur).
 const _engineRotations = (it) => (it.rotations?.length ? it.rotations : [0])
 
+// Une rotation du gabarit doit rester autorisée pour la pièce quel que soit
+// l'angle auquel le solveur placera l'hôte.
+function _templateCandidates(host, fills) {
+    const hostRots = _engineRotations(host)
+    if (!hostRots.every(_isQuarterTurn)) return []
+    const candidates = []
+    for (const it of fills) {
+        const angles = _engineRotations(it)
+        if (!angles.every(_isQuarterTurn)) continue
+        const allowed = new Set(angles.map(_normRot))
+        const rots = PINWHEEL.filter((r) => hostRots.every((h) => allowed.has(_normRot(h + r))))
+        if (rots.length) candidates.push({ it, rots })
+    }
+    return candidates
+}
+
+/** Paquets de pièces fixes quand aucun canal n'est praticable. Toutes les
+ * copies d'un même hôte partagent le gabarit tant que le stock le permet.
+ * Un stock partiel conserve les poses encore servies ; si le budget le permet,
+ * le gabarit est recalculé avec les types restants. */
+export function planClosedHoleFills(items, space) {
+    const fixed = items.filter(it => !it.maxFill && !it.block && it.count > 0)
+    const fillers = fixed.filter(it => !it.holes?.length)
+    if (!fillers.length) return null
+    const stock = new Map(fillers.map(it => [it.id, it.count]))
+    const packs = []
+    for (const host of fixed.filter(it => it.holes?.length)) {
+        const candidates = _templateCandidates(host, fillers.filter(it => stock.get(it.id) > 0))
+        if (!candidates.length) continue
+        const work = { left: BLOCK_WORK_BUDGET }
+        let pattern = []
+        let required = new Map()
+        for (let n = 0; n < host.count; n++) {
+            if (work.left > 0 && (!pattern.length || [...required].some(([id, k]) => stock.get(id) < k))) {
+                const next = _packTemplate(host, candidates, space, it => stock.get(it.id), work)
+                if (next.length) {
+                    pattern = next
+                    required = new Map()
+                    for (const p of pattern) required.set(p.fillId, (required.get(p.fillId) || 0) + 1)
+                }
+            }
+            const fills = []
+            for (const pose of pattern) {
+                const left = stock.get(pose.fillId)
+                if (!left) continue
+                stock.set(pose.fillId, left - 1)
+                fills.push(pose)
+            }
+            if (!fills.length) break
+            packs.push({ hostId: host.id, fills })
+        }
+    }
+    return packs.length ? packs : null
+}
+
 /** Remplissage maximum, les trous remplis par blocs : UN gabarit par type de pièce à trou.
  *
  * Hôtes : pièces à trou, sans `block`, cochées, ou fixes absentes de `packedHostIds` (types
@@ -860,16 +915,7 @@ export function planBlockTemplates(items, space, { exact = false, packedHostIds 
     for (const host of list) {
         if (!(host.holes || []).length || host.block) continue
         if (!host.maxFill && packedHostIds?.has(host.id)) continue
-        const hostRots = _engineRotations(host)
-        if (!hostRots.every(_isQuarterTurn)) continue
-        const cands = []
-        for (const f of fills) {
-            const fr = _engineRotations(f)
-            if (!fr.every(_isQuarterTurn)) continue
-            const allowed = new Set(fr.map(_normRot))
-            const rots = PINWHEEL.filter((r) => hostRots.every((h) => allowed.has(_normRot(h + r))))
-            if (rots.length) cands.push({ it: f, rots })
-        }
+        const cands = _templateCandidates(host, fills)
         if (!cands.length) continue
         const work = { left: BLOCK_WORK_BUDGET }
         const unlimited = _packTemplate(host, cands, space, () => BLOCK_STOCK_UNLIMITED, work)

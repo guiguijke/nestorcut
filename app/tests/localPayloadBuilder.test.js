@@ -479,7 +479,7 @@ describe('meta pre-passe — branches de repli', () => {
         expect(payload.instance.items[1].shape.data).toEqual(payload.parts[1].coords)
     })
 
-    it('espacement qui scelle les canaux (space 3 > 2.5) → trous fermes', async () => {
+    it('espacement de 3 mm : canal fermé, pièce fixe logée dans un paquet', async () => {
         const openCalls = []
         const deps = {
             openHoles: stubOpenHoles(FIXTURE_C.opened['1'], openCalls),
@@ -489,7 +489,10 @@ describe('meta pre-passe — branches de repli', () => {
         const { payload } = await buildLocalPayload(input, deps)
         expect(channelsUsable(3)).toBe(false)
         expect(openCalls).toHaveLength(0)
-        expect(payload.meta).toBeNull()
+        expect(payload.hasHoles).toBe(false)
+        expect(payload.engineConfig.raw_holes).toBeUndefined()
+        expect(payload.instance.items[0].shape.data).toEqual(payload.parts[1].coords)
+        expect(payload.meta).toMatchObject({ idMap: [1], packs: [{ hostId: 1, fills: [{ fillId: 0 }] }] })
     })
 })
 

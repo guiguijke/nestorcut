@@ -1676,7 +1676,8 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     //    scelle (piège #2) ; au-delà, les trous restent fermés (dégradation
     //    sûre). L'ouverture est faite par le wasm (dep openHoles) — on lui
     //    passe l'espacement, la largeur est calculée côté wasm.
-    const hasHoles = fillHoles && channelsUsable(space) && inputItems.some((it) => it.holes?.length)
+    const canFillHoles = fillHoles && inputItems.some((it) => it.holes?.length)
+    const hasHoles = canFillHoles && channelsUsable(space)
 
     // e) Items jagua + aire totale (shoelace = aire shapely, anneaux simples).
     const jaguarItems = []
@@ -1915,17 +1916,17 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     // (ids d'origine, repère de l'hôte) et sa forme pour le moteur (ids de l'instance résolue).
     let blockPlans = []
     const blocks = []
-    if (hasHoles) {
-        const { planHoleFills, reduceForSolve, planBlockTemplates } = await import('./localBridge')
+    if (canFillHoles) {
+        const { planHoleFills, planClosedHoleFills, reduceForSolve } = await import('./localBridge')
         let packs = null
         try {
-            packs = planHoleFills(inputItems, space)
+            packs = hasHoles ? planHoleFills(inputItems, space) : planClosedHoleFills(inputItems, space)
         } catch {
             packs = null
         }
         // Repli test/prod : si le packer JS n'a rien et qu'une dep pinwheel
         // est fournie, tenter le chemin 1+1 historique (stubs de test).
-        if (!packs && typeof deps.pinwheelCapacity === 'function') {
+        if (hasHoles && !packs && typeof deps.pinwheelCapacity === 'function') {
             // Une fiche cochée n'est ni hôte ni pièce de remplissage.
             const hosts = inputItems.filter((it) => it.holes?.length && !it.maxFill)
             // E4-a : un bloc n'est jamais candidat au remplissage (§8.1.4).
@@ -1988,41 +1989,44 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
                 meta = null
             }
         }
-        // Les hôtes ci-dessus sont ceux des paquets (types servis : un seul mécanisme par type).
-        // Pour les autres hôtes, un gabarit rempli de pièces cochées : l'hôte est FERMÉ sur place
-        // (même item, même id, même demande, aucun item de plus) et l'orchestrateur déplie le
-        // gabarit après chaque sous-calcul. Sans fiche cochée, rien de ce bloc ne s'exécute.
-        if (maxFillOn) {
-            try {
-                blockPlans = planBlockTemplates(inputItems, space, {
-                    exact: maxFillExact,
-                    packedHostIds: new Set(closedHostIds),
-                })
-            } catch {
-                blockPlans = []
+    }
+
+    // Les gabarits utilisent les vrais anneaux, même lorsque le jeu scelle les canaux.
+    // Les hôtes ci-dessus sont ceux des paquets (types servis : un seul mécanisme par type).
+    // Pour les autres hôtes, un gabarit rempli de pièces cochées : l'hôte est FERMÉ sur place
+    // (même item, même id, même demande, aucun item de plus) et l'orchestrateur déplie le
+    // gabarit après chaque sous-calcul. Sans fiche cochée, rien de ce bloc ne s'exécute.
+    if (maxFillOn && canFillHoles) {
+        const { planBlockTemplates } = await import('./localBridge')
+        try {
+            blockPlans = planBlockTemplates(inputItems, space, {
+                exact: maxFillExact,
+                packedHostIds: new Set(closedHostIds),
+            })
+        } catch {
+            blockPlans = []
+        }
+        if (blockPlans.length) {
+            const idMap = Array.isArray(meta?.idMap) ? meta.idMap : null
+            const resolved = (oldId) => (idMap ? idMap.indexOf(oldId) : oldId)
+            const items = solveInstance.items.slice()
+            const kept = []
+            for (const plan of blockPlans) {
+                const hostItemId = resolved(plan.hostId)
+                const fills = plan.fills.map((f) => ({
+                    itemId: resolved(f.fillId), partId: f.fillId, rot: f.rot, lx: f.lx, ly: f.ly,
+                }))
+                if (hostItemId < 0 || fills.some((f) => f.itemId < 0)) continue
+                const host = inputItems.find((it) => it.id === plan.hostId)
+                // Le contour extérieur seul, comme les hôtes fermés de la réduction : l'entrée garde
+                // son id, ses rotations (toutes celles de l'hôte) et sa demande.
+                items[hostItemId] = { ...items[hostItemId], shape: { type: 'simple_polygon', data: host.coords } }
+                closedHostIds.add(plan.hostId)
+                blocks.push({ hostItemId, hostPartId: plan.hostId, fills })
+                kept.push(plan)
             }
-            if (blockPlans.length) {
-                const idMap = Array.isArray(meta?.idMap) ? meta.idMap : null
-                const resolved = (oldId) => (idMap ? idMap.indexOf(oldId) : oldId)
-                const items = solveInstance.items.slice()
-                const kept = []
-                for (const plan of blockPlans) {
-                    const hostItemId = resolved(plan.hostId)
-                    const fills = plan.fills.map((f) => ({
-                        itemId: resolved(f.fillId), partId: f.fillId, rot: f.rot, lx: f.lx, ly: f.ly,
-                    }))
-                    if (hostItemId < 0 || fills.some((f) => f.itemId < 0)) continue
-                    const host = inputItems.find((it) => it.id === plan.hostId)
-                    // Le contour extérieur seul, comme les hôtes fermés de la réduction : l'entrée garde
-                    // son id, ses rotations (toutes celles de l'hôte) et sa demande.
-                    items[hostItemId] = { ...items[hostItemId], shape: { type: 'simple_polygon', data: host.coords } }
-                    closedHostIds.add(plan.hostId)
-                    blocks.push({ hostItemId, hostPartId: plan.hostId, fills })
-                    kept.push(plan)
-                }
-                blockPlans = kept
-                if (blocks.length) solveInstance = { ...solveInstance, items }
-            }
+            blockPlans = kept
+            if (blocks.length) solveInstance = { ...solveInstance, items }
         }
     }
 
@@ -2117,9 +2121,9 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     // Remplissage maximum : borne d'aire N_ub et ce dont l'orchestrateur a besoin.
     let maxFill = null
     if (maxFillOn) {
-        // Aires GONFLÉES et NETTES. Trous déduits seulement s'ils sont ouverts
-        // (hasHoles) : fermés, la pièce occupe tout son contour dans le moteur.
-        const netOf = (it) => netInflatedArea(it.coords, hasHoles ? it.holes : [], space)
+        // Déduire les trous accessibles par canal ou par gabarit. Sinon l'aire
+        // des pièces logées dans l'hôte serait comptée deux fois dans la borne.
+        const netOf = (it) => netInflatedArea(it.coords, hasHoles || closedHostIds.has(it.id) ? it.holes : [], space)
         // Aire utile du stock : tôles du MOTEUR, comme la capacité.
         const usableOf = (s) => (s.shaped
             ? Math.max(0, Number(s.shaped.usableAreaMm2) - (Number(s.shaped.perimeterMm) || 0) * space / 2)
