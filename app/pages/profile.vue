@@ -51,7 +51,7 @@
     </div>
 </template>
 <script setup>
-    import { cachedReportTemplate, saveReportTemplate, selectReportAccount, syncReportTemplate } from '~/composables/reportTemplate'
+    import { cachedReportTemplate, isCurrentReportAccount, saveReportTemplate, selectReportAccount, syncReportTemplate } from '~/composables/reportTemplate'
     import { reportPdfState } from '~/utils/reportExport'
     import { flagOn } from '~/utils/runtimeFlag'
 
@@ -77,7 +77,12 @@
     const savingTemplate = ref(false)
     const savedTemplate = ref({ mode: 'basic' })
     const templateError = ref('')
-    watch(() => user.value?.id, () => { templateOpen.value = false })
+    watch(() => isCurrentReportAccount(user.value?.id), (current) => {
+        if (!current) {
+            templateOpen.value = false
+            savedTemplate.value = { mode: 'basic' }
+        }
+    })
     const editTemplate = async () => {
         if (loadingTemplate.value) return
         const id = user.value?.id

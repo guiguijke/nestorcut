@@ -66,7 +66,7 @@ import { SQMM_PER_SQIN, fmtLengthValue as fmtLengthValueRaw } from '~/utils/unit
 import { directionWordKey, displayDirectionArrow } from '~/utils/sheetView'
 import { onMounted, nextTick } from 'vue'
 import { reportExportState, reportPdfState } from '~/utils/reportExport'
-import { cachedReportTemplate, hasCachedReportTemplate, syncReportTemplate } from '~/composables/reportTemplate'
+import { cachedReportTemplate, hasCachedReportTemplate, isCurrentReportAccount, syncReportTemplate } from '~/composables/reportTemplate'
 import { capacityPanelModel } from '~/utils/capacityPanel'
 import { sheetsForProject } from '~/utils/sheetStock'
 import { hasSupply, materialBySupply, supplyColumn } from '~/utils/reportSupply'
@@ -736,6 +736,7 @@ const makeReportPdf = async ({ advanced, branding, fields }) => {
     const token = (pdfToken += 1)
     const accountId = unref(userData)?.id
     const live = () => token === pdfToken && isCurrent() && unref(userData)?.id === accountId
+        && (!advanced || isCurrentReportAccount(accountId))
     const slug = unref(resultModalData).slug
     const altId = unref(activeAlt)
     const input = reportPdfInput()
@@ -772,7 +773,7 @@ const makeReportPdf = async ({ advanced, branding, fields }) => {
         console.warn('report pdf failed', e)
         pdfError.value = t('reportPdf.error')
     } finally {
-        if (live()) pdfBusy.value = false
+        if (token === pdfToken) pdfBusy.value = false
     }
 }
 

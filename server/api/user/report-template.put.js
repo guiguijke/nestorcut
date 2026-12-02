@@ -1,10 +1,9 @@
 import { connectDB } from '~~/server/db/mongo'
 import { getComputeTier } from '~~/server/utils/entitlement'
-import { normalizeReportTemplate } from '~~/server/utils/reportTemplate'
+import { normalizeReportTemplate, reportAccount } from '~~/server/utils/reportTemplate'
 
 export default defineEventHandler(async (event) => {
-    const userId = event.context?.auth?.userId
-    if (!userId) throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
+    const userId = reportAccount(event)
     const body = await readBody(event)
     if (body?.mode === 'advanced' && (await getComputeTier(userId, null)) === 'free') {
         throw createError({ statusCode: 403, statusMessage: 'upgrade_required' })

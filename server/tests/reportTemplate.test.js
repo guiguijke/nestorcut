@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { crc32, deflateSync } from 'node:zlib'
-import { normalizeReportTemplate } from '../utils/reportTemplate'
+import { normalizeReportTemplate, reportAccount } from '../utils/reportTemplate'
 import './helpers/h3Shims'
 
 function chunk(name, data) {
@@ -23,6 +23,14 @@ function logo({ width = 2, data = Buffer.alloc(9), note = false } = {}) {
 const advanced = (logo, fields = {}) => ({ mode: 'advanced', branding: { logo }, fields })
 
 describe('account report template', () => {
+    it('rejects stale reads and writes before accessing the other account', () => {
+        vi.stubGlobal('getRequestHeader', (e, k) => e.headers[k])
+        try {
+            const event = { context: { auth: { userId: 'google:second' } }, headers: { 'x-report-account': 'google%3Afirst' } }
+            expect(() => reportAccount(event)).toThrow(expect.objectContaining({ statusCode: 409 }))
+            expect(reportAccount({ ...event, headers: { 'x-report-account': 'google%3Asecond' } })).toBe('google:second')
+        } finally { vi.unstubAllGlobals() }
+    })
     it('saves only the normalized fields and PNG pixels', () => {
         expect(normalizeReportTemplate({ ...advanced(logo({ note: true }), { client: ' A ' }), id: 'foreign' }))
             .toEqual({ mode: 'advanced', branding: { logo: logo(), company: '', line: '' },

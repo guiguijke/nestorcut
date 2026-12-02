@@ -8,6 +8,18 @@ afterEach(() => {
 })
 
 describe('device report template', () => {
+    it('invalidates an old tab when its cookie now belongs to another account', async () => {
+        const fetcher = vi.fn()
+            .mockResolvedValueOnce(model)
+            .mockRejectedValueOnce({ response: { status: 409 } })
+        vi.stubGlobal('$fetch', fetcher)
+        selectReportAccount('first')
+        await syncReportTemplate('first')
+        await expect(saveReportTemplate('first', model)).rejects.toMatchObject({ response: { status: 409 } })
+        expect(cachedReportTemplate('first')).toEqual({ mode: 'basic' })
+        expect(fetcher.mock.calls.every(([, options]) => options.headers['x-report-account'] === 'first')).toBe(true)
+    })
+
     it('ignores legacy branding, keeps an explicit save and erases the private cache on logout', async () => {
         const disk = new Map([['nestorcut.reportBranding.v1', '{\"company\":\"old\"}']])
         vi.stubGlobal('localStorage', { getItem: (k) => disk.get(k), setItem: (k,v) => disk.set(k,v), removeItem: (k) => disk.delete(k) })

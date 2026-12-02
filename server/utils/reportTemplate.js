@@ -4,6 +4,15 @@ const MAX_PNG_BYTES = 1_400_000
 const PREFIX = 'data:image/png;base64,'
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
+export function reportAccount(event) {
+    const id = event.context?.auth?.userId
+    if (!id) throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
+    if (getRequestHeader(event, 'x-report-account') !== encodeURIComponent(id)) {
+        throw createError({ statusCode: 409, statusMessage: 'report_account_changed' })
+    }
+    return id
+}
+
 function invalid() {
     throw createError({ statusCode: 400, statusMessage: 'invalid_report_template' })
 }
