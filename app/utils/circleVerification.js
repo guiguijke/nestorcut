@@ -4,7 +4,9 @@ import { circleCoversRing, readDxfEntities } from './dxfEntities.js'
 // Coïncidence avec un anneau issu de l'import, dont les coordonnées peuvent
 // être arrondies. Seuls les centres et rayons de l'entité DXF sont mesurés.
 const RING_MATCH_MM = 0.0002
-const SIMPLIFIED_CIRCLE_SAGITTA = 0.065
+// Le contour importé à 0,1 mm peut ensuite perdre 0,05 mm à la simplification.
+const SIMPLIFIED_CIRCLE_SAGITTA = 0.15
+const RESERVE_CORE_TOLERANCE = 0.065
 const circleEps = (...values) => Math.max(1e-9, ...values.map((v) => Math.abs(v) * Number.EPSILON * 16))
 
 function containsCircleCore(ring, [x, y], r) {
@@ -14,7 +16,7 @@ function containsCircleCore(ring, [x, y], r) {
         const dx = qx - px, dy = qy - py
         const along = ((x - px) * dx + (y - py) * dy) / (dx * dx + dy * dy || 1)
         const t = Math.max(0, Math.min(1, along))
-        return Math.hypot(px + t * dx - x, py + t * dy - y) >= r - SIMPLIFIED_CIRCLE_SAGITTA
+        return Math.hypot(px + t * dx - x, py + t * dy - y) >= r - RESERVE_CORE_TOLERANCE
     })
 }
 

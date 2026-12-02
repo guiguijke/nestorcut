@@ -22,6 +22,25 @@ from dxf_utils import read_dxf_file
 IN = 25.4
 
 
+@pytest.mark.parametrize("angle", [0, 17, 87])
+@pytest.mark.parametrize("offset, expected", [(0, 898.886), (0.01, 800)])
+def test_arc_ends_on_rotated_line(angle, offset, expected):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def rotate(x, y):
+        return 17 + x * ca - y * sa, 12 + x * sa + y * ca
+
+    corners = [rotate(0, 0), rotate(40, 0), rotate(40, 20), rotate(0, 20)]
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        msp.add_line(a, b)
+    msp.add_arc(rotate(20, 20 + offset), 8, angle, angle + 180)
+    parts = build_geometry(doc, 0.1)
+    assert len(parts) == 1
+    assert parts[0].geometry.area == pytest.approx(expected, abs=0.005)
+
+
 def _parts(tmp_path, draw, insunits=1):
     doc = ezdxf.new()
     doc.header["$INSUNITS"] = insunits

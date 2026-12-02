@@ -36,6 +36,13 @@ from core.metrics import (
     verify_layout,
 )
 from dxf.dxf_utils import read_dxf
+from core.circle_verification import (
+    circular_parts_by_item,
+    circle_spacing_margin,
+    touching_circle_layouts,
+    verify_circle_clearance,
+    verify_tangent_grid_edges,
+)
 from core.svg_colored import build_colored_sheet_svg
 from ezdxf.document import Drawing
 import ezdxf
@@ -143,17 +150,17 @@ def spacing_margin(stats, requested):
     return min(SPACING_MARGIN_CAP_MM, margin)
 
 
-def user_max_spacing(internal_max, margin):
+def user_max_spacing(internal_max, margin, zero_margin=0.0):
     """Espacement maximal qui tient, dit à l'utilisateur : (interne - marge)
     arrondi au centième PAR DÉFAUT. Retourne (valeur, zero_tient). Quand
-    0 < maximum interne <= marge, la valeur tombe à 0 mais le job passe à
-    espacement 0 (marge nulle) : zero_tient = True, 0 mm est un vrai levier.
+    la valeur tombe à 0, on ne le propose que si le maximum couvre la
+    réserve géométrique encore nécessaire à espacement nul.
     Maximum interne 0 : rien ne tient même sans espacement (False)."""
     internal = float(internal_max or 0)
     if internal <= 0:
         return 0.0, False
     requested = max(0.0, math.floor((internal - float(margin or 0)) * 100 + 1e-9) / 100)
-    return (requested, False) if requested > 0 else (0.0, True)
+    return requested, requested == 0 and internal >= zero_margin
 
 
 def _convex_hull_ring(points):
@@ -309,6 +316,7 @@ def convert_files_to_input_items(files, dek=None, stats=None, edge_extras=False)
                     {'coords': p["coords"], 'holes': p["holes"], 'color': p["color"]}
                     for p in processed
                 ],
+                '_blockPartHandles': [p["handles"] for p in processed],
                 # Clés en plus que le JS met dans blockParts (poignées, enveloppe
                 # de l'anneau d'origine) : lues seulement pour le payload à
                 # distance au bord, ailleurs elles ne servent à rien.
@@ -692,7 +700,40 @@ def _nesting_process_impl(doc):
     _edge_kw = ({"edge_extras": True}
                 if edge_shift_mm(requested_space, edge_request_of(params)) != 0 else {})
     input_items = convert_files_to_input_items(files, dek, _simpl_stats, **_edge_kw)
-    space = requested_space + spacing_margin(_simpl_stats, requested_space)
+    circular_parts = {}
+    circle_sources_checked = set()
+
+    def _load_circle_sources(item_ids, *, optional=False):
+        unchecked = item_ids - circle_sources_checked
+        if not unchecked:
+            return
+        groups = {}
+        for item in input_items:
+            if item["id"] in unchecked:
+                groups.setdefault(item.get("file_slug"), []).append(item)
+        for group in groups.values():
+            try:
+                shapes = circular_parts_by_item(group, lambda slug, handles:
+                    get_entities_from_dxf_file(slug, handles, owner_id, dek)[1])
+            except Exception:
+                if not optional:
+                    raise
+                # The final verifier retries any source which is actually placed.
+                logger.warning("Circle reserve source unavailable")
+                continue
+            circular_parts.update(shapes)
+            circle_sources_checked.update(it["id"] for it in group)
+
+    margin = spacing_margin(_simpl_stats, requested_space)
+    zero_margin = 0.0
+    if params.get("computeLocation") != "local":
+        _load_circle_sources({it["id"] for it in input_items if it.get("count", 0) > 0}, optional=True)
+        extent = max((max(float(s["width"]), float(s["height"])) for s in sheets
+                      if s.get("count", 0) > 0), default=0.0)
+        if circular_parts:
+            zero_margin = circle_spacing_margin(circular_parts, spacing_margin(_simpl_stats, 1.0), extent)
+            margin = zero_margin + requested_space * (1 / 0.99 - 1)
+    space = requested_space + margin
 
     # Distance au bord (piège 68) : d = e - s. d == 0 (réglage absent ou égal à
     # l'espacement) : RIEN ne change, `engine_sheets` EST `sheets`, aucune clé
@@ -836,6 +877,18 @@ def _nesting_process_impl(doc):
                 "height": bx[3] - bx[1],
                 "count": item.get("count"),
             })
+
+    exact_circles = None
+    if unplaceable and circular_parts and requested_space == 0 and edge_shift == 0:
+        stock = [(b["id"], *bin_dims_engine[b["id"]], b["stock"]) for b in bins]
+        layouts = touching_circle_layouts(input_items, circular_parts, stock)
+        if layouts:
+            exact_circles = {"structural": True, "touchingCircles": True, "self_contained": True,
+                             "solution": {"layouts": layouts,
+                                          "cost": sum(bins[l["container_id"]]["cost"] for l in layouts)}}
+            unplaceable = []
+            space = 0.0
+            zero_margin = 0.0
 
     # Distance au bord plus grande que l'espacement : une pièce qui tenait sur
     # la vraie tôle et ne tient plus sur la tôle moteur ne tient pas à CETTE
@@ -1133,7 +1186,7 @@ def _nesting_process_impl(doc):
         # serveur Nuxt le donne déjà exactement avant l'envoi, on ne le
         # recalcule pas sur la tôle moteur.)
         _cap["maxSpacingForFitMm"], _zero_fits = user_max_spacing(
-            _cap["maxSpacingForFitMm"], space - requested_space)
+            _cap["maxSpacingForFitMm"], space - requested_space, zero_margin)
         if _zero_fits:
             _cap["maxSpacingZeroFits"] = True
     # Z2 (vérif 2026-09-05) : défense en profondeur — le 422 de l'API a pu
@@ -1643,7 +1696,7 @@ def _nesting_process_impl(doc):
 
     try:
         _live_decorator.start()
-        engine_alternatives = run_engine(
+        engine_alternatives = [exact_circles] if exact_circles else run_engine(
             solve_instance, engine_config, problem_type, on_event=_on_engine_event,
             should_cancel=should_cancel,
             rayon_threads=rayon_threads,
@@ -2325,6 +2378,19 @@ def _nesting_process_impl(doc):
     # chevauchement, étape d'origine (moteur vs post-pass, en re-vérifiant
     # l'état pre).
     discarded_alts = []
+    def _verify_alternative(containers, *, reject_outside=False):
+        verification = verify_layout(
+            containers, input_items, requested_space, space - requested_space)
+        try:
+            _load_circle_sources({t.item_id for c in containers for t in c.transforms})
+        except Exception:
+            # Un DXF illisible d'une proposition déjà rejetée ne bloque pas
+            # les autres propositions qui n'exportent pas cette pièce.
+            if (verification.get("overlapFree") is False or verification.get("duplicatePoses")
+                    or (reject_outside and not verification.get("insideSheet"))):
+                return verification
+            raise
+        return verify_circle_clearance(verification, containers, circular_parts, requested_space)
 
     def _record_discard(engine_alt, result_containers, reason, strategy, rank, verification):
         # AC1 (L2-ter) : attribution par étage — snapshot moteur (pris
@@ -2337,11 +2403,10 @@ def _nesting_process_impl(doc):
         snapshot = engine_alt.get("_pre_layouts")
         try:
             if snapshot is not None:
-                pre = verify_layout(
+                pre = _verify_alternative(
                     parse_result_containers(
                         {"solution": {"layouts": snapshot}}, input_items, bin_dims_engine
                     )[0],
-                    input_items, requested_space, space - requested_space,
                 )
                 snap_copy = copy.deepcopy(snapshot)
                 if meta.get("packs"):
@@ -2351,11 +2416,10 @@ def _nesting_process_impl(doc):
                         input_items, meta["host"], meta["fill"], meta["slots"],
                         snap_copy, meta.get("ringRotations"),
                     )
-                expanded = verify_layout(
+                expanded = _verify_alternative(
                     parse_result_containers(
                         {"solution": {"layouts": exp_layouts}}, input_items, bin_dims_engine
                     )[0],
-                    input_items, requested_space, space - requested_space,
                 )
                 origin = "engine" if _dirty(pre) else "expand" if _dirty(expanded) else "post_pass"
         except Exception as e:
@@ -2513,8 +2577,12 @@ def _nesting_process_impl(doc):
         # structurelle hors tôle est JETÉE → repli moteur. Les alternatives
         # MOTEUR gardent leur badge insideSheet (piège #6 : le SPP sparrow
         # n'a pas de borne dure, c'est le contrat moteur).
-        verification = verify_layout(
-            result_containers, input_items, requested_space, space - requested_space)
+        verification = _verify_alternative(
+            result_containers,
+            reject_outside=engine_alt.get("structural") and not engine_alt.get("touchingCircles"),
+        )
+        if engine_alt.get("touchingCircles"):
+            verification = verify_tangent_grid_edges(verification, result_containers, circular_parts)
         if engine_alt.get("structural") and not verification.get("insideSheet"):
             logger.warning(
                 "structural alternative outside sheet, discarding",
@@ -2630,6 +2698,28 @@ def _nesting_process_impl(doc):
 
     for rank, engine_alt in enumerate(engine_alternatives):
         _finalize_alternative(engine_alt, _strategy_for(engine_alt, rank), rank)
+
+    # À zéro, les cordes peuvent se frôler dans chaque recherche alors que
+    # les CIRCLE exportés se recouvrent. Pour les lots de disques identiques,
+    # une grille tangente complète peut encore tenir dans le stock réel.
+    if not alternatives and requested_space == 0 and circular_parts and any(
+        alt["verification"].get("circleOverlap") for alt in discarded_alts
+    ):
+        layouts = None
+        try:
+            _load_circle_sources({it["id"] for it in input_items if (it.get("count") or 0) > 0})
+        except Exception as e:
+            logger.warning("Circle grid source unavailable", extra={"error": str(e)})
+        else:
+            stock = [(b["id"], *bin_dims_engine[b["id"]], b["stock"]) for b in bins]
+            layouts = touching_circle_layouts(input_items, circular_parts, stock)
+        if layouts:
+            _finalize_alternative({
+                "structural": True,
+                "touchingCircles": True,
+                "solution": {"layouts": layouts,
+                             "cost": sum(bins[layout["container_id"]]["cost"] for layout in layouts)},
+            }, "grid", len(engine_alternatives))
 
     if invalid_alt_count[0]:
         logger.error(

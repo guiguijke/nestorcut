@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 from typing import Dict, List, Tuple
 
 from worker_common.geometry.cleanup import is_micro_void, join_free_ends, ring_too_thin, strip_spurs
@@ -308,6 +309,28 @@ class ClosedPolygon:
         return doc
 
 
+def _node_arc_ends_on_lines(linework, line_indices, arc_ends, deadline):
+    """Keep exact DXF T-junctions connected through coordinate rounding."""
+    if not line_indices or not arc_ends:
+        return
+    lines = [linework[i] for i in line_indices]
+    tree = STRtree(lines)
+    splits = {}
+    for i, xy in enumerate(arc_ends):
+        if deadline is not None:
+            deadline.check(i)
+        point = Point(xy)
+        eps = max(1e-10, 8 * math.ulp(max(abs(xy[0]), abs(xy[1]))))
+        for index in tree.query(point, predicate="dwithin", distance=eps):
+            line = lines[index]
+            along = line.project(point)
+            if eps < along < line.length - eps:
+                splits.setdefault(index, {})[along] = xy
+    for index, cuts in splits.items():
+        a, b = lines[index].coords
+        linework[line_indices[index]] = LineString([a, *(cuts[k] for k in sorted(cuts)), b])
+
+
 def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None) -> List[ClosedPolygon]:
     """
     Build accurate part contours from a DXF drawing.
@@ -342,6 +365,7 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
     msp = drawing.modelspace()
 
     linework: List[LineString] = []
+    line_indices, arc_ends = [], []
     footprints: List[Tuple[str, BaseGeometry]] = []
     kind_by_handle: Dict[str, str] = {}
 
@@ -384,6 +408,10 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
             # later by the even-odd rule.
             linework.append(LineString(geometry.exterior.coords))
         elif geometry.geom_type == "LineString":
+            if entity.dxftype() == "LINE" and len(geometry.coords) == 2:
+                line_indices.append(len(linework))
+            elif entity.dxftype() == "ARC":
+                arc_ends.extend([geometry.coords[0], geometry.coords[-1]])
             linework.append(geometry)
         # Point geometries carry no contour; their footprint is enough.
 
@@ -396,6 +424,7 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
     # without perturbing edges that faces share (which `snap` would break).
     if deadline is not None:
         deadline.check()
+    _node_arc_ends_on_lines(linework, line_indices, arc_ends, deadline)
     merged_lines = set_precision(unary_union(linework), GRID_SIZE)
     noded = _join_free_ends(unary_union(merged_lines), deadline)
     if stats is None:

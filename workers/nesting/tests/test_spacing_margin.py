@@ -220,6 +220,7 @@ class TestUserMaxSpacing:
     def test_internal_max_below_margin_zero_is_a_real_lever(self):
         assert m.user_max_spacing(0.1, 0.12) == (0.0, True)
         assert m.user_max_spacing(0.12, 0.12) == (0.0, True)
+        assert m.user_max_spacing(0.1, 0.12, zero_margin=0.11) == (0.0, False)
 
     def test_internal_max_zero_nothing_fits(self):
         assert m.user_max_spacing(0, 0.12) == (0.0, False)

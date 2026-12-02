@@ -557,7 +557,7 @@ function widestGap(points, cx, cy) {
 }
 
 /** Le CIRCLE couvre le contour aplati sur un tour entier, sans grand méplat. */
-export function circleCoversRing(entity, ring, radialTolerance, minSagitta = 0.02) {
+export function circleCoversRing(entity, ring, radialTolerance, minSagitta = 0.1) {
     if (entity?.type !== 'CIRCLE' || entity.bad || !Array.isArray(ring) || ring.length < 3) return false
     const [cx, cy] = entity.c
     const r = entity.r

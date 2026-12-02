@@ -26,6 +26,18 @@ const green = { overlapFree: true, spacingOk: true, smallestGapMm: 0.1, verifySt
 const disk = (x, y, r = 10) => ({ x, y, r, holes: [] })
 
 describe('vérification des cercles DXF', () => {
+    it('détecte 0,005 mm de recouvrement sur un diamètre 17 importé à 0,1 mm', () => {
+        const coords = Array.from({ length: 22 }, (_, i) =>
+            [8.5 * Math.cos(2 * Math.PI * i / 21), 8.5 * Math.sin(2 * Math.PI * i / 21)])
+        const item = { coords, handles: ['A'] }
+        const transforms = [0, 16.995].map((x) =>
+            ({ item_id: 0, file_slug: 'r', handles: ['A'], angle: 0, x, y: 0 }))
+        const placed = placedCircularParts({ transforms }, new Map([['0', item]]),
+            entityIndexOf({ r: drawing(4, circleEntity('A', 0, 0, 8.5)) }), new Map())
+        expect(placed).toHaveLength(2)
+        expect(applyCircleVerification(green, [placed], 0).overlapFree).toBe(false)
+    })
+
     it('écarte le recouvrement exact de 0,07 mm même à espacement nul, sans attribuer un dépassement de tôle', () => {
         expect(applyCircleVerification(green, [[disk(0, 0), disk(19.93, 0)]], 0))
             .toMatchObject({ overlapFree: false, spacingOk: false, smallestGapMm: 0 })
