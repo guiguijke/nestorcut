@@ -15,6 +15,33 @@
 
 const TICKED_KEYS = (maxFill) => (Array.isArray(maxFill?.fiches) ? maxFill.fiches : [])
 
+// One rigid block has one item id. In older instances with an id per body,
+// a complete copy of the fiche requires one of EACH body.
+export function completeCardCopies(counts, ids) {
+    return ids.length ? ids.reduce((n, id) => Math.min(n, counts.get(id) || 0), Infinity) : 0
+}
+
+export function priorityScore(maxFill, report) {
+    const cards = maxFill?.fiches
+    if (maxFill?.exact || !report || !cards?.some(f => Number.isSafeInteger(f.priority) && f.priority > 0)) return null
+    const copies = new Map(report.fiches?.map(f => [f.slug, f.completeCopies]))
+    const totals = new Map()
+    for (const f of cards) {
+        const n = copies.get(f.slug)
+        if (!Number.isFinite(n)) return null
+        const rank = Number.isSafeInteger(f.priority) && f.priority > 0 ? f.priority : Infinity
+        totals.set(rank, (totals.get(rank) || 0) + n)
+    }
+    return [-(report.unplaced ?? (report.fixedIncomplete ? 1 : 0)), report.lots,
+        ...[...totals.keys()].sort((a, b) => a - b).map(rank => totals.get(rank))]
+}
+
+export function comparePriorityScores(a, b) {
+    if (!a || !b) return 0
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return b[i] - a[i]
+    return 0
+}
+
 /** Poses finales posées, par id de pièce (chaîne). */
 function placedById(layouts) {
     const counts = new Map()
@@ -49,7 +76,8 @@ export function maxFillCounts({ layouts, parts, maxFill, fixedIncomplete = false
             posees += n
             lots = Math.min(lots, Math.floor(n / proportion))
         }
-        return { slug: f.slug, proportion, posees, enPlus: 0, _ids: ids.length }
+        return { slug: f.slug, proportion, posees, enPlus: 0, _ids: ids.length,
+            ...(!maxFill.exact && ticked.some(card => card.priority > 0) ? { completeCopies: completeCardCopies(counts, ids) } : {}) }
     })
     if (!Number.isFinite(lots)) lots = 0
     for (const f of fiches) {

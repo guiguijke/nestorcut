@@ -15,7 +15,7 @@ import {
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf } from '../utils/dxfEntities.js'
 import { applyCircleVerification, placedCircularParts } from '../utils/circleVerification.js'
-import { maxFillRequested } from '../utils/maxFillReport.js'
+import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
 
 /** Contour d'une tôle importée (repère de la tôle : la tôle ENTIÈRE, la
@@ -490,14 +490,6 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             allAlternativesInvalid = true
             throw new Error('all_alternatives_invalid')
         }
-        const bestRaw = result.alternatives[0]
-        placed = normalizeLayouts(bestRaw?.solution)
-            .reduce((n, l) => n + (l.placed_items?.length || 0), 0)
-        if (payload?.maxFill) {
-            maxFillStats = maxFillRequested({
-                layouts: normalizeLayouts(bestRaw?.solution), parts: payload.parts, maxFill: payload.maxFill,
-            })
-        }
         // Index de chaque alternative rendue dans `result.alternatives` (une
         // alternative sans layout est sautée : jamais d'appariement par rang).
         const sourceIndex = []
@@ -512,7 +504,10 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             a, deliveredScore(a.report, result.alternatives[sourceIndex[i] ?? i]?.solution, payload),
         ]))
         const byStock = scores !== null && [...scores.values()].every(Boolean)
+        const priorities = new Map(alternatives.map(a => [a, priorityScore(payload.maxFill, a.report?.maxFill)]))
         const cmp = (x, y) => {
+            const byPriority = comparePriorityScores(priorities.get(x), priorities.get(y))
+            if (byPriority) return byPriority
             if (byStock) {
                 const d = compareStockScores(scores.get(x), scores.get(y))
                 if (d) return d
@@ -538,6 +533,12 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         // Avant, la grille BPP ajoutée en dernier et triée en tête portait le
         // `.job` de l'option moteur, et inversement.
         if (order.length) result.alternatives = order.map((i) => result.alternatives[i])
+        const bestRaw = result.alternatives[0]
+        const bestLayouts = normalizeLayouts(bestRaw?.solution)
+        placed = bestLayouts.reduce((n, l) => n + (l.placed_items?.length || 0), 0)
+        if (payload?.maxFill) {
+            maxFillStats = maxFillRequested({ layouts: bestLayouts, parts: payload.parts, maxFill: payload.maxFill })
+        }
         // `.job` SheetCam : les tôles de chaque rang tirées de SES containers
         // (repère réel, poses de SVG, DXF, CSV), indépendantes de la mutation
         // des layouts et du retour du worker. Restent dans le navigateur.

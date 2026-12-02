@@ -191,6 +191,38 @@ describe('report.maxFill par la chaîne de finalisation', () => {
     beforeEach(() => { vi.resetModules() })
     afterEach(() => { vi.clearAllMocks() })
 
+    it('à lots égaux la fiche P1 passe avant une direction avec davantage de matière P2', async () => {
+        const { assembleBrowserArtifacts } = await import('../composables/finalizeLocal')
+        const { assembleDirections, maxFillPlan, perCardCounts } = await import('../composables/localMaxFill')
+        const payload = await payloadOf({ files: [A({ maxFillPriority: 2 }), B({ maxFillPriority: 1 }), C()] })
+        const plan = maxFillPlan(payload)
+        const make = (bias, counts) => {
+            const alt = { bias, seed: 1, solution: { layouts: layoutsOf(payload, counts) } }
+            return { ...alt, maxFill: perCardCounts(alt, plan) }
+        }
+        // A fait 20 000 mm², B est une petite équerre. Les deux A supplémentaires
+        // du premier placement remplissent davantage la tôle que le B prioritaire.
+        const left = make('left', { A: 3, B: 2, C: 3 }), bottom = make('bottom', { A: 1, B: 3, C: 3 })
+        expect(assembleDirections(new Map([['left', left], ['bottom', bottom]]), plan).map(a => a.bias)).toEqual(['bottom', 'left'])
+        const out = await assembleBrowserArtifacts({ result: { problem: 'bpp', alternatives: [left, bottom] },
+            payload, sources: {}, jobSlug: 'priority', withPositions: false })
+        expect(out.alternatives.map(a => a.strategy)).toEqual(['bottom', 'left'])
+        expect(out.result.alternatives[0].bias).toBe('bottom')
+        expect(out.placed).toBe(7)
+        expect(out.maxFillStats).toMatchObject({ placed: 7, requested: 7 })
+    })
+
+    it('compte une fiche rigide une fois, y compris si un ancien payload déplie ses composants', async () => {
+        const { maxFillCounts } = await import('../utils/maxFillReport')
+        const copies = (ids, poses) => maxFillCounts({
+            layouts: [{ placed_items: poses.map(item_id => ({ item_id })) }],
+            parts: ids.map(id => ({ id, file_slug: 'bloc', count: 1, blockParts: [{}, {}] })),
+            maxFill: { fiches: [{ slug: 'bloc', priority: 1, proportion: 1, partIds: ids }] },
+        }).fiches[0].completeCopies
+        expect(copies([0], [0, 0])).toBe(2)
+        expect(copies([0, 1], [0, 0, 0, 1, 1])).toBe(2)
+    })
+
     async function finalized(payload, counts, altExtra = {}) {
         const { buildAlternativeArtifacts, toServerShapeAlternatives } = await import('../composables/localBridge')
         const result = {

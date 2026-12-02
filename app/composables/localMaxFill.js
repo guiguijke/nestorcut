@@ -52,6 +52,7 @@
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { packBlockRows } from './blockRowPacking.js'
 import { addCircleSurplus } from './circleTopUp.js'
+import { comparePriorityScores, completeCardCopies, priorityScore } from '../utils/maxFillReport.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
 
@@ -517,7 +518,8 @@ export function perCardCounts(alt, plan) {
         lots,
         fiches: plan.fiches.map((f) => {
             const posees = f.itemIds.reduce((n, id) => n + (counts.get(id) || 0), 0)
-            return { slug: f.slug, proportion: f.proportion, posees, enPlus: posees - lots * f.proportion * f.itemIds.length }
+            return { slug: f.slug, proportion: f.proportion, posees, enPlus: posees - lots * f.proportion * f.itemIds.length,
+                ...(plan.ranked ? { completeCopies: completeCardCopies(counts, f.itemIds) } : {}) }
         }),
     }
 }
@@ -802,8 +804,10 @@ export function mergeTopUp(baseAlt, topAlt, binMap) {
 }
 
 /** Propositions des sens dans l'ordre canonique left, bottom, balanced (piège 12). */
-export function assembleDirections(byBias) {
-    return DIR_ORDER.filter((b) => byBias.has(b)).map((b, rank) => ({ ...byBias.get(b), rank }))
+export function assembleDirections(byBias, maxFill) {
+    const alts = DIR_ORDER.filter(b => byBias.has(b)).map(b => byBias.get(b))
+    const scores = new Map(alts.map(alt => [alt, priorityScore(maxFill, alt.maxFill)]))
+    return alts.sort((a, b) => comparePriorityScores(scores.get(a), scores.get(b))).map((alt, rank) => ({ ...alt, rank }))
 }
 
 /** Image finale d'un meilleur résultat complet : `feasible: true` et `lots`. */
@@ -1188,13 +1192,8 @@ async function rankedTopUp(ctx, st, outcome) {
     }
     // A timed or heuristic search can miss poses that the initial search
     // found. Keep that valid baseline whenever it has the better rank vector.
-    const counts = placedCounts(alt)
-    for (const priority of ranks) {
-        const ids = groups.get(priority).flatMap(f => f.itemIds)
-        const difference = ids.reduce((n, id) => n + (counts.get(id) || 0) - (baseCounts.get(id) || 0), 0)
-        if (difference < 0) { alt = outcome.alt; break }
-        if (difference > 0) break
-    }
+    const score = candidate => priorityScore(plan, perCardCounts(candidate, plan))
+    if (comparePriorityScores(score(outcome.alt), score(alt)) < 0) alt = outcome.alt
     const finalCounts = placedCounts(alt)
     const added = [...plan.propById].reduce((n, [id, ratio]) => n + Math.max(0, (finalCounts.get(id) || 0) - lots * ratio), 0)
     return { ...outcome, alt, topUp: { status, added, ...(reason ? { reason } : {}) } }
@@ -1630,7 +1629,7 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         ok: true,
         result: {
             problem: payload?.problem ?? 'bpp',
-            alternatives: assembleDirections(byBias),
+            alternatives: assembleDirections(byBias, plan),
             ...(thin.length ? { thin_items: thin } : {}),
             maxFill: { exact: plan.exact, nUb: plan.nUb, ceilingHit: plan.ceilingHit, directions: summary },
         },
