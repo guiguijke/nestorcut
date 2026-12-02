@@ -1,5 +1,6 @@
 import { dxfUnitScale } from './dxfOrigin.js'
 import { circleCoversRing, readDxfEntities } from './dxfEntities.js'
+import { diskBoundary, sheetClearance } from './diskBoundary.js'
 
 // Coïncidence avec un anneau issu de l'import, dont les coordonnées peuvent
 // être arrondies. Seuls les centres et rayons de l'entité DXF sont mesurés.
@@ -33,6 +34,23 @@ function contourCircle(ring, entities, beforeReserve = null) {
         }
     }
     return null
+}
+
+/** Cross-check each certificate against the current DXF selection. A circular
+ * mark belonging to another outline must never establish the whole cut. */
+export function hasOnlyCertifiedDisks(container, certificates, partsById, entityIndex) {
+    const poses = container?.transforms
+    if (!certificates || !poses?.length || poses.length > 64) return false
+    return poses.every(t => {
+        const part = partsById.get(String(t.item_id)), expected = certificates[t.item_id]
+        if (!expected || !part || part.blockParts?.length || part.holes?.length
+            || part.file_slug !== t.file_slug || t.handles?.length !== 1 || part.handles?.length !== 1
+            || String(t.handles[0]) !== String(part.handles[0])) return false
+        const entities = entityIndex(t.file_slug)?.get(String(t.handles[0]).toUpperCase())
+        const e = entities?.[0]
+        return entities?.length === 1 && e?.type === 'CIRCLE' && !e.bad
+            && e.r === expected.r && e.c[0] === expected.x && e.c[1] === expected.y
+    })
 }
 
 /** Contours CIRCLE sélectionnés par les mêmes sources, poignées et poses que
@@ -94,6 +112,44 @@ function pairGap(a, b) {
     // inclusion peut être légitime. Le contrôle polygonal garde la main.
     if (!host.holes || host.holes.some((h) => !h)) return null
     return insideHole === -Infinity ? external : insideHole
+}
+
+// Polygonal verification subtracts a sagitta allowance. When the complete
+// sheet consists of exact solid CIRCLEs, their real cuts and the actual DXF
+// boundary give the gap directly, after all post-placement operations.
+export function measureSolidDiskSheet(report, circles, transformCount, sheetShape, requested) {
+    if (report?.verifyStatus !== 'measured' || report.shapeVerified !== true || report.insideSheet !== true
+        || report.overlapFree !== true || report.duplicatePoses !== 0 || report.partsOutsideOutline !== 0
+        || report.zonesChecked !== 0 || report.zoneViolations !== 0 || report.zoneClear === false
+        || 'edgeOk' in report || !Number.isFinite(report.smallestGapMm) || report.smallestGapMm < 0
+        || !Number.isFinite(requested) || requested < 0 || !Array.isArray(circles)
+        || circles.length !== transformCount || !circles.length || circles.length > 64
+        || circles.some(c => !c || !Array.isArray(c.holes) || c.holes.length
+            || ![c.x, c.y, c.r].every(Number.isFinite) || c.r <= 0)
+        || !sheetShape || sheetShape.inner?.length) return report
+    const sheet = diskBoundary(sheetShape)
+    if (!sheet) return report
+    let pair = Infinity, edge = Infinity, outside = 0
+    for (const [i, a] of circles.entries()) {
+        const clearance = sheetClearance(sheet, a.x, a.y) - a.r
+        edge = Math.min(edge, clearance)
+        if (clearance < -1e-9) outside++
+        for (let j = 0; j < i; j++) {
+            const b = circles[j]
+            pair = Math.min(pair, Math.hypot(a.x - b.x, a.y - b.y) - a.r - b.r)
+        }
+    }
+    const gap = Math.min(Math.max(0, pair), edge)
+    const rounded = value => Math.round(value * 1000) / 1000
+    return {
+        ...report,
+        smallestGapMm: rounded(gap), minDistToOutlineMm: rounded(edge),
+        insideSheet: edge >= -1e-9, overlapFree: pair >= -1e-9,
+        // These are analytic distances. Allow floating-point contact only;
+        // there is no polygonal approximation to subtract from the request.
+        spacingOk: Math.min(pair, edge) >= requested - 1e-9,
+        partsOutsideOutline: outside,
+    }
 }
 
 /** Abaisse l'écart rapporté sur preuve exacte. La mesure polygonale garde

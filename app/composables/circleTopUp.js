@@ -1,50 +1,12 @@
+import { diskBoundary, sheetClearance } from '../utils/diskBoundary.js'
+import { packCircleGridAndRing } from './roundSheetPacking.js'
+
 // Find empty disks on already opened sheets. At a sampled point the signed
 // clearance is 1-Lipschitz. Adding the half-diagonal bounds every centre in
 // that cell, even with holes, a concave outline or several disk diameters.
 const WORK_LIMIT = 2_000_000
 const PRECISION_MM = 0.02
 const EXPORT_ALLOWANCE_MM = 0.001
-
-function boundary(data) {
-    const rings = [data?.outer, ...(data?.inner || [])]
-    if (rings.some(r => !Array.isArray(r) || r.length < 3) || rings.reduce((n, r) => n + r.length, 0) > 4000) return null
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-    const edges = []
-    for (const [index, ring] of rings.entries()) {
-        const group = []
-        for (let i = 0; i < ring.length; i++) {
-            const [x, y] = ring[i], [u, v] = ring[(i + 1) % ring.length]
-            if (![x, y, u, v].every(Number.isFinite)) return null
-            if (!index) {
-                minX = Math.min(minX, x)
-                minY = Math.min(minY, y)
-                maxX = Math.max(maxX, x)
-                maxY = Math.max(maxY, y)
-            }
-            const dx = u - x, dy = v - y
-            if (dx || dy) group.push({ x, y, dx, dy, endY: v, inv: 1 / (dx * dx + dy * dy) })
-        }
-        if (group.length < 3) return null
-        edges.push(group)
-    }
-    return { edges, minX, minY, maxX, maxY, cost: edges.reduce((n, g) => n + g.length, 0) }
-}
-
-function sheetClearance(sheet, x, y) {
-    let allowed = true, nearestSquared = Infinity
-    for (const [index, ring] of sheet.edges.entries()) {
-        let inside = false
-        for (const e of ring) {
-            const u = x - e.x, v = y - e.y
-            const t = Math.max(0, Math.min(1, (u * e.dx + v * e.dy) * e.inv))
-            const a = u - t * e.dx, b = v - t * e.dy
-            nearestSquared = Math.min(nearestSquared, a * a + b * b)
-            if ((e.y > y) !== (e.endY > y) && u < v * e.dx / e.dy) inside = !inside
-        }
-        if (index ? inside : !inside) allowed = false
-    }
-    return (allowed ? 1 : -1) * Math.sqrt(nearestSquared)
-}
 
 // Keep the best tested feasible centre when the deterministic budget expires.
 function pocket(sheet, disks, margin, minimum, work) {
@@ -80,6 +42,48 @@ function rotatedCentre(circle, rotation) {
     return [c * circle.x - s * circle.y, s * circle.x + c * circle.y]
 }
 
+// Compete with the ordinary search only for one round, unblemished sheet.
+// The inscribed radius comes from the actual segments (not the nominal
+// diameter); the last pass checks each exact circle against those same edges.
+export function roundSheetCandidate(payload, plan) {
+    const shapes = payload.maxFill?.circles
+    const bins = payload.instance?.bins
+    if (!shapes || !plan.ranked || plan.exact || plan.fixed.size !== 1 || plan.fiches.length !== 2
+        || plan.fiches.some(f => f.itemIds.length !== 1) || bins?.length !== 1
+        || payload.edgeShift || payload.stockPriority || payload.meta || plan.blocks?.length) return null
+    const [bin] = bins
+    const data = bin.shape?.data
+    if (bin.stock !== 1 || bin.shape?.type !== 'polygon' || data?.outer?.length < 12
+        || data?.inner?.length || bin.zones?.length || bin.quality_zones?.length) return null
+    const sheet = diskBoundary(data)
+    if (!sheet) return null
+    const cx = (sheet.maxX + sheet.minX) / 2, cy = (sheet.maxY + sheet.minY) / 2
+    const radius = sheetClearance(sheet, cx, cy)
+    if (!(radius > 0) || data.outer.some(([x, y]) => Math.hypot(x - cx, y - cy) > 1.02 * radius)) return null
+    const [[coreId, count]] = plan.fixed
+    const [rim, filler] = plan.fiches.map(f => shapes[f.itemIds[0]]).sort((a, b) => b?.r - a?.r)
+    const core = shapes[coreId]
+    if (![core, rim, filler].every(c => c && [c.r, c.x, c.y, c.rotation].every(Number.isFinite) && c.r > 0)
+        || core.r <= rim.r || rim.r <= filler.r) return null
+    const gap = payload.requestedSpace ?? payload.engineConfig?.min_item_separation
+    if (!Number.isFinite(gap) || gap < 0) return null
+    const disks = packCircleGridAndRing({ radius, gap: gap + 2 * EXPORT_ALLOWANCE_MM, core, count, rim, filler })
+    if (!disks) return null
+    for (const [id, ratio] of plan.propById) if (disks.filter(d => d.id === id).length < ratio) return null
+    const placed = []
+    for (const [i, d] of disks.entries()) {
+        const x = cx + d.x, y = cy + d.y
+        if (sheetClearance(sheet, x, y) - d.r < gap + EXPORT_ALLOWANCE_MM) return null
+        for (let j = 0; j < i; j++) {
+            const p = disks[j]
+            if (Math.hypot(d.x - p.x, d.y - p.y) - p.r - d.r < gap + EXPORT_ALLOWANCE_MM) return null
+        }
+        const c = shapes[d.id], [dx, dy] = rotatedCentre(c, c.rotation)
+        placed.push({ item_id: c.id, transformation: { rotation: c.rotation, translation: [x - dx, y - dy] } })
+    }
+    return { container_id: bin.id, placed_items: placed }
+}
+
 /** Only surplus fiches can gain copies. The original transforms and fixed
  * counts stay intact. Coordinates are in the engine's frame, including an
  * already offset sheet edge and the original forbidden zones. */
@@ -111,7 +115,7 @@ export function addCircleSurplus(payload, alt, plan, room, eligible = plan.propB
     const layouts = original.map((layout, rank) => {
         const bin = payload.instance?.bins?.find(b => b.id === layout.container_id)
         if (!bin || !work.left || added >= room) return layout
-        const sheet = boundary(bin.shape?.data)
+        const sheet = diskBoundary(bin.shape?.data)
         if (!sheet) return layout
         const placements = []
         const disks = disksByLayout[rank]

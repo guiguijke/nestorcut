@@ -11,10 +11,11 @@ import {
     realSheetDims,
     edgeShiftOf,
     realStripExtent,
+    reportSheetShapes,
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf } from '../utils/dxfEntities.js'
-import { applyCircleVerification, placedCircularParts } from '../utils/circleVerification.js'
+import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
 
@@ -356,8 +357,18 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             const strategy = alt.bias || alt.strategy || 'engine'
             if (art?.report?.verify) {
                 const exactLayout = Boolean(payload?.touchingCircleLayouts)
-                const circles = art.containers.map((c) => placedCircularParts(c, partsById, entityIndex, circleShapes, reserves, exactLayout))
+                const certified = art.containers.length === 1 && !payload.edgeShift && !reserves.size
+                    && hasOnlyCertifiedDisks(art.containers[0], payload.maxFill?.circles, partsById, entityIndex)
+                const circles = art.containers.map((c) => placedCircularParts(c, partsById, entityIndex, circleShapes, reserves,
+                    exactLayout || certified))
                 art.report.verify = applyCircleVerification(art.report.verify, circles, requestedSpace)
+                if (certified) {
+                    const [container] = art.containers
+                    const shape = reportSheetShapes(payload, art.containers)?.[0]
+                    if (shape?.shape && !shape.engineShape) {
+                        art.report.verify = measureSolidDiskSheet(art.report.verify, circles[0], container.transforms.length, shape.shape, requestedSpace)
+                    }
+                }
                 if (exactLayout) art.report.verify = verifyTouchingCircleEdges(art.report.verify, circles, art.containers)
             }
             // Option GRILLE qui laisse hors des trous des pièces que le plan des

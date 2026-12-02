@@ -4,6 +4,38 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.34
+
+*FR*
+
+- Sur une tôle ronde sans défaut, le calcul sur votre appareil essaie un placement supplémentaire pour les disques de trois diamètres. Il tient compte des quantités demandées et des priorités de remplissage. Sur la configuration testée, 27 disques tiennent sur une seule tôle.
+- Pour ce placement, le rapport mesure le jeu entre les disques et jusqu’au bord de la tôle à partir des cercles de coupe du DXF et du contour vérifié de la tôle.
+
+*EN*
+
+- On a round sheet without defects, nesting on your device tries an additional layout for disks of three diameters. It respects the requested quantities and fill priorities. On the tested setup, 27 disks fit on one sheet.
+- For this layout, the report measures clearance between disks and to the sheet edge using the DXF cut circles and the verified sheet outline.
+
+*PT*
+
+- Em uma chapa redonda sem defeitos, o cálculo no seu dispositivo testa uma disposição adicional para discos de três diâmetros. Ele respeita as quantidades solicitadas e as prioridades de preenchimento. Na configuração testada, couberam 27 discos em uma única chapa.
+- Para essa disposição, o relatório mede a folga entre os discos e até a borda da chapa com base nos círculos de corte do DXF e no contorno verificado da chapa.
+
+*IT*
+
+- Su una lamiera rotonda senza difetti, il calcolo sul dispositivo prova una disposizione aggiuntiva per dischi di tre diametri. Rispetta le quantità richieste e le priorità di riempimento. Nella configurazione provata, su una sola lamiera trovano posto 27 dischi.
+- Per questa disposizione, il rapporto misura la distanza tra i dischi e dal bordo della lamiera usando i cerchi di taglio del DXF e il contorno verificato della lamiera.
+
+*DE*
+
+- Bei einem runden Blech ohne Fehlstellen prüft die Berechnung auf Ihrem Gerät eine zusätzliche Anordnung für Scheiben mit drei Durchmessern. Sie berücksichtigt die gewünschten Stückzahlen und die Prioritäten beim Auffüllen. Im getesteten Fall passen 27 Scheiben auf ein Blech.
+- Für diese Anordnung misst der Bericht die Abstände zwischen den Scheiben und zum Blechrand anhand der kreisförmigen Schnittkonturen in der DXF-Datei und der geprüften Blechkontur.
+
+*ES*
+
+- En una chapa redonda sin defectos, el cálculo en tu dispositivo prueba una distribución adicional para discos de tres diámetros. Respeta las cantidades solicitadas y las prioridades de llenado. En la configuración probada caben 27 discos en una sola chapa.
+- Para esta distribución, el informe mide la separación entre los discos y hasta el borde de la chapa a partir de los círculos de corte del DXF y del contorno verificado de la chapa.
+
 ## V0.9.33
 
 *FR*

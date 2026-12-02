@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { hydrateLocalItem } from '../composables/localHydrate'
-import { applyCircleVerification, placedCircularParts, verifyStoredCircles } from '../utils/circleVerification'
+import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts, verifyStoredCircles } from '../utils/circleVerification'
 import { entityIndexOf } from '../utils/dxfEntities'
 
 vi.mock('../composables/geometryClient', () => ({
@@ -24,6 +24,75 @@ const ring = (x, y, r) => Array.from({ length: 41 }, (_, i) => {
 })
 const green = { overlapFree: true, spacingOk: true, smallestGapMm: 0.1, verifyStatus: 'measured' }
 const disk = (x, y, r = 10) => ({ x, y, r, holes: [] })
+
+describe('écart physique d’une tôle de disques pleins', () => {
+    const stock = { outer: [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]] }
+    const conservative = { ...green, insideSheet: true, shapeVerified: true, spacingOk: false, smallestGapMm: 0.006,
+        partsOutsideOutline: 0, zoneViolations: 0, zonesChecked: 0, duplicatePoses: 0 }
+
+    it('mesure les cercles et le bord fini pour départager jeu réel et marge polygonale', () => {
+        const measure = (a, b) => measureSolidDiskSheet(conservative, [a, b], 2, stock, 0.1)
+        expect(measure(disk(20, 20), disk(40.102, 20)))
+            .toMatchObject({ spacingOk: true, smallestGapMm: 0.102, minDistToOutlineMm: 10 })
+        expect(measure(disk(20, 20), disk(40.075, 20)))
+            .toMatchObject({ spacingOk: false, overlapFree: true, smallestGapMm: 0.075 })
+        expect(measure(disk(20, 20), disk(40.095, 20)))
+            .toMatchObject({ spacingOk: false, smallestGapMm: 0.095 })
+        expect(measure(disk(10.075, 20), disk(40.102, 20)))
+            .toMatchObject({ spacingOk: false, smallestGapMm: 0.075, minDistToOutlineMm: 0.075 })
+        expect(measure(disk(9.95, 20), disk(40.102, 20)))
+            .toMatchObject({ spacingOk: false, insideSheet: false, partsOutsideOutline: 1, smallestGapMm: -0.05 })
+        expect(measure(disk(20, 20), disk(39.95, 20)))
+            .toMatchObject({ spacingOk: false, overlapFree: false, smallestGapMm: 0 })
+    })
+
+    it('garde le verdict précédent si les poses, la tôle ou les contrôles ne sont pas tous vérifiés', () => {
+        const circles = [disk(20, 30), disk(42, 30)]
+        for (const flags of [{ verifyStatus: 'skipped' }, { zoneViolations: 1 }, { duplicatePoses: 1 }, { shapeVerified: false },
+            { insideSheet: false }, { overlapFree: false }, { zonesChecked: 1 }, { edgeOk: false }]) {
+            const report = { ...conservative, ...flags }
+            expect(measureSolidDiskSheet(report, circles, 2, stock, 0.1)).toBe(report)
+        }
+        expect(measureSolidDiskSheet(conservative, circles, 3, stock, 0.1)).toBe(conservative)
+        expect(measureSolidDiskSheet(conservative, circles, 2, { ...stock, inner: [stock.outer] }, 0.1)).toBe(conservative)
+        expect(measureSolidDiskSheet(conservative, circles, 2, { ...stock, inner: {} }, 0.1)).toBe(conservative)
+        expect(measureSolidDiskSheet(conservative, circles, 2, { outer: [stock.outer[0], null, stock.outer[2]] }, 0.1)).toBe(conservative)
+        expect(measureSolidDiskSheet(conservative, [{ ...circles[0], holes: [null] }], 1, stock, 0.1)).toBe(conservative)
+    })
+
+    it('un cercle de repère associé à un contour et un certificat périmé ne représentent pas une pièce ronde', () => {
+        const index = entityIndexOf({ r: drawing(4, circleEntity('A', 1, 2, 2)) })
+        const certificate = { 0: { x: 1, y: 2, r: 2 } }
+        const matches = (handles, extra = {}, shapes = certificate, source = index) => hasOnlyCertifiedDisks(
+            { transforms: [{ item_id: 0, file_slug: 'r', handles }] }, shapes,
+            new Map([['0', { file_slug: 'r', handles, ...extra }]]), source)
+        expect(matches(['A'])).toBe(true)
+        expect(matches(['A', 'B'])).toBe(false)
+        expect(matches(['A'], { holes: [[]] })).toBe(false)
+        expect(matches(['A'], { blockParts: [{}] })).toBe(false)
+        expect(matches(['A'], {}, { 0: { x: 1, y: 2, r: 20 } })).toBe(false)
+        const sharedHandle = entityIndexOf({ r: drawing(4, circleEntity('A', 1, 2, 2), circleEntity('A', 0, 0, 15)) })
+        expect(matches(['A'], {}, certificate, sharedHandle)).toBe(false)
+    })
+
+    it('finalise les vrais CIRCLE sur leur tôle au jeu demandé de 0,1 mm', async () => {
+        const { geoComputeReport } = await import('../composables/geometryClient')
+        geoComputeReport.mockResolvedValueOnce({ per_sheet: [], totals: null,
+            verify: { ...conservative, spacingOk: true, smallestGapMm: 0.111 } })
+        const payload = {
+            problem: 'bpp', requestedSpace: 0.1, engineConfig: { min_item_separation: 0.205 },
+            instance: { bins: [{ id: 0, stock: 1, shape: { type: 'polygon', data: stock } }], items: [{ id: 0, demand: 2 }] },
+            parts: [{ id: 0, file_slug: 'r', handles: ['A'], coords: ring(0, 0, 10), count: 2 }],
+            shapedSheets: [{ id: 0, usableAreaMm2: 10000 }],
+            maxFill: { circles: { 0: { id: 0, x: 0, y: 0, r: 10, rotation: 0 } } },
+        }
+        const placed = [20, 40.102].map(x => ({ item_id: 0, transformation: { rotation: 0, translation: [x, 20] } }))
+        const artifacts = await assembleBrowserArtifacts({ result: { problem: 'bpp',
+            alternatives: [{ solution: { layouts: [{ container_id: 0, placed_items: placed }] } }] },
+            payload, sources: { r: drawing(4, circleEntity('A', 0, 0, 10)) }, jobSlug: 'actual-disk-spacing' })
+        expect(artifacts.alternatives[0].report).toMatchObject({ spacingOk: true, smallestGapMm: 0.102, minDistToOutlineMm: 10 })
+    })
+})
 
 describe('vérification des cercles DXF', () => {
     it('détecte 0,005 mm de recouvrement sur un diamètre 17 importé à 0,1 mm', () => {

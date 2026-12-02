@@ -51,7 +51,7 @@
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { packBlockRows } from './blockRowPacking.js'
-import { addCircleSurplus } from './circleTopUp.js'
+import { addCircleSurplus, roundSheetCandidate } from './circleTopUp.js'
 import { comparePriorityScores, completeCardCopies, priorityScore } from '../utils/maxFillReport.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
@@ -1302,7 +1302,17 @@ async function runDirection(ctx, bias) {
         dirSeed: deriveSeed(ctx.masterSeed, SEED_BASE + index),
     }
     const base = await chooseDirectionBase(ctx, st)
-    return base && ctx.plan.ranked ? rankedTopUp(ctx, st, base) : base
+    if (!ctx.plan.ranked) return base
+    const ordinary = base && await rankedTopUp(ctx, st, base)
+    if (!ctx.roundLayout || stopped(ctx)) return ordinary
+    const alt = { bias, seed: st.dirSeed.toString(), layout_count: 1, solution: { layouts: [ctx.roundLayout] } }
+    const candidate = perCardCounts(alt, ctx.plan)
+    if (!candidate.lots) return ordinary
+    if (ordinary && !ordinary.fixedIncomplete
+        && comparePriorityScores(priorityScore(ctx.plan, candidate), priorityScore(ctx.plan, perCardCounts(ordinary.alt, ctx.plan))) >= 0) return ordinary
+    st.log.push({ stage: 'roundSheet', lots: candidate.lots, pieces: placedTotal(alt) })
+    noteBest(ctx, st, alt, candidate.lots)
+    return rankedTopUp(ctx, st, deliverOf(st, alt, { status: 'none' }))
 }
 
 async function chooseDirectionBase(ctx, st) {
@@ -1315,7 +1325,7 @@ async function chooseDirectionBase(ctx, st) {
         }
         if (stopped(ctx)) return null
         if (rows) {
-            ctx.rowsFeasible = true
+            ctx.constructiveFeasible = true
             noteBest(ctx, st, rows.alt, rows.lots)
             st.rowsShown = true
             progress(ctx, st, rows.lots)
@@ -1424,7 +1434,7 @@ async function runSteps(ctx, st) {
         // Règle du 07/11 : une pièce qui ne tient nulle part arrête tout le calcul, pièce nommée.
         // Une autre direction a pu déjà placer chaque type dans une rangée
         // faisable. Le refus de cet essai ne peut alors invalider le job.
-        if (REFUSAL.test(r1.error) && !ctx.rowsFeasible) ctx.refusal = ctx.refusal || r1.error
+        if (REFUSAL.test(r1.error) && !ctx.constructiveFeasible) ctx.refusal = ctx.refusal || r1.error
         else ctx.errors.push(r1.error)
         return null
     }
@@ -1470,7 +1480,7 @@ async function runSteps(ctx, st) {
         const z = await zeroTrial(ctx)
         if (z.stop) return null
         if (!z.ok) {
-            if (REFUSAL.test(z.error) && !ctx.rowsFeasible) ctx.refusal = ctx.refusal || z.error
+            if (REFUSAL.test(z.error) && !ctx.constructiveFeasible) ctx.refusal = ctx.refusal || z.error
             else ctx.errors.push(z.error)
             return null
         }
@@ -1580,6 +1590,8 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         evalsBanked: 0, evalsLive: new Map(), evalsSent: 0,
         displayedLots: -Infinity, bestLots: new Map(), zero: null,
     }
+    ctx.roundLayout = roundSheetCandidate(payload, plan)
+    ctx.constructiveFeasible = Boolean(ctx.roundLayout)
     const outcomes = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
     // Annulation : lue avant la finalisation ; jamais de local-fail ensuite (le serveur a remboursé).
     if (ctx.cancelled || isCancelled()) return { ok: false, error: 'cancelled' }
