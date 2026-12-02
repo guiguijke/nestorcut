@@ -2,6 +2,7 @@
     <div class="subscription">
         <MainTitle :label="t('profile.subscription')" class="subscription__title" />
 
+        <BillingIntervalPicker v-if="annualAvailable && !isStripeActive && !isPastDue" v-model="selectedInterval" />
         <div v-if="isStripeActive" class="subscription__card">
             <div class="subscription__status">
                 <UiBadge tone="ok" dot>{{ statusLabel }}</UiBadge>
@@ -113,7 +114,7 @@
                 {{ t(ctxMessage.key, ctxMessage.params) }}
             </p>
             <div v-if="data?.plan" ref="unlimitedOfferEl" class="subscription__plan" tabindex="-1" data-testid="subscription-unlimited-offer">
-                <div class="subscription__plan-title">{{ data.plan.title || t('sub.monthlyPlan') }}</div>
+                <div class="subscription__plan-title">{{ data.plan.title || t('plans.tier.unlimited') }}</div>
                 <div class="subscription__price">
                     {{ formatPrice(data.plan.amount, data.plan.currency) }}
                     <span class="subscription__interval">/ {{ intervalLabel(data.plan.interval) }}</span>
@@ -133,7 +134,7 @@
                 <MainButton
                     v-if="!paidDisabled"
                     :label="unlimitedCta"
-                    :aria-label="offerButtonName(unlimitedCta, data.plan.title || t('sub.monthlyPlan'))"
+                    :aria-label="offerButtonName(unlimitedCta, data.plan.title || t('plans.tier.unlimited'))"
                     :theme="themeType.primary"
                     :size="sizeType.m"
                     :isDisable="isLoading"
@@ -153,7 +154,7 @@
                     {{ t('sub.cancelTrialNote') }}
                 </p>
             </div>
-            <div v-if="data?.plan && data?.privacyPlan" ref="proOfferEl" class="subscription__plan subscription__plan--pro" tabindex="-1" data-testid="subscription-pro-offer">
+            <div v-if="data?.privacyPlan" ref="proOfferEl" class="subscription__plan subscription__plan--pro" tabindex="-1" data-testid="subscription-pro-offer">
                 <div class="subscription__plan-title">{{ data.privacyPlan.title || t('sub.proPrivacy') }}</div>
                 <div class="subscription__price">
                     {{ formatPrice(data.privacyPlan.amount, data.privacyPlan.currency) }}
@@ -185,7 +186,7 @@
                     class="subscription__btn"
                 />
             </div>
-            <div v-if="!data?.plan" class="subscription__desc">
+            <div v-if="!data?.plan && !data?.privacyPlan" class="subscription__desc">
                 {{ t('sub.unavailable') }}
             </div>
         </div>
@@ -232,7 +233,19 @@ const paidDisabled = computed(() => flagOn(config.public.paidPlansDisabled))
 // O3 : phrase « ce résultat compte N tôles… » (cartes Free et past_due).
 const ctxMessage = computed(() => contextMessage(props.context))
 
-const { data, refresh } = await useFetch('/api/payment/subscription')
+const { data: catalog, refresh } = await useFetch('/api/payment/subscription')
+const selectedInterval = ref(props.context?.interval === 'year' ? 'year' : 'month')
+const annualAvailable = computed(() => Boolean(unref(catalog)?.plan?.annual || unref(catalog)?.privacyPlan?.annual))
+const billingInterval = computed(() => {
+    const info = unref(catalog)
+    return ['active', 'trialing', 'past_due', 'incomplete', 'unpaid'].includes(info?.subscriptionStatus)
+        ? info.billingInterval || 'month' : selectedInterval.value
+})
+const data = computed(() => {
+    const info = unref(catalog)
+    if (!info || billingInterval.value !== 'year') return info
+    return { ...info, plan: info.plan?.annual, privacyPlan: info.privacyPlan?.annual }
+})
 
 const isLoading = ref(false)
 const error = ref('')
@@ -312,7 +325,7 @@ const statusLabel = computed(() => {
 
 const formatPrice = (amount, currency) => formatPlanMoney(amount, currency, locale.value)
 // Le serveur rend l'intervalle brut (« month ») : traduit comme sur /plans.
-const intervalLabel = (interval) => (interval === 'month' ? t('plans.interval.month') : interval)
+const intervalLabel = (interval) => t(`plans.interval.${interval || 'month'}`)
 
 // Ce que fait le Checkout, dit AVANT le clic. Prix et devise viennent
 // du plan lu côté serveur ; la date = aujourd'hui + durée d'essai connue.
@@ -322,6 +335,7 @@ const termsFor = (plan) =>
         trialDays: plan?.trialDays,
         amount: plan?.amount,
         currency: plan?.currency,
+        interval: plan?.interval,
         now: new Date(),
         locale: locale.value,
     })
@@ -333,6 +347,7 @@ const upgradeTermsText = computed(() =>
         status: unref(data)?.subscriptionStatus,
         amount: unref(data)?.privacyPlan?.amount,
         currency: unref(data)?.privacyPlan?.currency,
+        interval: unref(data)?.privacyPlan?.interval,
         locale: locale.value,
     }),
 )
@@ -368,7 +383,7 @@ if (import.meta.client) {
 
 // Les statusMessage serveur sont des codes stables : traduits ici, repli
 // générique sinon.
-const SERVER_ERROR_CODES = ['subscription_exists', 'portal_unavailable', 'email_not_verified']
+const SERVER_ERROR_CODES = ['subscription_exists', 'portal_unavailable', 'email_not_verified', 'subscription_changed']
 const errorMessage = (err, fallbackKey) => {
     const code = err?.data?.statusMessage
     return SERVER_ERROR_CODES.includes(code) ? t(`sub.error.${code}`) : t(fallbackKey)
@@ -392,6 +407,7 @@ const startCheckout = async (tier, fallbackKey) => {
     const returnTo = checkoutReturnPath(props.context, route.path)
     try {
         const query = tier === 'privacy' ? { tier, returnTo } : { returnTo }
+        if (billingInterval.value === 'year') query.interval = 'year'
         const response = await $fetch('/api/payment/subscribe', { query })
         try {
             writeCheckoutIntent(window.sessionStorage, {
@@ -407,7 +423,7 @@ const startCheckout = async (tier, fallbackKey) => {
         trackEvent('checkout_start_error', { source, tier, code: checkoutErrorCode(err, SERVER_ERROR_CODES) })
         error.value = errorMessage(err, fallbackKey)
         isLoading.value = false
-        if (err?.data?.statusMessage === 'subscription_exists') await syncAfterExistingSubscription()
+        if (['subscription_exists', 'subscription_changed'].includes(err?.data?.statusMessage)) await syncAfterExistingSubscription()
     }
 }
 
@@ -440,7 +456,7 @@ const subscribePro = async () => {
     try {
         await $fetch('/api/payment/subscription/change', {
             method: 'POST',
-            body: { targetTier: 'privacy' },
+            body: { targetTier: 'privacy', interval: billingInterval.value, quotedPriceId: unref(data).privacyPlan.priceId },
         })
         await refresh()
         // Montée en Pro en place : le palier change (3 nestings parallèles,
@@ -450,7 +466,7 @@ const subscribePro = async () => {
     } catch (err) {
         error.value = errorMessage(err, 'sub.error.startPro')
         isLoading.value = false
-        if (err?.data?.statusMessage === 'subscription_exists') await syncAfterExistingSubscription()
+        if (['subscription_exists', 'subscription_changed'].includes(err?.data?.statusMessage)) await syncAfterExistingSubscription()
     }
 }
 

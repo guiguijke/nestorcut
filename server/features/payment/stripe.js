@@ -184,6 +184,7 @@ export function mapSubscription(subscription) {
         currentPeriodEnd: periodEnd ? new Date(periodEnd * 1000) : null,
         cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
         priceId: item?.price?.id || null,
+        interval: item?.price?.recurring?.interval || null,
         updatedAt: new Date(),
     }
 }
@@ -243,13 +244,20 @@ export async function deleteCustomer(customerId) {
  * customer (double billing).
  * @param {string} subscriptionId
  * @param {string} newPriceId
+ * @param {string} expectedInterval the billing period shown before confirmation
  * @returns {Promise<any>} the updated Stripe subscription object
  */
-export async function changeSubscriptionPrice(subscriptionId, newPriceId) {
+export async function changeSubscriptionPrice(subscriptionId, newPriceId, expectedInterval) {
     const subscription = await getSubscription(subscriptionId)
-    const itemId = subscription?.items?.data?.[0]?.id
+    const item = subscription?.items?.data?.[0]
+    const itemId = item?.id
     if (!itemId) {
         throw createError({ statusCode: 502, statusMessage: 'Subscription has no item to update' })
+    }
+    // A portal change can arrive before its webhook. An interval change can bill
+    // immediately in Stripe, whereas the upgrade confirmation promises proration.
+    if (item.price?.recurring?.interval !== expectedInterval || item.price.recurring.interval_count !== 1) {
+        throw createError({ statusCode: 409, statusMessage: 'subscription_changed' })
     }
     const params = new URLSearchParams()
     params.append('items[0][id]', itemId)

@@ -385,7 +385,7 @@
                                     >
                                 </td>
                                 <td class="px-3 py-1.5 text-right font-mono text-ink-200">
-                                    {{ fmtEur(s.planPriceEur) }}
+                                    {{ fmtEur(s.planPriceEur) }}{{ s.planPriceEur == null ? '' : s.interval === 'year' ? ' / an' : ' / mois' }}
                                 </td>
                                 <td class="px-3 py-1.5 text-ink-300">{{ fmtDate(s.currentPeriodEnd) }}</td>
                             </tr>
@@ -437,7 +437,7 @@
                         </div>
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-ink-400">Montant</span>
-                            <span class="font-mono text-ink-200">{{ fmtEur(s.planPriceEur) }}</span>
+                            <span class="font-mono text-ink-200">{{ fmtEur(s.planPriceEur) }}{{ s.planPriceEur == null ? '' : s.interval === 'year' ? ' / an' : ' / mois' }}</span>
                         </div>
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-ink-400">Fin de période</span>

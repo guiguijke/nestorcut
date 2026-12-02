@@ -99,6 +99,7 @@ import MainTitle from './MainTitle.vue'
 import { themeType } from '~~/constants/theme.constants'
 import { trackEvent } from '~/utils/track'
 import { flagOn } from '~/utils/runtimeFlag'
+import { upgradeTerms } from '~/utils/planBenefits'
 import { writeCheckoutIntent } from '~/utils/checkoutReturn'
 import { checkoutErrorCode } from '~/utils/buyCreditsContext'
 
@@ -135,6 +136,8 @@ const currentTier = computed(() => {
     return unref(data)?.isPrivacyTier ? 'privacy' : 'standard'
 })
 
+const billingInterval = computed(() => unref(data)?.billingInterval || 'month')
+const privacyOffer = computed(() => billingInterval.value === 'year' ? unref(data)?.privacyPlan?.annual : unref(data)?.privacyPlan)
 const privacyPlanTitle = computed(
     () => unref(data)?.privacyPlan?.title || t('sub.proPrivacy')
 )
@@ -148,7 +151,7 @@ const canUpgradeToPrivacy = computed(
     () => hasActiveSubscription.value
         && currentTier.value === 'standard'
         && !unref(data)?.cancelAtPeriodEnd
-        && Boolean(unref(data)?.privacyPlan)
+        && Boolean(privacyOffer.value)
         && !paidDisabled.value
 )
 const showDiscoverPlan = computed(
@@ -200,14 +203,17 @@ async function switchToFree() {
 
 async function switchToPrivacy() {
     if (loading.value) return
-    if (!window.confirm(t('account.toPrivacyConfirm', { plan: privacyPlanTitle.value }))) return
+    const plan = privacyOffer.value
+    if (!plan) return
+    const terms = upgradeTerms({ ...plan, status: unref(data)?.subscriptionStatus, locale: locale.value })
+    if (!window.confirm(`${t('account.toPrivacyConfirm', { plan: privacyPlanTitle.value })}\n\n${t(terms.key, terms.params)}`)) return
     loading.value = true
     error.value = ''
     notice.value = ''
     try {
         await $fetch(API_ROUTES.SUBSCRIPTION_CHANGE, {
             method: 'POST',
-            body: { targetTier: 'privacy' },
+            body: { targetTier: 'privacy', interval: billingInterval.value, quotedPriceId: plan.priceId },
         })
         notice.value = t('account.toPrivacyNotice', { plan: privacyPlanTitle.value })
         trackEvent('account_switch_privacy')

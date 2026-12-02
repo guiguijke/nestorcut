@@ -38,7 +38,7 @@ async function mountCard(info, { locale = 'fr', context = null, paidDisabled = f
     const view = await mountSfc(file('../components/Subscription.vue'), {
         props: { context },
         modules: { '~/utils/track': { trackEvent } },
-        components: { UiBadge: passthrough },
+        components: { UiBadge: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue') },
         globals: {
             useLocale: () => ({ locale: localeRef, t: (key, params) => translate(key, locale, params) }),
             useRuntimeConfig: () => ({ public: { paidPlansDisabled: paidDisabled } }),
@@ -130,7 +130,7 @@ async function mountPlans({ info, level = 'free', locale = 'fr', catalog = { sta
     const trackEvent = vi.fn()
     const view = await mountSfc(file('../pages/plans.vue'), {
         modules: { '~/utils/track': { trackEvent } },
-        components: { MainButton: file('../components/MainButton.vue'), LoginView: passthrough },
+        components: { MainButton: file('../components/MainButton.vue'), LoginView: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue') },
         globals: {
             definePageMeta: () => {},
             useLoginDialog: () => ref(false),
@@ -222,7 +222,7 @@ describe('suivi de la montée en Pro : compté après acceptation, jamais avant'
         const { view, trackEvent, $fetch } = await mountCard(serverInfo(), { confirm: true })
         await view.click(view.buttonNamed(dict('sub.upgradePro', 'fr')))
         expect(upgrades(trackEvent)).toHaveLength(1)
-        expect($fetch).toHaveBeenCalledWith('/api/payment/subscription/change', { method: 'POST', body: { targetTier: 'privacy' } })
+        expect($fetch).toHaveBeenCalledWith('/api/payment/subscription/change', { method: 'POST', body: { targetTier: 'privacy', interval: 'month', quotedPriceId: PRO.priceId } })
     })
 
     it('accès offert, sans confirmation (Checkout) : compté une fois', async () => {
@@ -374,5 +374,48 @@ describe('/plans et la fenêtre écrivent le montant de la même façon', () => 
     it('catalogue sans plan : le prix de repli prend aussi le format de la langue', async () => {
         const { view } = await mountPlans({ info: free, locale: 'fr', catalog: { standard: { available: false }, privacy: { available: false } } })
         expect(prices(view, 'cards__price').map((text) => text.slice(0, 4))).toEqual(['0 € ', '19 €', '39 €'])
+    })
+})
+
+describe('annual subscription purchase and upgrade', () => {
+    const std = { ...PLAN, annual: { ...PLAN, amount: 190, interval: 'year' } }
+    const pro = { ...PRO, annual: { ...PRO, amount: 390, interval: 'year' } }
+    const guest = serverInfo({ plan: std, privacyPlan: pro, subscriptionStatus: null })
+    const offers = { standard: { ...std, available: true, annual: { ...std.annual, available: true } },
+        privacy: { ...pro, available: true, annual: { ...pro.annual, available: true } } }
+
+    it('passes the chosen annual price from /plans into the dialog and Checkout', async () => {
+        const plans = await mountPlans({ info: guest, catalog: offers })
+        await plans.view.click(plans.view.buttonNamed('Annuel'))
+        expect(plans.view.text()).toMatch(/390\s*€\s*\/ an/)
+        await plans.view.click(plans.cards.pro)
+        const context = { source: 'plans', offer: 'privacy', interval: 'year' }
+        expect(plans.openBuyCredits).toHaveBeenCalledWith(context)
+        const { view, $fetch } = await mountCard(guest, { level: 'free', context })
+        expect(view.textOf(view.byTestId('subscription-terms-pro'))).toMatch(/390\s*€ par an/)
+        const button = view.byClass('subscription__btn').find(n => n.props['aria-label']?.includes(PRO.title))
+        await view.click(button)
+        expect($fetch).toHaveBeenCalledWith('/api/payment/subscribe', { query: { tier: 'privacy', returnTo: '/profile', interval: 'year' } })
+    })
+
+    it('changes the cadence inside the dialog and describes the annual charge after the trial', async () => {
+        const { view } = await mountCard({ ...guest, trialEligible: true }, { level: 'free' })
+        await view.click(view.buttonNamed('Annuel'))
+        expect(view.textOf(view.byTestId('subscription-terms'))).toMatch(/190\s*€ par an/)
+        await view.click(view.buttonNamed('Mensuel'))
+        expect(view.textOf(view.byTestId('subscription-terms'))).toMatch(/19\s*€ par mois/)
+    })
+
+    it('shows the annual in-place upgrade to an annual subscriber in every supported locale', async () => {
+        for (const locale of LOCALES) {
+            const { view, $fetch, confirm } = await mountCard({ ...guest, subscriptionStatus: 'active', billingInterval: 'year' }, { locale })
+            const text = view.textOf(view.byTestId('subscription-terms-upgrade'))
+            expect(text).toContain(fixedPart(dict('sub.terms.upgradeActiveAnnual', locale)))
+            expect(text).toContain('390')
+            expect(view.buttonNamed(dict('plans.billing.month', locale))).toBeNull()
+            await view.click(view.buttonNamed(dict('sub.upgradePro', locale)))
+            expect(confirm).toHaveBeenCalledOnce()
+            expect($fetch).toHaveBeenCalledWith('/api/payment/subscription/change', { method: 'POST', body: { targetTier: 'privacy', interval: 'year', quotedPriceId: pro.annual.priceId } })
+        }
     })
 })

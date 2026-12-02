@@ -108,6 +108,7 @@
 <script setup>
     import { sizeType } from '~~/constants/size.constants'
     import { themeType } from '~~/constants/theme.constants'
+    import { takeLoginOffer } from '~/utils/planLoginIntent'
     import { demoToPromote } from '~/utils/homeFresh'
     import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 
@@ -119,12 +120,17 @@
     })
 
     const router = useRouter()
+    const openBuyCredits = useBuyCreditsOpener()
 
     // O3 : le retour de Checkout (?subscriptionInternalId=…) n'est plus traité
     // ici mais par useCheckoutReturn, appelé depuis layouts/auth.vue — le
     // paiement ramène désormais sur le projet du résultat, pas toujours /home.
     onMounted(() => {
         trackEvent('page_view', { page: 'dashboard' })
+        try {
+            const offer = takeLoginOffer(window.sessionStorage)
+            if (offer) openBuyCredits(offer)
+        } catch { /* The visitor can still choose an offer from /plans. */ }
     })
 
     const { getters: authGetters } = authStore

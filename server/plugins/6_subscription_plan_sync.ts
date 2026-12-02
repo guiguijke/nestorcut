@@ -1,4 +1,5 @@
 import { connectDB } from '~~/server/db/mongo'
+import { annualLookupKeys, annualOffer } from '../features/payment/catalog'
 import { STRIPE_API_VERSION } from '../features/payment/stripe'
 
 /**
@@ -54,7 +55,20 @@ export default defineNitroPlugin(async () => {
             return
         }
 
+        const annualPrices = await $fetch<{ data: any[] }>('https://api.stripe.com/v1/prices', {
+            headers: { Authorization: `Bearer ${stripeSecretKey}`, 'Stripe-Version': STRIPE_API_VERSION },
+            query: {
+                active: 'true',
+                'lookup_keys[0]': annualLookupKeys.standard,
+                'lookup_keys[1]': annualLookupKeys.privacy,
+            },
+        }).catch(() => {
+            console.warn('[subscription-plan-sync] Annual price lookup unavailable; retaining previous annual offers.')
+            return null
+        })
+
         const db = await connectDB()
+        const plans = db.collection('subscription_plan')
         let standardClaimed = false
 
         for (const product of candidates) {
@@ -79,6 +93,9 @@ export default defineNitroPlugin(async () => {
                 })
             }
 
+            if (!priceData?.id || priceData.recurring?.interval !== 'month'
+                || priceData.recurring.interval_count !== 1 || priceData.active === false) continue
+
             const prices: Record<string, number> = {}
             if (priceData?.currency_options) {
                 for (const [currency, option] of Object.entries(priceData.currency_options)) {
@@ -98,6 +115,9 @@ export default defineNitroPlugin(async () => {
                     : `subscription:${priceData?.id}`
             if (tier === 'standard') standardClaimed = true
 
+            const previous = await plans.findOne({ id: docId })
+            const annual = annualPrices ? annualOffer(annualPrices.data, product.id, tier)
+                : previous?.productId === product.id ? previous.annual ?? null : null
             const plan = {
                 id: docId,
                 productId: product.id,
@@ -107,12 +127,22 @@ export default defineNitroPlugin(async () => {
                 description: product.description,
                 interval: priceData?.recurring?.interval || 'month',
                 prices,
+                annual,
                 updatedAt: new Date(),
             }
 
-            await db
-                .collection('subscription_plan')
-                .updateOne({ id: docId }, { $set: plan }, { upsert: true })
+            // Keep historical prices resolvable for webhooks, upgrades and active entitlements.
+            if (previous?.priceId && previous.priceId !== plan.priceId) {
+                const { _id, annual, ...old } = previous
+                const id = `subscription:price:${previous.priceId}`
+                await plans.updateOne({ id }, { $set: { ...old, id } }, { upsert: true })
+            }
+            if (plan.annual) {
+                const { annual, ...base } = plan
+                const id = `subscription:price:${annual.priceId}`
+                await plans.updateOne({ id }, { $set: { ...base, ...annual, id } }, { upsert: true })
+            }
+            await plans.updateOne({ id: docId }, { $set: plan }, { upsert: true })
 
             console.log(`[subscription-plan-sync] Synced ${tier} plan`, plan.priceId)
         }

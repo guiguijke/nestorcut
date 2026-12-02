@@ -1,3 +1,4 @@
+import { selectOffer, subscriptionInterval } from '~~/server/features/payment/catalog'
 import { connectDB } from '~~/server/db/mongo'
 import { getSubscriptionTier } from '~~/server/utils/entitlement'
 import {
@@ -64,10 +65,23 @@ export default defineEventHandler(async (event) => {
         const privacyPlan = await db
             .collection('subscription_plan')
             .findOne({ id: 'subscription:privacy' })
-        if (!privacyPlan?.priceId) {
+        const subscription = user.subscription
+        const subscribedPlan = subscription.interval || !subscription.priceId ? null
+            : await db.collection('subscription_plan').findOne({ priceId: subscription.priceId })
+        const interval = subscriptionInterval(subscription, subscribedPlan)
+        // Older clients could only quote a monthly upgrade. Require a fresh
+        // confirmation when the period changed in another tab or the portal.
+        if (interval !== (body.interval ?? 'month')) {
+            throw createError({ statusCode: 409, statusMessage: 'subscription_changed' })
+        }
+        const offer = selectOffer(privacyPlan, interval)
+        if (!offer?.priceId) {
             throw createError({ statusCode: 503, statusMessage: 'plan_unavailable' })
         }
-        updated = await changeSubscriptionPrice(subscriptionId, privacyPlan.priceId)
+        if (body.quotedPriceId && body.quotedPriceId !== offer.priceId) {
+            throw createError({ statusCode: 409, statusMessage: 'subscription_changed' })
+        }
+        updated = await changeSubscriptionPrice(subscriptionId, offer.priceId, interval)
     }
 
     const mapped = mapSubscription(updated)

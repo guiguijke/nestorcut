@@ -42,7 +42,7 @@ export default defineEventHandler(async (event) => {
                     as: 'plan',
                 },
             },
-            { $unwind: { path: '$plan', preserveNullAndEmptyArrays: true } },
+            { $set: { plan: { $first: '$plan' } } },
             {
                 $project: {
                     _id: 0,
@@ -56,6 +56,7 @@ export default defineEventHandler(async (event) => {
                     stripeSubscriptionId: '$subscription.stripeSubscriptionId',
                     tier: { $ifNull: ['$plan.tier', 'standard'] },
                     planName: '$plan.name',
+                    interval: { $ifNull: ['$plan.interval', 'month'] },
                     planPriceEur: {
                         $cond: {
                             if: { $ifNull: ['$plan.prices.eur', false] },
@@ -72,11 +73,9 @@ export default defineEventHandler(async (event) => {
     // ---- 2. KPIs ----
     const activeSubscribers = subscriptions.length
     // MRR = sum of monthly prices of PAYING (active, not trialing) subscriptions.
-    // The Pro (privacy) tier is monthly; if interval differs we still sum the
-    // stored price as an approximation.
     const mrr = subscriptions
         .filter((s: any) => PAYING_SUB_STATUSES.includes(s.status) && s.planPriceEur)
-        .reduce((sum: number, s: any) => sum + s.planPriceEur, 0)
+        .reduce((sum: number, s: any) => sum + s.planPriceEur / (s.interval === 'year' ? 12 : 1), 0)
 
     const trialing = subscriptions.filter((s: any) => s.status === 'trialing').length
     const privacyTier = subscriptions.filter((s: any) => s.tier === 'privacy').length

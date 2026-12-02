@@ -1,3 +1,4 @@
+import { rememberLoginOffer, takeLoginOffer } from '../utils/planLoginIntent'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -90,9 +91,9 @@ describe("avantages : une seule source pour /plans et la fenêtre d'abonnement",
         }
     })
 
-    it("« offre indisponible » ne dépend que du plan Unlimited : jamais sous une offre valide", () => {
+    it("« offre indisponible » apparaît quand aucun tarif ne peut être souscrit", () => {
         const sub = read('../components/Subscription.vue')
-        expect(sub).toMatch(/<div v-if="!data\?\.plan" class="subscription__desc">/)
+        expect(sub).toMatch(/<div v-if="!data\?\.plan && !data\?\.privacyPlan" class="subscription__desc">/)
         expect(sub).not.toMatch(/<div v-else class="subscription__desc">/)
         // La carte d'achat n'est jamais montrée à un abonné Stripe vivant.
         expect(sub).toContain('v-else-if="!isActive && !isPastDue"')
@@ -250,9 +251,27 @@ describe('signedInPlanCta : /plans connecté, matrice clic / destination', () =>
         const plans = read('../pages/plans.vue')
         expect(plans).toContain('signedInPlanCta')
         expect(plans).toContain('subscriptionStatus: info?.subscriptionStatus')
-        expect(plans).toContain("openBuyCredits({ source: 'plans', offer: tier.tierKey })")
+        expect(plans).toContain("openBuyCredits({ source: 'plans', offer: tier.tierKey")
         expect(read('../layouts/default.vue')).toContain('<BuyCreditsDialog')
         expect(plans).toContain("'/api/payment/subscription'")
         expect(plans).not.toContain("userIsSet ? t('plans.cta.manageInProfile')")
+    })
+})
+
+describe('offer selected before sign-in', () => {
+    const storage = () => {
+        const data = new Map()
+        return { setItem: (k, v) => data.set(k, v), getItem: (k) => data.get(k), removeItem: (k) => data.delete(k) }
+    }
+    it('restores a yearly offer once in the same tab, and expires a canceled sign-in', () => {
+        const tab = storage()
+        rememberLoginOffer(tab, 'privacy', 'year', 100)
+        expect(takeLoginOffer(tab, 101)).toEqual({ source: 'plans', offer: 'privacy', interval: 'year' })
+        expect(takeLoginOffer(tab, 102)).toBeNull()
+        rememberLoginOffer(tab, 'privacy', 'year', 100)
+        expect(takeLoginOffer(tab, 100 + 31 * 60_000)).toBeNull()
+        rememberLoginOffer(tab, 'privacy', 'year', 100)
+        rememberLoginOffer(tab, 'free', 'month', 101)
+        expect(takeLoginOffer(tab, 102)).toBeNull()
     })
 })

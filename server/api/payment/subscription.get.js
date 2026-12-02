@@ -1,7 +1,7 @@
 import { connectDB } from '~~/server/db/mongo'
 import { getCurrencyByCountry } from '~~/server/utils/currency'
 import { getEntitlement } from '~~/server/utils/entitlement'
-import { TRIAL_DAYS } from '~~/server/features/payment/const'
+import { displayOffer, selectOffer, subscriptionInterval } from '~~/server/features/payment/catalog'
 import { isTrialEligible } from '~~/server/features/payment/eligibility'
 
 export default defineEventHandler(async (event) => {
@@ -19,39 +19,28 @@ export default defineEventHandler(async (event) => {
 
     const entitlement = await getEntitlement(userId)
 
-    const mapPlan = (doc) => {
-        if (!doc) return null
-        // Fall back to whatever currency the price offers (not hard-coded usd)
-        // so EUR-only prices display correctly without a cf-ipcountry header.
-        const available = Object.keys(doc.prices || {})
-        const finalCurrency = doc.prices?.[currency] != null
-            ? currency
-            : available[0] || 'usd'
-        const amount = doc.prices?.[finalCurrency] ?? 0
-        return {
-            priceId: doc.priceId,
-            title: doc.title,
-            description: doc.description,
-            interval: doc.interval,
-            amount: amount / 100,
-            currency: finalCurrency,
-            trialDays: TRIAL_DAYS,
-        }
-    }
-
-    // Is the current subscription the privacy tier? (priceId match)
     const user = await db.collection('users').findOne(
         { id: userId },
         { projection: { subscription: 1, stripeCustomerId: 1 } }
     )
-    const isPrivacyTier = Boolean(
-        privacyPlan?.priceId && user?.subscription?.priceId === privacyPlan.priceId
-    )
-
+    const subscription = user?.subscription
+    const subscribedPlan = subscription?.priceId
+        ? await db.collection('subscription_plan').findOne({ priceId: subscription.priceId }) : null
+    const billingInterval = subscriptionInterval(subscription, subscribedPlan)
+    const mapPlan = (plan) => {
+        const format = (interval) => {
+            const offer = selectOffer(plan, interval)
+            const displayed = displayOffer(offer, currency)
+            return displayed && { ...displayed, priceId: offer.priceId }
+        }
+        const monthly = format('month')
+        return monthly && { ...monthly, annual: format('year') }
+    }
     return {
         plan: mapPlan(plan),
         privacyPlan: mapPlan(privacyPlan),
-        isPrivacyTier,
+        billingInterval,
+        isPrivacyTier: subscribedPlan?.tier === 'privacy' || Boolean(privacyPlan?.priceId && subscription?.priceId === privacyPlan.priceId),
         // Essai gratuit une seule fois : false dès qu'un abonnement a existé.
         trialEligible: isTrialEligible(user),
         // Portail de facturation : il faut un customer ET un abonnement.

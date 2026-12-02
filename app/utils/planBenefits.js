@@ -55,10 +55,10 @@ export function offerButtonName(label, offerName) {
  * aujourd'hui et le premier prélèvement tombe à la fin de l'essai, sauf
  * annulation avant.
  * @param {{ trialEligible: boolean, trialDays: number, amount: number,
- *   currency: string, now?: Date, locale?: string }} o
+ *   currency: string, interval?: string, now?: Date, locale?: string }} o
  * @returns {{ key: string, params: Record<string, string> }}
  */
-export function checkoutTerms({ trialEligible, trialDays, amount, currency, now = new Date(), locale = 'en' }) {
+export function checkoutTerms({ trialEligible, trialDays, amount, currency, interval = 'month', now = new Date(), locale = 'en' }) {
     const price = formatPlanMoney(amount, currency, locale)
     const days = Number(trialDays)
     if (trialEligible && Number.isFinite(days) && days > 0) {
@@ -68,9 +68,9 @@ export function checkoutTerms({ trialEligible, trialDays, amount, currency, now 
             month: 'long',
             day: 'numeric',
         })
-        return { key: 'sub.terms.trial', params: { zero: formatPlanMoney(0, currency, locale), price, date } }
+        return { key: interval === 'year' ? 'sub.terms.trialAnnual' : 'sub.terms.trial', params: { zero: formatPlanMoney(0, currency, locale), price, date } }
     }
-    return { key: 'sub.terms.noTrial', params: { price } }
+    return { key: interval === 'year' ? 'sub.terms.noTrialAnnual' : 'sub.terms.noTrial', params: { price } }
 }
 
 /**
@@ -82,11 +82,11 @@ export function checkoutTerms({ trialEligible, trialDays, amount, currency, now 
  * suit, ces phrases seraient fausses.
  * @returns {{ key: string, params: Record<string, string> }}
  */
-export function upgradeTerms({ status, amount, currency, locale = 'en' }) {
+export function upgradeTerms({ status, amount, currency, interval = 'month', locale = 'en' }) {
     const price = formatPlanMoney(amount, currency, locale)
     return status === 'trialing'
-        ? { key: 'sub.terms.upgradeTrial', params: { price } }
-        : { key: 'sub.terms.upgradeActive', params: { price } }
+        ? { key: interval === 'year' ? 'sub.terms.upgradeTrialAnnual' : 'sub.terms.upgradeTrial', params: { price } }
+        : { key: interval === 'year' ? 'sub.terms.upgradeActiveAnnual' : 'sub.terms.upgradeActive', params: { price } }
 }
 
 /**

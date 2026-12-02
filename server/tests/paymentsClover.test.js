@@ -9,7 +9,10 @@ import './helpers/h3Shims'
 const state = vi.hoisted(() => ({ db: null, abbyCalls: [] }))
 
 vi.mock('~~/server/db/mongo', () => ({ connectDB: async () => state.db }))
-vi.mock('../../admin/server/db/mongo', () => ({ connectDB: async () => state.db }))
+vi.mock('../../admin/server/db/mongo', () => ({
+    connectDB: async () => state.db,
+    COL: { users: 'users', subscriptionCheckouts: 'subscription_checkouts', paymentFailures: 'payment_failures' },
+}))
 vi.mock('../../admin/server/utils/auth', () => ({ requireAdmin: () => {} }))
 vi.mock('~~/server/features/accounting/abby', () => ({
     createIncomeEntry: vi.fn(async (e) => {
@@ -242,4 +245,43 @@ describe('stripe-health : comptabilité', () => {
         expect(res.accounting.recent[1]).toEqual({ stripeInvoiceId: 'in_2', status: 'processing', error: null, at: new Date(3) })
         expect(Object.keys(res.accounting.recent[0]).sort()).toEqual(['at', 'error', 'status', 'stripeInvoiceId'])
     })
+})
+
+describe('in-place upgrade against the current Stripe item', () => {
+    it.each(['month', 'year'])('keeps the existing %s item and defers proration', async (interval) => {
+        const { changeSubscriptionPrice } = await import('~~/server/features/payment/stripe')
+        fetchImpl = async () => ({ items: { data: [{ id: 'si_existing', price: { recurring: { interval, interval_count: 1 } } }] } })
+        await changeSubscriptionPrice('sub_original', 'price_pro', interval)
+        expect(fetchCalls.map(c => c.opts.method)).toEqual(['GET', 'POST'])
+        expect(Object.fromEntries(fetchCalls[1].opts.body)).toEqual({
+            'items[0][id]': 'si_existing', 'items[0][price]': 'price_pro', proration_behavior: 'create_prorations',
+        })
+    })
+    it('sends no update if the live billing interval differs from the quote', async () => {
+        const { changeSubscriptionPrice } = await import('~~/server/features/payment/stripe')
+        fetchImpl = async () => ({ items: { data: [{ id: 'si_existing', price: { recurring: { interval: 'year', interval_count: 1 } } }] } })
+        await expect(changeSubscriptionPrice('sub_original', 'price_pro_month', 'month')).rejects.toMatchObject({ statusCode: 409 })
+        expect(fetchCalls.map(c => c.opts.method)).toEqual(['GET'])
+    })
+})
+
+it('converts an annual subscription to monthly recurring revenue without counting trials or changing the invoiced amount', async () => {
+    const { default: overview } = await import('../../admin/server/api/payments/index.get')
+    const subscriptions = [
+        { status: 'active', interval: 'year', planPriceEur: 390, tier: 'privacy' },
+        { status: 'active', interval: 'month', planPriceEur: 19, tier: 'standard' },
+        { status: 'trialing', interval: 'year', planPriceEur: 190, tier: 'standard' },
+    ]
+    const emptyCursor = { sort() { return this }, limit() { return this }, toArray: async () => [] }
+    state.db = { collection: () => ({
+        aggregate: pipeline => {
+            const projection = pipeline.find(stage => stage.$project).$project
+            expect(projection.interval.$ifNull).toEqual(['$plan.interval', 'month'])
+            return { toArray: async () => subscriptions }
+        },
+        find: () => emptyCursor,
+    }) }
+    const result = await overview({})
+    expect(result.kpis).toMatchObject({ mrrEur: 51.5, activeSubscribers: 3, trialing: 1 })
+    expect(result.subscriptions[0].planPriceEur).toBe(390)
 })

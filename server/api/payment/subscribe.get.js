@@ -1,3 +1,4 @@
+import { selectOffer } from '~~/server/features/payment/catalog'
 import { connectDB } from '~~/server/db/mongo'
 import { generateRandomString } from '~~/server/utils/strings'
 import { getCurrencyByCountry } from '~~/server/utils/currency'
@@ -17,6 +18,10 @@ export default defineEventHandler(async (event) => {
     // useRuntimeConfig must be called with the event inside the handler —
     // at module top level there is no Nuxt context and baseUrl resolves to
     // undefined, which broke checkout with a malformed success_url.
+    const interval = getQuery(event)?.interval ?? 'month'
+    if (interval !== 'month' && interval !== 'year') {
+        throw createError({ statusCode: 400, statusMessage: 'invalid_billing_interval' })
+    }
     const baseUrl = useRuntimeConfig(event).public.baseUrl
 
     const db = await connectDB()
@@ -68,7 +73,7 @@ export default defineEventHandler(async (event) => {
     // vault); anything else falls back to the standard unlimited plan.
     const tier = getQuery(event)?.tier === 'privacy' ? 'privacy' : 'standard'
     const planDocId = tier === 'privacy' ? 'subscription:privacy' : 'subscription'
-    const plan = await db.collection('subscription_plan').findOne({ id: planDocId })
+    const plan = selectOffer(await db.collection('subscription_plan').findOne({ id: planDocId }), interval)
     if (!plan?.priceId) {
         throw createError({ statusCode: 503, statusMessage: 'Subscription plan not available' })
     }

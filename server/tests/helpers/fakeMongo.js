@@ -103,10 +103,18 @@ function makeCollection(docs) {
                 toArray: async () => matched,
             }
         },
-        async updateOne(filter, update) {
+        async updateOne(filter, update, options = {}) {
             calls.updateOne.push({ filter, update })
             const doc = docs.find((d) => matches(d, filter))
-            if (!doc) return { matchedCount: 0, modifiedCount: 0 }
+            if (!doc) {
+                if (options.upsert) {
+                    const inserted = { ...filter }
+                    applyUpdate(inserted, update)
+                    docs.push(inserted)
+                    return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 }
+                }
+                return { matchedCount: 0, modifiedCount: 0 }
+            }
             applyUpdate(doc, update)
             return { matchedCount: 1, modifiedCount: 1 }
         },

@@ -7,6 +7,7 @@
             </p>
         </section>
 
+        <BillingIntervalPicker v-if="annualAvailable && !subscriberInterval" v-model="selectedInterval" />
         <section class="plans__cards cards">
             <div
                 v-for="tier in tiers"
@@ -96,6 +97,7 @@ import {
     SUBSCRIPTION_PRICE_LABEL,
     PRO_PRICE_LABEL,
 } from '~~/shared/constants/payment.constants'
+import { rememberLoginOffer } from '~/utils/planLoginIntent'
 import { flagOn } from '~/utils/runtimeFlag'
 import { UNLIMITED_FEATURE_KEYS, PRO_FEATURE_KEYS, signedInPlanCta, offerButtonName, formatPlanMoney } from '~/utils/planBenefits'
 
@@ -188,6 +190,19 @@ watch(userIsSet, (isSet) => {
     if (isSet && import.meta.client) loadSubscriptionInfo()
 })
 
+const selectedInterval = ref('month')
+const annualAvailable = computed(() => Boolean(unref(plans)?.standard?.annual?.available || unref(plans)?.privacy?.annual?.available))
+const subscriberInterval = computed(() => {
+    const info = mountedOnClient.value && unref(subscriptionInfo)
+    return ['active', 'trialing', 'past_due', 'unpaid', 'incomplete'].includes(info?.subscriptionStatus)
+        ? info.billingInterval || 'month' : null
+})
+const billingInterval = computed(() => subscriberInterval.value || selectedInterval.value)
+function selectedOffer(tierKey) {
+    const plan = unref(plans)?.[tierKey]
+    return billingInterval.value === 'year' ? plan?.annual : plan
+}
+
 // Durée d'essai annoncée par le serveur pour l'offre de la carte (repli : la
 // constante partagée tant que le catalogue n'est pas lu).
 function trialDaysOf(tierKey) {
@@ -222,9 +237,9 @@ const formatPlanPrice = (plan) => {
 const fallbackPrice = (label) => formatPlanMoney(Number(label.replace(/\D/g, '')), 'eur', locale.value)
 
 const tiers = computed(() => {
-    const stdPlan = unref(plans)?.standard
+    const stdPlan = selectedOffer('standard')
     const stdAvailable = Boolean(stdPlan?.available)
-    const proPlan = unref(plans)?.privacy
+    const proPlan = selectedOffer('privacy')
     const proAvailable = Boolean(proPlan?.available)
     return [
         {
@@ -254,8 +269,8 @@ const tiers = computed(() => {
             name: t('plans.tier.unlimited'),
             tierKey: 'standard',
             // Live Stripe price when the sync worked, static label as fallback.
-            price: stdAvailable ? formatPlanPrice(stdPlan) : fallbackPrice(SUBSCRIPTION_PRICE_LABEL),
-            intervalLabel: t('plans.interval.month'),
+            price: stdAvailable ? formatPlanPrice(stdPlan) : billingInterval.value === 'year' ? '—' : fallbackPrice(SUBSCRIPTION_PRICE_LABEL),
+            intervalLabel: t(`plans.interval.${billingInterval.value}`),
             badge: t('plans.badge.popular'),
             badgeKind: 'accent',
             highlighted: true,
@@ -274,8 +289,8 @@ const tiers = computed(() => {
         {
             name: t('plans.tier.pro'),
             tierKey: 'privacy',
-            price: proAvailable ? formatPlanPrice(proPlan) : fallbackPrice(PRO_PRICE_LABEL),
-            intervalLabel: t('plans.interval.month'),
+            price: proAvailable ? formatPlanPrice(proPlan) : billingInterval.value === 'year' ? '—' : fallbackPrice(PRO_PRICE_LABEL),
+            intervalLabel: t(`plans.interval.${billingInterval.value}`),
             badge: t('plans.badge.compute'),
             badgeKind: 'pro',
             description: t('plans.pro.desc'),
@@ -323,10 +338,13 @@ function onTierClick(tier) {
     if (userIsSet.value) {
         const cta = ctaFor(tier)
         if (cta.disabled) return
-        if (cta.action === 'dialog') openBuyCredits({ source: 'plans', offer: tier.tierKey })
+        if (cta.action === 'dialog') openBuyCredits({ source: 'plans', offer: tier.tierKey, ...(billingInterval.value === 'year' ? { interval: 'year' } : {}) })
         else navigateTo('/profile')
         return
     }
+    try {
+        rememberLoginOffer(window.sessionStorage, tier.tierKey, billingInterval.value)
+    } catch { /* Login remains available when the browser blocks storage. */ }
     loginDialog.value = true
 }
 </script>
