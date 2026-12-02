@@ -92,8 +92,9 @@ fn layout_event(
     // C12 (audit 2026-09-03) : `bins` = NOMBRE de tôles (l'ancien champ
     // portait bin_cost, coût 10/tôle — l'UI affichait un « nombre » faux
     // dès que le coût par tôle ≠ 1) ; le coût part dans bin_cost.
+    let container_ids: Vec<_> = solution.layout_snapshots.values().map(|ls| ls.container.id).collect();
     format!(
-        "{{\"type\":\"layout\",\"worker\":{},\"stage\":\"bpp-search\",\"feasible\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"remnant\":{:.4},\"elapsed_ms\":{},\"items\":{},\"bias\":\"{}\"}}",
+        "{{\"type\":\"layout\",\"worker\":{},\"stage\":\"bpp-search\",\"feasible\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"remnant\":{:.4},\"elapsed_ms\":{},\"items\":{},\"container_ids\":{:?},\"bias\":\"{}\"}}",
         w,
         cost.unplaced == 0,
         solution.layout_snapshots.len(),
@@ -102,6 +103,7 @@ fn layout_event(
         cost.remnant,
         started.elapsed().as_millis(),
         items,
+        container_ids,
         bias.as_str()
     )
 }
@@ -538,8 +540,9 @@ fn ext_layout_event(run: &BpRun, started: &Instant) -> String {
         }
     }
     items.push(']');
+    let container_ids: Vec<_> = run.solution.layouts.iter().map(|layout| layout.container_id).collect();
     format!(
-        "{{\"type\":\"layout\",\"worker\":0,\"stage\":\"bpp-finish\",\"feasible\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"remnant\":{:.4},\"elapsed_ms\":{},\"items\":{},\"bias\":\"{}\"}}",
+        "{{\"type\":\"layout\",\"worker\":0,\"stage\":\"bpp-finish\",\"feasible\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"remnant\":{:.4},\"elapsed_ms\":{},\"items\":{},\"container_ids\":{:?},\"bias\":\"{}\"}}",
         run.cost.unplaced == 0,
         run.solution.layouts.len(),
         run.cost.bin_cost,
@@ -547,6 +550,7 @@ fn ext_layout_event(run: &BpRun, started: &Instant) -> String {
         run.cost.remnant,
         started.elapsed().as_millis(),
         items,
+        container_ids,
         run.bias.as_str()
     )
 }
@@ -1919,10 +1923,14 @@ mod live_frame_tests {
             .map(|it| it[1].as_u64().unwrap())
             .collect();
         let live_bins_field = last["bins"].as_u64().unwrap();
+        let frame_formats = last["container_ids"].clone();
         drop(guard);
 
         let sol = &out.alternatives[0]["solution"];
         let n_exported = sol["layouts"].as_array().unwrap().len() as u64;
+        let exported_formats: Vec<_> = sol["layouts"].as_array().unwrap().iter()
+            .map(|layout| layout["container_id"].clone()).collect();
+        assert_eq!(frame_formats, serde_json::Value::Array(exported_formats));
         assert_eq!(
             live_bins.len() as u64, n_exported,
             "indexes de tôle live == layouts exportés"

@@ -419,7 +419,7 @@ def _fill_one_batch(layouts, dst_i, src_i, items_by_id, bin_dims, space,
     src = layouts[src_i]
     sw, sh = bin_dims[dst["container_id"]]
     used = layout_aabb(dst, items_by_id)
-    if used is None:
+    if used is None and bands is None:
         return 0
     if free is None:
         free = _free_pis(src, items_by_id)
@@ -492,7 +492,8 @@ def _fill_one_batch(layouts, dst_i, src_i, items_by_id, bin_dims, space,
             # V18 : seules les transformations RÉELLEMENT modifiées
             # comptent (une fan re-posée à sa propre pose lattice n'a pas
             # bougé — le 2ᵉ appel comptait 422 « déplacées » sans mouvement).
-            if (abs(float(tr["rotation"]) - float(old_tr.get("rotation", 0.0))) > 1e-9
+            if (src is not dst
+                    or abs(float(tr["rotation"]) - float(old_tr.get("rotation", 0.0))) > 1e-9
                     or abs(float(tr["translation"][0])
                            - float(old_tr.get("translation", (0.0, 0.0))[0])) > 1e-9
                     or abs(float(tr["translation"][1])
@@ -802,7 +803,7 @@ def _tr_round(pi):
 
 
 def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
-                                  space, stats=None):
+                                  space, stats=None, new_bins=None):
     """W3 (vérif 2026-09-04) + X1 (vérif tour 4) : remplissage inter-tôles
     et compaction receveuse FUSIONNÉS. Pour chaque receveuse : ancre =
     hôtes + nichées (immobiles) ; candidates = libres de la receveuse
@@ -825,7 +826,10 @@ def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
     moved_total = 0
     merged_sheets = 0
     rollback_reason = None
-    for recv_i in range(len(layouts)):
+    receivers = range(len(layouts))
+    if new_bins is not None:
+        receivers = sorted(receivers, key=lambda i: layouts[i]["container_id"] in new_bins)
+    for recv_i in receivers:
         if recv_i == donor_i:
             continue
         recv = layouts[recv_i]
@@ -834,6 +838,14 @@ def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
         candidates = recv_free + donor_free
         if not candidates:
             continue
+        if new_bins is not None and len(recv_free) == len(recv.get("placed_items", [])):
+            moved = _relay_candidates_in_bands(layouts, recv_i, donor_free, items_by_id,
+                                               bin_dims, space, src_i=donor_i)
+            moved_total += moved
+            merged_sheets += bool(moved)
+            continue
+        keep_on_stock = (new_bins is not None and recv["container_id"] not in new_bins
+                         and donor["container_id"] in new_bins)
         recv_before_count = len(recv.get("placed_items", []))
         snap_recv = copy.deepcopy(recv.get("placed_items", []))
         snap_donor = copy.deepcopy(donor.get("placed_items", []))
@@ -914,12 +926,13 @@ def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
 
             for pi in remaining_recv:
                 pi["transformation"] = saved_poses[id(pi)]
-                donor["placed_items"].append(pi)
-                if _validate_batch([pi], donor, items_by_id, sw_d2, sh_d2, space):
-                    ok_donor += 1
-                    continue
-                donor["placed_items"] = [x for x in donor.get("placed_items", [])
-                                         if x is not pi]
+                if not keep_on_stock:
+                    donor["placed_items"].append(pi)
+                    if _validate_batch([pi], donor, items_by_id, sw_d2, sh_d2, space):
+                        ok_donor += 1
+                        continue
+                    donor["placed_items"] = [x for x in donor.get("placed_items", [])
+                                             if x is not pi]
                 recv["placed_items"].append(pi)
                 if _validate_batch([pi], recv, items_by_id, sw_r2, sh_r2, space):
                     ok_recv += 1
@@ -982,7 +995,7 @@ def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
             # toutes les fans sans pose d'origine valide.
             if recv_failed:
                 still = []
-                for dst_i in (recv_i, donor_i):
+                for dst_i in ((recv_i,) if keep_on_stock else (recv_i, donor_i)):
                     if not recv_failed:
                         break
                     placed_n = _fill_one_batch(
@@ -1060,7 +1073,7 @@ def _merge_fill_compact_receivers(layouts, donor_i, items_by_id, bin_dims,
 
 
 def _relay_candidates_in_bands(layouts, recv_i, candidates, items_by_id,
-                              bin_dims, space):
+                              bin_dims, space, src_i=None):
     """Relais W3 : pose les candidates au lattice dans les bandes autour de
     l'ancre de la receveuse (gravité −X, recalculées à chaque batch).
     Ne restaure RIEN (l'appelant répartit les non-posées). Retourne les
@@ -1075,7 +1088,7 @@ def _relay_candidates_in_bands(layouts, recv_i, candidates, items_by_id,
             break
         bl = residual_bands(used, sw, sh, space)
         bl.sort(key=lambda b: (b["rect"][0], -b["area"]))
-        n = _fill_one_batch(layouts, recv_i, recv_i, items_by_id,
+        n = _fill_one_batch(layouts, recv_i, recv_i if src_i is None else src_i, items_by_id,
                             bin_dims, space, free=remaining, bands=bl,
                             min_poses=2)
         if not n:
@@ -1250,7 +1263,38 @@ def _exact_overlap_area(layouts, items_by_id, only=None):
     return total
 
 
-def fill_residual_bands(layouts, input_items, bin_dims, space, stats=None):
+def _fill_unused_stock(layouts, items_by_id, bin_dims, space, new_bins, stock_limits):
+    """Only material already placed on new sheets can open another stock sheet."""
+    donor_ids = [i for i, layout in enumerate(layouts) if layout["container_id"] in new_bins]
+    moved = 0
+    for eid, count in stock_limits.items():
+        used = sum(layout["container_id"] == eid and bool(layout["placed_items"]) for layout in layouts)
+        sw, sh = bin_dims[eid]
+        if sw <= 2 * space or sh <= 2 * space:
+            continue
+        for _ in range(count - used):
+            dst_i = len(layouts)
+            layouts.append({"container_id": eid, "placed_items": []})
+            for src_i in donor_ids:
+                free = _free_pis(layouts[src_i], items_by_id)
+                if not free:
+                    continue
+                if not layouts[dst_i]["placed_items"]:
+                    band = {"rect": (space, space, sw - space, sh - space), "axis": "x"}
+                    moved += _fill_one_batch(layouts, dst_i, src_i, items_by_id, bin_dims,
+                                             space, free=free, bands=[band], min_poses=1)
+                    free = _free_pis(layouts[src_i], items_by_id)
+                if free:
+                    moved += _relay_candidates_in_bands(layouts, dst_i, free, items_by_id,
+                                                        bin_dims, space, src_i=src_i)
+            if not layouts[dst_i]["placed_items"]:
+                layouts.pop()
+                break
+    return moved
+
+
+def fill_residual_bands(layouts, input_items, bin_dims, space, stats=None, new_bins=None,
+                        stock_limits=None):
     """Mutate layouts in place. Retourne le nombre de pièces déplacées
     (0 = no-op). Voir le module docstring pour le contrat complet.
 
@@ -1278,7 +1322,7 @@ def fill_residual_bands(layouts, input_items, bin_dims, space, stats=None):
     stats.setdefault("residualRounds", 0)
     stats.setdefault("compactRollback", False)
     stats.setdefault("errors", [])
-    if not layouts or len(layouts) < 2:
+    if not layouts or (len(layouts) < 2 and not stock_limits):
         return 0
     items_by_id = {i["id"]: i for i in input_items}
     if any(pi["item_id"] not in items_by_id
@@ -1337,14 +1381,19 @@ def fill_residual_bands(layouts, input_items, bin_dims, space, stats=None):
 
         stats.setdefault("perPass", {})
         ratios = [_fill_ratio(l, items_by_id, bin_dims) for l in layouts]
-        donor_i = min(range(len(layouts)), key=lambda i: (ratios[i], -i))
+        donors = [i for i, layout in enumerate(layouts)
+                  if new_bins is not None and layout["container_id"] in new_bins]
+        donor_i = min(donors or range(len(layouts)), key=lambda i: (ratios[i], -i))
         # W3 (plan correctif 2, étape B) : remplissage inter-tôles et
         # compaction receveuse FUSIONNÉS — candidates = libres de la
         # receveuse + libres de la DONNEUSE, AVANT la compaction donneuse
         # (l'ancienne séquence laissait les bandes jugées pleines par le
         # remplissage partiel : à space 2, 0 fan transférée).
         _n_merge = _merge_fill_compact_receivers(
-            layouts, donor_i, items_by_id, bin_dims, space, stats=stats)
+            layouts, donor_i, items_by_id, bin_dims, space, stats=stats, new_bins=new_bins)
+        if donors and stock_limits:
+            _n_merge += _fill_unused_stock(layouts, items_by_id, bin_dims, space,
+                                           new_bins, stock_limits)
         moved += _n_merge
         stats["perPass"]["merge"] = {"moved": _n_merge,
                                      "frontX": _fronts(layouts)}

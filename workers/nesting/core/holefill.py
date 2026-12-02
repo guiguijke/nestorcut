@@ -925,7 +925,8 @@ def measured_density(items, input_items, sheets, bin_dims=None):
     return parts_area / sheet_area if sheet_area > 0 else None
 
 
-def decorate_live_items(items, input_items, space, meta=None, apply_fill=True, sheets=None):
+def decorate_live_items(items, input_items, space, meta=None, apply_fill=True, sheets=None,
+                        bin_dims=None):
     """Clone a live item list, attach J-085 fillers, then optional post-pass.
 
     Returns (items, stats) with holesFilled and measured density so the
@@ -986,5 +987,5 @@ def decorate_live_items(items, input_items, space, meta=None, apply_fill=True, s
                 out.append([pi.get("item_id"), bin_i, rot, tr[0], tr[1]])
             else:
                 out.append([pi.get("item_id"), rot, tr[0], tr[1]])
-    density = measured_density(out, input_items, sheets)
+    density = measured_density(out, input_items, sheets, bin_dims=bin_dims)
     return out, {"holesFilled": added + recovered, "density": density}

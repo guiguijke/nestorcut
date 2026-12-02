@@ -6,7 +6,6 @@ import io
 from pathlib import Path
 from worker_common.mongo import db, get_bucket
 from core.nesting_input_builder import (
-    build_bin,
     build_bpp_instance,
     build_engine_config,
     build_item,
@@ -21,9 +20,11 @@ from core.engine import (EngineCancelled, EngineError,
                          parse_item_unplaceable,
                          run_engine, thin_parts)
 from core.edge import (EdgeCtx, EdgeRefusal, edge_engine_sheets, edge_request_of,
-                       edge_shift_mm, edge_too_large_detail, js_deterministic_seed, js_round,
+                       edge_shift_mm, edge_too_large_detail, js_deterministic_seed,
                        sheet_frame_of)
 from core.holed_polygons import channel_width_for_space, channels_usable, open_holes_with_channels
+from core.sheet_stock import (effective_sheets, ordered_layouts, prioritize_alternatives,
+                             sheet_bins, solve_stock_variants, tag_and_score)
 from core.placement import ResultContainer, Transform, parse_result_containers
 from core.metrics import (
     compute_used_sheet_share,
@@ -659,6 +660,8 @@ def _nesting_process_impl(doc):
             "count": params.get("sheetCount"),
         }]
 
+    sheets = effective_sheets(sheets)
+
     # Time budget (wall-clock cap) and number of alternatives are set
     # server-side at enqueue time based on the owner's tier
     # (params.timeBudgetSec / params.alternativesCount). Defaults cover jobs
@@ -791,40 +794,9 @@ def _nesting_process_impl(doc):
     # Tôles que le MOTEUR reçoit (décalées à distance au bord réglée, sinon
     # les vraies tôles) : bins, dimensions et coûts les lisent ; `sheets` (les
     # vraies) ne sert qu'aux messages et au repère réel.
-    bin_dims = {}
-    bins = []
-    # C13 (audit 2026-09-03) : jagua exige des ids CONSECUTIFS — une tôle
-    # `count: 0` au milieu de la liste cassait l'import (« consecutive
-    # IDs », opaque). Les formats vides sont FILTRÉS ; container_map_back
-    # mappe id moteur → id de format d'origine (coûts, dimensions, grille) —
-    # jamais appliqué aux container_id des tôles, qui sont des rangs 1..N
-    # (bin_dims reste indexé par l'id FORMAT).
-    container_map_back = {}
-    for bin_id, sheet in enumerate(engine_sheets):
-        sheet_width = float(sheet.get("width"))
-        sheet_height = float(sheet.get("height"))
-        sheet_stock = int(sheet.get("count"))
-        bin_dims[bin_id] = (sheet_width, sheet_height)
-        if sheet_stock <= 0:
-            continue
-        container_map_back[len(bins)] = bin_id
-        bins.append(build_bin(len(bins), sheet_stock, sheet_width, sheet_height))
-    # V11 (vérif 2026-09-04, décision propriétaire) : coût d'une tôle ∝ sa
-    # SURFACE (entier : surface / plus petite surface × 100) — l'objectif
-    # « moins de plaques » devient « moins de matière », ce qu'un atelier
-    # attend ; à l'ouverture du bin, min(cost, loss) choisit ainsi la plus
-    # PETITE tôle qui admet l'item (et non le plus grand format).
-    areas = []
-    for sheet in engine_sheets:
-        areas.append(float(sheet.get("width")) * float(sheet.get("height")))
-    active_areas = [areas[fmt] for eng, fmt in sorted(container_map_back.items())]
-    if active_areas:
-        min_area = min(active_areas)
-        for b, area in zip(bins, active_areas):
-            # Bord réglé : arrondi comme Math.round du navigateur (demi vers le
-            # haut) ; sans bord, l'arrondi d'avant (pair) est gardé tel quel.
-            ratio = area / min_area * 100
-            b["cost"] = max(1, js_round(ratio) if edge_shift != 0 else round(ratio))
+    bin_dims = {i: (float(row["width"]), float(row["height"]))
+                for i, row in enumerate(engine_sheets)}
+    bins, container_map_back, new_bins = sheet_bins(sheets, engine_sheets, edge_shift)
     # bin_dims_engine : clés = ids MOTEUR (0..len(bins)-1), valeurs = dims
     # du format d'origine (identité quand aucun format n'est filtré).
     bin_dims_engine = {
@@ -1134,7 +1106,7 @@ def _nesting_process_impl(doc):
     _heartbeat_thread.start()
 
     # ------------------------------------------------------------------
-    # Solve: ONE call to the nest-engine Rust binary.
+    # Mixed stock can share the native walks across two stock cost recipes.
     #   - SPP (single strip = ONE sheet, min used length = max offcut) only
     #     when every requested part plausibly fits on a single sheet;
     #   - otherwise BPP (min sheets over the declared stock) — even with a
@@ -1143,7 +1115,8 @@ def _nesting_process_impl(doc):
     # ------------------------------------------------------------------
     SPP_MAX_AREA_RATIO = float(os.environ.get("NEST_SPP_MAX_AREA_RATIO", "0.80"))
     single_sheet_area = (bin_dims[0][0] * bin_dims[0][1]) if bins else 0.0
-    total_stock = sum(int(s.get("count") or 1) for s in sheets)
+    total_stock = (sum(b["stock"] for b in bins) if new_bins is not None
+                   else sum(int(s.get("count") or 1) for s in sheets))
     # SPP cannot span sheets. Stock count > 1 is BPP — sauf –X / left seul
     # (l'utilisateur demande une bande, pas un remplissage de stock).
     dirs = params.get("directions") or []
@@ -1163,7 +1136,8 @@ def _nesting_process_impl(doc):
     cap_parts = [{"coords": it["coords"], "count": it.get("count") or 0}
                  for it in input_items]
     cap_sheets = [{"width": s.get("width"), "height": s.get("height"),
-                   "count": int(s.get("count") or 1)} for s in engine_sheets]
+                   "count": int(s["count"] if new_bins is not None else (s.get("count") or 1))}
+                  for s in engine_sheets]
     _cap = _capacity_report(cap_parts, cap_sheets, space)
     if _cap and edge_shift == 0:
         # Sortie : l'espacement max suggéré se dit en espacement DEMANDÉ.
@@ -1218,6 +1192,7 @@ def _nesting_process_impl(doc):
                           for it in input_items)
     is_spp = (
         len(bins) == 1
+        and (new_bins is None or len(sheets) == 1)
         and single_sheet_area > 0
         and total_inflated <= single_sheet_area * SPP_MAX_AREA_RATIO
         and (total_stock == 1 or left_only)
@@ -1460,13 +1435,12 @@ def _nesting_process_impl(doc):
                         # chaque conteneur moteur.
                         **({"requestedEdge": requested_edge,
                             "edgeShift": edge_shift,
-                            "sheetFrames": sheet_frames,
-                            # Formats vides filtrés : id moteur -> id de format
-                            # (comme le constructeur navigateur, V15).
-                            **({"containerMapBack": [[eid, fid] for eid, fid
-                                                     in sorted(container_map_back.items())]}
-                               if len(container_map_back) != len(sheets) else {})}
-                           if edge_shift != 0 else {}),
+                            "sheetFrames": sheet_frames} if edge_shift != 0 else {}),
+                        **({"containerMapBack": list(map(list, container_map_back.items()))}
+                           if (edge_shift or new_bins is not None)
+                           and list(container_map_back.values()) != list(range(len(sheets))) else {}),
+                        **({"stockPriority": {"unlimitedBins": sorted(new_bins)}}
+                           if new_bins is not None else {}),
                         # D7 (audit 2026-09-03) : gate de trou identique au
                         # serveur — le navigateur remplissait les trous sur
                         # un payload préparé trous fermés (space > 2,4 :
@@ -1537,6 +1511,19 @@ def _nesting_process_impl(doc):
                 p for s, p in zip(sheets, sheet_pairs)
                 if int(s.get("count") or 0) > 0
             ] or sheet_pairs
+            live_dims = None
+            if new_bins is not None and not is_spp:
+                # The second value in a placement is a sheet ordinal, not a format ID.
+                # Old binaries cannot identify a mixed-format search frame.
+                ids = event.get("container_ids")
+                if not isinstance(ids, list) or any(eid not in container_map_back for eid in ids):
+                    return
+                order = sorted(range(len(ids)), key=lambda rank: ids[rank] in new_bins)
+                rank_of = {old: rank for rank, old in enumerate(order)}
+                sheet_pairs = [sheet_pairs[container_map_back[ids[old]]] for old in order]
+                density_pairs = sheet_pairs
+                live_dims = dict(enumerate(sheet_pairs))
+                items = [[pi[0], rank_of[pi[1]], *pi[2:]] for pi in items]
             holes_filled = 0
             # Même sans meta ni trous, on repasse par decorate_live_items :
             # il ne fait alors que mesurer la densité (aire des pièces /
@@ -1556,6 +1543,7 @@ def _nesting_process_impl(doc):
                     meta=meta,
                     apply_fill=False,
                     sheets=density_pairs,
+                    bin_dims=live_dims,
                 )
                 holes_filled = live_stats.get("holesFilled") or 0
                 if live_stats.get("density") is not None:
@@ -1673,11 +1661,27 @@ def _nesting_process_impl(doc):
 
     try:
         _live_decorator.start()
-        engine_alternatives = [exact_circles] if exact_circles else run_engine(
-            solve_instance, engine_config, problem_type, on_event=_on_engine_event,
-            should_cancel=should_cancel,
-            rayon_threads=rayon_threads,
-        )
+        solve_started = _time.monotonic()
+
+        def solve(inst, config, worker_offset=0):
+            elapsed_offset = int(_time.monotonic() - solve_started)
+
+            def on_variant_event(event):
+                event = dict(event)
+                if event.get("worker") is not None:
+                    event["worker"] += worker_offset
+                if event.get("elapsed_sec") is not None:
+                    event["elapsed_sec"] += elapsed_offset
+                if event.get("elapsed_ms") is not None:
+                    event["elapsed_ms"] += 1000 * elapsed_offset
+                _on_engine_event(event)
+
+            return run_engine(inst, config, problem_type,
+                              on_event=on_variant_event if worker_offset else _on_engine_event,
+                              should_cancel=should_cancel, rayon_threads=rayon_threads)
+
+        engine_alternatives = ([exact_circles] if exact_circles else
+                               solve_stock_variants(solve_instance, engine_config, new_bins, solve))
     except EngineCancelled:
         _finalize_cancelled()
         raise JobCancelled(slug)
@@ -2009,8 +2013,8 @@ def _nesting_process_impl(doc):
             engine_sheets = [
                 {"width": bin_dims_engine[eid][0],
                  "height": bin_dims_engine[eid][1],
-                 "count": sheets[fid].get("count")}
-                for eid, fid in sorted(container_map_back.items())
+                 "count": bins[eid]["stock"]}
+                for eid in container_map_back
             ]
             grid_stats = {}
             grid_layouts = build_grid_layouts_multi(
@@ -2064,6 +2068,14 @@ def _nesting_process_impl(doc):
     # sans horloge, piège beltMs L2-ter).
     import time as _pass_t
     _pass_timings = {}
+    if new_bins is not None:
+        for alt in engine_alternatives:
+            sol = alt["solution"]
+            layouts = sol["layouts"]
+            finish_sheet = (alt.get("finish") or {}).get("sheet")
+            if isinstance(finish_sheet, int) and 0 <= finish_sheet < len(layouts):
+                layouts[finish_sheet]["_finishedSheet"] = True
+            sol["layouts"] = ordered_layouts(layouts, new_bins)
 
     # X4 (vérif tour 4) : état BRUT par tôle AVANT tout post-pass — la
     # mesure « pire que le moteur ? » du corpus compare pre → final.
@@ -2205,6 +2217,8 @@ def _nesting_process_impl(doc):
     # localBridge.js → residualClient.js.
     if not is_spp:
         from core.residual import fill_residual_bands
+        stock_limits = ({b["id"]: b["stock"] for b in bins if b["id"] not in new_bins}
+                        if new_bins is not None else {})
         for engine_alt in engine_alternatives:
             if engine_alt.get("structural"):
                 continue
@@ -2224,13 +2238,15 @@ def _nesting_process_impl(doc):
             # seul (la compaction −X est retirée des deux langues).
             _finish = engine_alt.get("finish") or {}
             _t0 = _pass_t.monotonic()
-            if _finish.get("kept") == "spp":
+            new_sheet_used = stock_limits and any(l["container_id"] in new_bins for l in sol["layouts"])
+            if _finish.get("kept") == "spp" and not new_sheet_used:
                 engine_alt["postPass"]["finishKept"] = "spp"
                 n = 0
             else:
                 n = fill_residual_bands(sol.get("layouts") or [], input_items,
                                         bin_dims_engine, space,
-                                        stats=engine_alt["postPass"])
+                                        stats=engine_alt["postPass"], new_bins=new_bins,
+                                        stock_limits=stock_limits)
             _tk = _pass_timings.setdefault(engine_alt.get("bias") or "alt", {})
             _tk["residualMs"] = int((_pass_t.monotonic() - _t0) * 1000)
             if n:
@@ -2258,6 +2274,14 @@ def _nesting_process_impl(doc):
     # distinct layouts, ranked. SPP layouts are inherently max-offcut (used
     # length minimized); BPP layouts are inherently min-sheets.
     alternatives = []
+    stock_scores = {}
+    if new_bins is not None:
+        for alt in engine_alternatives:
+            sol = alt["solution"]
+            sol["layouts"] = ordered_layouts(sol["layouts"], new_bins)
+            if "sheet" in (alt.get("finish") or {}):
+                alt["finish"]["sheet"] = next((i for i, layout in enumerate(sol["layouts"])
+                                               if layout.pop("_finishedSheet", False)), None)
 
     # ------------------------------------------------------------------
     # Final reveal: replay the exported alternatives on the live feed, one
@@ -2321,7 +2345,9 @@ def _nesting_process_impl(doc):
             "bins": len(solution.get("layouts") or []),
             "binCost": engine_alt.get("metrics", {}).get("cost"),
             "elapsed_ms": int((_time.monotonic() - _job_started) * 1000),
-            "sheets": [[float(s.get("width")), float(s.get("height"))] for s in sheets],
+            "sheets": ([list(bin_dims_engine[l.get("container_id", 0)]) for l in _layouts]
+                       if new_bins is not None else
+                       [[float(s.get("width")), float(s.get("height"))] for s in sheets]),
             "isSpp": is_spp,
             "items": items,
         }
@@ -2603,6 +2629,9 @@ def _nesting_process_impl(doc):
         # Per-sheet measured material accounting (quoting numbers) — ADDITIVE
         # report fields, legacy jobs without them keep the old UI block.
         sheets_metrics = per_sheet_metrics(result_containers, input_items)
+        if new_bins is not None:
+            score = tag_and_score(sheets_metrics, engine_alt["solution"]["layouts"], new_bins,
+                                  bins, is_spp, unplaced_count)
         # AA1 (vérif L1 2026-09-05) : la densité STOCKÉE de l'alternative
         # moteur devient matière / Σ tôles (mesurée, même définition que la
         # grille) — l'accueil et les listes n'ont plus deux échelles selon
@@ -2649,6 +2678,9 @@ def _nesting_process_impl(doc):
                 **blocks_report,
             },
         })
+
+        if new_bins is not None:
+            stock_scores[id(alternatives[-1])] = score
 
     def _strategy_for(engine_alt, rank):
         # Le layout structurel (grille canonique) porte sa propre classe.
@@ -2789,6 +2821,8 @@ def _nesting_process_impl(doc):
         alternatives.sort(
             key=lambda alt: (alt.get("layoutCount") or 0, alt.get("usedSheetShare") or 1.0)
         )
+    if new_bins is not None:
+        prioritize_alternatives(alternatives, stock_scores)
     for alt_id, alt in enumerate(alternatives):
         alt["alt_id"] = alt_id
 
