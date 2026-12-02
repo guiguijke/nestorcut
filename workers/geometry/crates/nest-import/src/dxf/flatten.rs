@@ -132,6 +132,24 @@ fn arc_segment_count(radius: f64, angle_rad: f64, sagitta: f64) -> usize {
     ((angle_rad / alpha).ceil() as i64).max(1) as usize
 }
 
+/// Bornes du balayage en degrés, partagées par l'aplatissement et ses jonctions.
+pub(crate) fn arc_sweep(start: f64, stop: f64) -> Option<(f64, f64)> {
+    if isclose(start, stop) {
+        return None;
+    }
+    // Un tour entier peut avoir deux angles très légèrement différents après réduction.
+    let full = isclose(stop - start, 360.0);
+    let start = py_mod(start, 360.0);
+    let mut stop = py_mod(stop, 360.0);
+    if stop <= start {
+        stop += 360.0;
+    }
+    if full && stop - start < 180.0 {
+        stop += 360.0;
+    }
+    Some((start, stop))
+}
+
 /// math.radians = deg * (π/180) (single multiplication by the f64 constant).
 fn radians(deg: f64) -> f64 {
     deg * (PI / 180.0)
@@ -187,23 +205,9 @@ pub fn flatten_primitive(p: &Primitive, tol: f64) -> Vec<[f64; 2]> {
             if *radius < tol {
                 return Vec::new();
             }
-            let mut start = *start_angle;
-            let mut stop = *end_angle;
-            if isclose(start, stop) {
+            let Some((start, stop)) = arc_sweep(*start_angle, *end_angle) else {
                 return Vec::new();
-            }
-            // Un tour entier (0 à 360, tourné par un bloc) doit le rester : ramenés
-            // à [0, 360), ses deux angles peuvent différer d'un arrondi, et l'arc
-            // devenait un point.
-            let full = isclose(stop - start, 360.0);
-            start = py_mod(start, 360.0);
-            stop = py_mod(stop, 360.0);
-            if stop <= start {
-                stop += 360.0;
-            }
-            if full && stop - start < 180.0 {
-                stop += 360.0;
-            }
+            };
             let span = radians(stop - start);
             let count = arc_segment_count(radius.abs(), span, tol);
             linspace(start, stop, count + 1)

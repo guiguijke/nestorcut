@@ -276,3 +276,54 @@ fn a_keyhole_polyline_keeps_its_hole() {
     let area = only_part_area(&import(&doc(4, &closed(&ring, None))), 1, "trou de serrure");
     assert!((area - 750.0).abs() < 0.01, "{area}");
 }
+
+
+fn tab_to_circle(gap: f64) -> String {
+    let half_width = 2.0_f64;
+    let y = -(20.0_f64.powi(2) - half_width.powi(2)).sqrt() - gap;
+    line([-half_width, y], [-half_width, -40.0], None)
+        + &line([-half_width, -40.0], [half_width, -40.0], None)
+        + &line([half_width, -40.0], [half_width, y], None)
+}
+
+fn tab_area() -> f64 {
+    let half_width = 2.0_f64;
+    let radius = 20.0_f64;
+    let y = (radius.powi(2) - half_width.powi(2)).sqrt();
+    let cap = radius.powi(2) * (half_width / radius).asin() - half_width * y;
+    2.0 * half_width * (40.0 - y) - cap
+}
+
+#[test]
+fn line_ends_on_a_circle_even_when_its_chords_fall_short() {
+    let circle = "0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n20\n";
+    for copies in [1, 2] {
+        let entities = circle.repeat(copies) + &tab_to_circle(0.0);
+        let result = import(&doc(4, &entities));
+        let area = only_part_area(&result, 0, "CIRCLE avec languette");
+        assert!((area - (400.0 * PI + tab_area())).abs() < 1.2, "{copies} cercles : {area}");
+    }
+}
+
+#[test]
+fn line_ends_on_an_arc_within_its_sweep() {
+    let diameter = line([-20.0, 0.0], [20.0, 0.0], None);
+    let lower_half = arc([0.0, 0.0], 20.0, 180.0, 360.0, None) + &diameter + &tab_to_circle(0.0);
+    let area = only_part_area(&import(&doc(4, &lower_half)), 0, "demi-cercle inférieur avec languette");
+    assert!((area - (200.0 * PI + tab_area())).abs() < 1.2, "{area}");
+}
+
+#[test]
+fn line_ends_clear_of_the_curve_stay_open() {
+    let circle = "0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n20\n";
+    for gap in [0.0006, 0.006] {
+        let entities = circle.to_string() + &tab_to_circle(gap);
+        let area = only_part_area(&import(&doc(4, &entities)), 0, "languette sans contact");
+        assert!((area - 400.0 * PI).abs() < 1.2, "écart {gap} mm : {area}");
+    }
+
+    let upper_half = arc([0.0, 0.0], 20.0, 0.0, 180.0, None)
+        + &line([-20.0, 0.0], [20.0, 0.0], None) + &tab_to_circle(0.0);
+    let area = only_part_area(&import(&doc(4, &upper_half)), 0, "languette hors balayage");
+    assert!((area - 200.0 * PI).abs() < 1.2, "{area}");
+}

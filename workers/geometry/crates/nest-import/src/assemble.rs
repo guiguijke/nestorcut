@@ -8,7 +8,7 @@
 //! noding/union paths are exercised and measured by the parity harness.
 
 use crate::budget::{Deadline, Expired};
-use crate::dxf::flatten::{flatten_primitive, Primitive};
+use crate::dxf::flatten::{arc_sweep, flatten_primitive, Primitive};
 use crate::Part;
 use std::collections::HashMap;
 
@@ -517,6 +517,152 @@ pub fn dist2(a: Pt, b: Pt) -> f64 {
     d[0] * d[0] + d[1] * d[1]
 }
 
+// Un point sur un cercle ou un arc vrai peut être à une flèche entière de sa corde.
+// On reconnaît d'abord le contact avec la primitive analytique à la précision de la grille.
+const ARC_CONTACT_MM: f64 = (JOIN_STEPS as f64 + 0.5) * 1e-4;
+
+struct CircularPath {
+    entity: usize,
+    center: Pt,
+    radius: f64,
+    start: f64,
+    sweep: f64,
+}
+
+impl CircularPath {
+    fn contact(&self, point: Pt) -> Option<(f64, f64)> {
+        let [dx, dy] = sub(point, self.center);
+        let error = ((dx * dx + dy * dy).sqrt() - self.radius).abs();
+        if !(error <= ARC_CONTACT_MM) {
+            return None;
+        }
+        let angle = libm::atan2(dy, dx).to_degrees();
+        let offset = (angle - self.start).rem_euclid(360.0);
+        if offset <= 0.0 || offset >= self.sweep {
+            return None;
+        }
+        Some((error, offset / self.sweep))
+    }
+}
+
+fn collect_arc_contacts_until(
+    prims: &[Primitive],
+    tol: f64,
+    dl: &Deadline,
+) -> Result<HashMap<usize, Vec<(f64, Pt)>>, Expired> {
+    let mut curves = Vec::new();
+    for (entity, p) in prims.iter().enumerate() {
+        dl.check_at(entity)?;
+        let (center, radius, start, stop) = match p {
+            Primitive::Circle { center, radius, .. } => (*center, *radius, 0.0, 360.0),
+            Primitive::Arc { center, radius, start_angle, end_angle, .. } if *radius >= tol.max(0.001) => {
+                let Some((start, stop)) = arc_sweep(*start_angle, *end_angle) else { continue };
+                (*center, *radius, start, stop)
+            }
+            _ => continue,
+        };
+        let sweep = stop - start;
+        if radius > 0.0 && sweep.is_finite() && sweep > 0.0
+            && center.iter().all(|v| (v.abs() + radius).is_finite())
+        {
+            curves.push(CircularPath { entity, center, radius, start, sweep });
+        }
+    }
+    if curves.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    // Un bout au milieu d'une chaîne de LINE n'est pas à rattacher.
+    let key = |p: Pt| {
+        let [x, y] = snap_pt(p);
+        (x.to_bits(), y.to_bits())
+    };
+    let mut ends = HashMap::new();
+    for (i, p) in prims.iter().enumerate() {
+        dl.check_at(i)?;
+        let Primitive::Line { start, end, .. } = p else { continue };
+        if !start.iter().chain(end).all(|v| v.is_finite()) {
+            continue;
+        }
+        let (a, b) = (key(*start), key(*end));
+        if a == b {
+            continue;
+        }
+        for ((key, point), neighbor) in [((a, *start), b), ((b, *end), a)] {
+            let entry = ends.entry(key).or_insert(Some((point, neighbor)));
+            if entry.is_some_and(|(_, old)| old != neighbor) {
+                *entry = None;
+            }
+        }
+    }
+    let mut ends: Vec<Pt> = ends.into_values().flatten().map(|(point, _)| point).collect();
+    if ends.is_empty() {
+        return Ok(HashMap::new());
+    }
+    ends.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let bounds: Vec<_> = curves.iter().map(|c| {
+        let [x, y] = c.center;
+        let r = c.radius + ARC_CONTACT_MM;
+        ([x - r, y - r], [x + r, y + r])
+    }).chain(ends.iter().map(|&p| (p, p))).collect();
+    let index = BboxGrid::build(&bounds);
+    let mut candidates = Vec::new();
+    let mut matches = Vec::new();
+    let mut contacts: HashMap<_, Vec<_>> = HashMap::new();
+    for (i, p) in ends.into_iter().enumerate() {
+        dl.check_at(i)?;
+        index.candidates(curves.len() + i, &mut candidates);
+        matches.clear();
+        let mut best = None;
+        for (k, &j) in candidates.iter().enumerate() {
+            dl.check_at(k)?;
+            let Some(curve) = curves.get(j as usize) else { continue };
+            if let Some((error, fraction)) = curve.contact(p) {
+                matches.push((curve, fraction));
+                if best.is_none_or(|(old, _)| error < old) {
+                    best = Some((error, curve));
+                }
+            }
+        }
+        if let Some((_, nearest)) = best {
+            // Les copies d'une même courbe doivent rester superposées après la coupe.
+            for &(curve, fraction) in &matches {
+                if curve.center == nearest.center && curve.radius == nearest.radius {
+                    contacts.entry(curve.entity).or_default().push((fraction, p));
+                }
+            }
+        }
+    }
+    Ok(contacts)
+}
+
+fn insert_arc_contacts(points: Vec<Pt>, mut contacts: Vec<(f64, Pt)>) -> Vec<Pt> {
+    if points.len() < 2 {
+        return points;
+    }
+    // Même subdivision angulaire uniforme que l'échantillonnage des arcs.
+    contacts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut joined = Vec::with_capacity(points.len() + contacts.len());
+    let n = points.len() - 1;
+    let mut next = contacts.into_iter().peekable();
+    for (i, segment) in points.windows(2).enumerate() {
+        let [a, b] = [snap_pt(segment[0]), snap_pt(segment[1])];
+        joined.push(segment[0]);
+        while let Some(&(t, point)) = next.peek() {
+            if t * n as f64 >= (i + 1) as f64 {
+                break;
+            }
+            next.next();
+            let p = snap_pt(point);
+            if p != a && p != b {
+                joined.push(point);
+            }
+        }
+    }
+    joined.push(points[n]);
+    joined
+}
+
 pub struct Linework {
     /// Closed rings (closed flag or |first−last| < tol) — become cycle candidates.
     pub rings: Vec<Vec<Pt>>,
@@ -554,11 +700,15 @@ pub fn collect_linework_until(
     };
     let warnings = Vec::new();
     let mut count = 0usize;
-    for p in prims {
+    let mut arc_contacts = collect_arc_contacts_until(prims, tol, dl)?;
+    for (entity, p) in prims.iter().enumerate() {
         dl.check_at(count)?;
         count += 1;
         let handle = p.handle().to_string();
         let mut pts = flatten_primitive(p, tol);
+        if let Some(contacts) = arc_contacts.remove(&entity) {
+            pts = insert_arc_contacts(pts, contacts);
+        }
         if pts.is_empty() {
             continue;
         }
