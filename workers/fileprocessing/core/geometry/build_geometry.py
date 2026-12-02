@@ -5,6 +5,7 @@ from typing import Dict, List, Tuple
 from worker_common.geometry.cleanup import is_micro_void, join_free_ends, ring_too_thin, strip_spurs
 from worker_common.geometry.dxf_parser import convert_entity_to_shapely
 from worker_common.geometry.import_findings import NOTABLE_SAGITTA_MM
+from .circle_contacts import CircularPath, insert_contacts, recover_diameter_holes
 
 from ezdxf.document import Drawing
 # Use the top-level shapely (2.0) functions — `shapely.ops.unary_union` does not
@@ -362,14 +363,16 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
     REMPLI au passage : entités non converties (matière perdue) et tracés
     ouverts qui ne referment aucune pièce. Sans lui, rien ne change.
     """
-    msp = drawing.modelspace()
+    return _assemble(drawing.modelspace(), tolerance, deadline, stats, drawing.entitydb)
 
+
+def _assemble(entities, tolerance, deadline, stats, source_db=None):
     linework: List[LineString] = []
-    line_indices, arc_ends = [], []
+    line_indices, arc_ends, curves = {}, [], {}
     footprints: List[Tuple[str, BaseGeometry]] = []
     kind_by_handle: Dict[str, str] = {}
 
-    for entity_idx, entity in enumerate(msp):
+    for entity_idx, entity in enumerate(entities):
         if deadline is not None:
             deadline.check(entity_idx)
         if stats is not None:
@@ -409,10 +412,15 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
             linework.append(LineString(geometry.exterior.coords))
         elif geometry.geom_type == "LineString":
             if entity.dxftype() == "LINE" and len(geometry.coords) == 2:
-                line_indices.append(len(linework))
+                line_indices[len(linework)] = dxf_geometry.handle
             elif entity.dxftype() == "ARC":
                 arc_ends.extend([geometry.coords[0], geometry.coords[-1]])
             linework.append(geometry)
+        if entity.dxftype() in ("ARC", "CIRCLE") and geometry.geom_type in ("Polygon", "LineString"):
+            index = len(linework) - 1
+            curve = CircularPath.from_entity(entity, linework[index])
+            if curve is not None:
+                curves[index] = curve
         # Point geometries carry no contour; their footprint is enough.
 
     if not linework:
@@ -424,7 +432,8 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
     # without perturbing edges that faces share (which `snap` would break).
     if deadline is not None:
         deadline.check()
-    _node_arc_ends_on_lines(linework, line_indices, arc_ends, deadline)
+    axes = insert_contacts(linework, curves, line_indices, deadline)
+    _node_arc_ends_on_lines(linework, list(line_indices), arc_ends, deadline)
     merged_lines = set_precision(unary_union(linework), GRID_SIZE)
     noded = _join_free_ends(unary_union(merged_lines), deadline)
     if stats is None:
@@ -563,10 +572,16 @@ def build_geometry(drawing: Drawing, tolerance: float, deadline=None, stats=None
     for idx, (body, _silhouette) in enumerate(silhouettes):
         result.append(ClosedPolygon(geometry=body, handles=assigned[idx]))
 
+    if axes and source_db is not None:
+        def reassemble(handles):
+            return _assemble((source_db[h] for h in handles), tolerance, deadline, None)
+
+        recover_diameter_holes(result, axes, tolerance, reassemble, deadline)
+
     if stats is not None:
         # Entités lues mais rattachées à AUCUNE pièce : le fichier de coupe est
         # construit pièce par pièce, elles n'y seront pas (constat entitiesUncut).
-        attached = {h for hs in assigned.values() for h in hs}
+        attached = {h for part in result for h in part.handles}
         uncut = stats.setdefault("uncut", {})
         for handle, _geom in footprints:
             if handle not in attached:
