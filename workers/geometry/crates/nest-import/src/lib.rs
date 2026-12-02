@@ -208,7 +208,9 @@ pub fn import_dxf_limited(
     let (linework, w2, entity_count) = assemble::collect_linework_until(&entities, flatten_tol, &dl)
         .map_err(|e| out_of_time(count, limits, e))?;
     warnings.extend(w2);
-    let (parts, asm) = assemble::build_parts_stats_until(linework, flatten_tol, &dl)
+    let (mut parts, mut asm) = assemble::build_parts_stats_until(linework, flatten_tol, &dl)
+        .map_err(|e| out_of_time(count, limits, e))?;
+    assemble::preserve_diameter_holes_until(&entities, &mut parts, &mut asm, flatten_tol, &dl)
         .map_err(|e| out_of_time(count, limits, e))?;
     stats.dangling_paths = asm.dangling_paths;
     stats.dropped_parts = asm.dropped_parts;

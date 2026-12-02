@@ -327,3 +327,73 @@ fn line_ends_clear_of_the_curve_stay_open() {
     let area = only_part_area(&import(&doc(4, &upper_half)), 0, "languette hors balayage");
     assert!((area - 200.0 * PI).abs() < 1.2, "{area}");
 }
+
+#[test]
+fn a_line_across_a_circular_hole_is_reported_as_uncut_without_filling_it() {
+    let rim = "0\nLWPOLYLINE\n100\nAcDbEntity\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0\n20\n0\n10\n100\n20\n0\n10\n100\n20\n80\n10\n0\n20\n80\n";
+    let circle = "0\nCIRCLE\n8\n0\n10\n50\n20\n40\n40\n15\n";
+    for (a, b) in [
+        ([35., 40.], [65., 40.]),
+        ([0., 40.], [100., 40.]),
+        ([-5., 40.], [105., 40.]),
+        ([0., 0.], [100., 80.]),
+    ] {
+        let input = doc(4, &(rim.to_owned() + circle + &line(a, b, None)));
+        let result = import(&input);
+        let area = only_part_area(&result, 1, "cercle traversé par un diamètre");
+        assert!((area - (8000. - 225. * PI)).abs() < 1.0);
+        assert_eq!(result.parts[0].handles, ["2F", "30"]);
+        let omitted = result
+            .findings
+            .iter()
+            .find(|f| f.code == "import.entitiesUncut")
+            .unwrap();
+        assert_eq!(omitted.count, 1);
+        assert_eq!(omitted.types, ["LINE"]);
+        let canonical = nest_import::canonical_dxf(&input, 0.01).unwrap();
+        assert!(String::from_utf8(canonical)
+            .unwrap()
+            .lines()
+            .any(|s| s.trim() == "LINE"));
+    }
+}
+
+#[test]
+fn an_independent_disk_keeps_its_diameter_source_handle() {
+    let circle = "0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n20\n";
+    let closed = import(&doc(
+        4,
+        &(circle.to_owned() + &line([-20., 0.], [20., 0.], None)),
+    ));
+    assert_eq!(closed.parts.len(), 1);
+    assert_eq!(closed.parts[0].handles.len(), 2);
+    assert!(!closed
+        .findings
+        .iter()
+        .any(|f| f.code == "import.entitiesUncut"));
+}
+
+#[test]
+fn one_diameter_through_two_frames_keeps_both_holes_and_is_not_exported_twice() {
+    let rim = |x: usize| {
+        format!("0\nLWPOLYLINE\n100\nAcDbEntity\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n{x}\n20\n0\n10\n{}\n20\n0\n10\n{}\n20\n80\n10\n{x}\n20\n80\n",x+100,x+100)
+    };
+    let circle = |x: usize| format!("0\nCIRCLE\n8\n0\n10\n{x}\n20\n40\n40\n15\n");
+    let input = doc(
+        4,
+        &(rim(0) + &circle(50) + &rim(150) + &circle(200) + &line([-10., 40.], [260., 40.], None)),
+    );
+    let result = import(&input);
+    assert_eq!(result.parts.len(), 2);
+    assert!(result
+        .parts
+        .iter()
+        .all(|p| p.holes.len() == 1 && p.handles.len() == 2));
+    let uncut = result
+        .findings
+        .iter()
+        .find(|f| f.code == "import.entitiesUncut")
+        .unwrap();
+    assert_eq!(uncut.count, 1);
+    assert_eq!(uncut.types, ["LINE"]);
+}

@@ -12,6 +12,10 @@ use crate::dxf::flatten::{arc_sweep, flatten_primitive, Primitive};
 use crate::Part;
 use std::collections::HashMap;
 
+#[path = "diameters.rs"]
+mod diameters;
+pub(crate) use diameters::preserve_diameter_holes_until;
+
 /// GEOS set_precision rounding: floor(v*1e4 + 0.5)/1e4 (round-half-up).
 /// (La forme ×1e-4 = 13.229200000000004 vue dans certains goldens vient du
 /// weld buffer(±0.1) de _merge_near_polygons, PAS de set_precision —
