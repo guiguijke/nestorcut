@@ -89,6 +89,7 @@ import { partWithReserve } from '~~/shared/sheetcamReserve.js'
 // d'alias que ci-dessus.
 import { engineBinShape, perimeterSplitOf } from '~~/app/utils/sheetShape.js'
 import { partMayFitSheet } from '~~/app/utils/partFit.js'
+import { certifyTemplateContours, TEMPLATE_EXTRA_SPACE_MM } from '~~/app/utils/templateContours.js'
 import { circleCoversRing, entityIndexOf } from '~~/app/utils/dxfEntities.js'
 import { EDGE_FIT_SLACK_MM } from '~~/app/utils/partSheetFit.js'
 // Distance au bord : règle partagée (lecture, décalage moteur d = e − s).
@@ -1678,6 +1679,58 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     //    passe l'espacement, la largeur est calculée côté wasm.
     const canFillHoles = fillHoles && inputItems.some((it) => it.holes?.length)
     const hasHoles = canFillHoles && channelsUsable(space)
+    // Dans un hôte fermé, seules les pièces du gabarit peuvent occuper le trou.
+    // Leurs poses peuvent donc être vérifiées sur les contours fins du DXF exporté.
+    // Le solveur garde sa marge de simplification partout ailleurs.
+    let templateItems = inputItems
+    let templateSpace = space
+    const fineSpace = requestedSpace + TEMPLATE_EXTRA_SPACE_MM
+    if (canFillHoles && !hasHoles && spacingGeometry
+        && inputItems.some(it => !it.block && !it.holes?.length && it.count > 0)) {
+        const sourceFiles = new Map(activeFiles.map(f => [f.slug, f]))
+        const fineItems = []
+        const blocked = new Set()
+        let certified = true
+        for (const item of inputItems.filter(it => it.count > 0 && !it.block)) {
+            const file = sourceFiles.get(item.file_slug)
+            // SheetCam réserve les amorces sur les anneaux préparés pour le moteur.
+            let part = !file?.sheetcam && file?.parts?.length === 1 && file.parts[0]
+            const entities = part && spacingGeometry.entityIndex(item.file_slug)
+            let verdict = part && certifyTemplateContours(part, entities)
+            if (verdict === 'distant' && deps.importTemplateGeometry) {
+                // Un ancien import grossier peut lui aussi éloigner la corde du cercle.
+                // Relire le canonique avant d'écarter le gabarit pour cette pièce.
+                try {
+                    const imported = await deps.importTemplateGeometry(sources[item.file_slug], 0.01)
+                    const finer = imported?.parts?.length === 1 && imported.parts[0]
+                    const ids = new Set(part.handles.map(h => String(h).toUpperCase()))
+                    if (finer?.handles?.length === ids.size && (finer.holes || []).length === item.holes.length
+                        && finer.handles.every(h => ids.has(String(h).toUpperCase()))
+                        && certifyTemplateContours(finer, entities) === 'certified') {
+                        part = finer
+                        verdict = 'certified'
+                    }
+                } catch {
+                    // La coupe distante de la première lecture reste exclue.
+                }
+            }
+            if (verdict === 'distant') {
+                // Une coupe réelle traverse le vide supposé. Le gabarit grossier
+                // exposerait la même pièce à cette coupe.
+                blocked.add(item.id)
+            } else if (verdict === 'certified') {
+                fineItems.push({ ...item, coords: part.coordinates, holes: part.holes || [] })
+            } else {
+                certified = false
+            }
+        }
+        if (certified && fineSpace < space) {
+            templateItems = fineItems
+            templateSpace = fineSpace
+        } else if (blocked.size) {
+            templateItems = inputItems.filter(it => !blocked.has(it.id))
+        }
+    }
 
     // e) Items jagua + aire totale (shoelace = aire shapely, anneaux simples).
     const jaguarItems = []
@@ -1920,7 +1973,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         const { planHoleFills, planClosedHoleFills, reduceForSolve } = await import('./localBridge')
         let packs = null
         try {
-            packs = hasHoles ? planHoleFills(inputItems, space) : planClosedHoleFills(inputItems, space)
+            packs = hasHoles ? planHoleFills(inputItems, space) : planClosedHoleFills(templateItems, templateSpace)
         } catch {
             packs = null
         }
@@ -1999,7 +2052,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     if (maxFillOn && canFillHoles) {
         const { planBlockTemplates } = await import('./localBridge')
         try {
-            blockPlans = planBlockTemplates(inputItems, space, {
+            blockPlans = planBlockTemplates(templateItems, templateSpace, {
                 exact: maxFillExact,
                 packedHostIds: new Set(closedHostIds),
             })

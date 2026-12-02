@@ -494,7 +494,7 @@ async function fetchSources(payload) {
  * les bytes sources pour l'export DXF viennent du store local.
  */
 async function buildClientPayload(meta) {
-    const [{ buildLocalPayload, attachRingHulls }, { getLocalFile }, { geoOpenHoles, geoPinwheelCapacity, geoOffsetRing }] = await Promise.all([
+    const [{ buildLocalPayload, attachRingHulls }, { getLocalFile }, { geoOpenHoles, geoPinwheelCapacity, geoOffsetRing, geoImportFile }] = await Promise.all([
         import('./localPayloadBuilder'),
         import('./localFilesStore'),
         import('./geometryClient'),
@@ -529,6 +529,7 @@ async function buildClientPayload(meta) {
     const { payload, itemMap, ringHulls } = await buildLocalPayload(
         { files, params: meta.params, profile: meta.localConfig, sources },
         {
+            importTemplateGeometry: geoImportFile,
             openHoles: (coords, holes, spaceMm) => geoOpenHoles(coords, holes, spaceMm),
             pinwheelCapacity: (ring, coords, spaceMm, allowed) => geoPinwheelCapacity(ring, coords, spaceMm, allowed),
             // Distance au bord sur une tôle importée : contour décalé par le wasm

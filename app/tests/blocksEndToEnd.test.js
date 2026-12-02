@@ -92,7 +92,7 @@ import { runPool } from '../composables/localPool'
 import { runMaxFill } from '../composables/localMaxFill'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { nestedInForLayout, normalizeLayouts } from '../composables/localBridge'
-import { geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
+import { geoCanonicalDxf, geoImportFile, geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
 import { centered, circle, fan, fanApexAt, file, holedSquare, moved } from './helpers/blockShapes'
 
 const deps = {
@@ -150,6 +150,50 @@ function expectSpacing(report) {
 const idOfSlug = (payload, slug) => payload.parts.find((p) => p.file_slug === slug).id
 
 describe('trous remplis par blocs, avec le vrai moteur', () => {
+    it('vérifie les quatre secteurs sur les arcs du DXF tout en gardant la marge moteur entre blocs', async () => {
+        const dxf = entities => new TextEncoder().encode([
+            0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
+            0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
+        ].join('\n'))
+        const line = (h, x, y, u, v) => [0, 'LINE', 5, h, 8, '0', 10, x, 20, y, 11, u, 21, v]
+        const t = 28 / Math.SQRT2
+        const host = (extra = []) => geoCanonicalDxf(dxf([
+                ...line('11', 0, 0, 100, 0), ...line('12', 100, 0, 100, 100),
+                ...line('13', 100, 100, 0, 100), ...line('14', 0, 100, 0, 0),
+                0, 'CIRCLE', 5, '15', 8, '0', 10, 50, 20, 50, 40, 35, ...extra]))
+        const sources = {
+            host: await host(),
+            fan: await geoCanonicalDxf(dxf([...line('21', 0, 12, t, 12 + t), ...line('22', -t, 12 + t, 0, 12),
+                0, 'ARC', 5, '23', 8, '0', 10, 0, 20, 12, 40, 28, 50, 45, 51, 135])),
+        }
+        const files = await Promise.all(Object.entries(sources).map(async ([slug, bytes]) => ({
+            slug, count: 1, ratio: slug === 'host' ? 1 : 5, rotations: [0, 90, 180, 270],
+            parts: (await geoImportFile(bytes)).parts,
+        })))
+        const input = { files, sources, params: { sheets: [{ width: 1000, height: 2000, count: 1 }],
+            space: 4, edgeDistance: 4, maxFill: { exact: true } } }
+        const fine = await buildLocalPayload(input, deps)
+        expect(fine.payload.engineConfig.min_item_separation).toBeGreaterThan(4.05)
+        expect(fine.payload.maxFill.blocks?.[0]?.fills).toHaveLength(4)
+        const refused = await buildLocalPayload({ ...input, sources: {} }, deps)
+        expect(refused.payload.engineConfig.min_item_separation).toBe(fine.payload.engineConfig.min_item_separation)
+        expect(refused.payload.maxFill.blocks?.[0]?.fills.length || 0).toBeLessThan(4)
+        const crossedHost = await host(line('16', 0, 0, 85, 50))
+        const crossed = await buildLocalPayload({ ...input, sources: { ...sources, host: crossedHost },
+            files: [{ ...files[0], parts: (await geoImportFile(crossedHost)).parts }, files[1]] },
+        { ...deps, importTemplateGeometry: geoImportFile })
+        expect(crossed.payload.maxFill.blocks || []).toHaveLength(0)
+        // Le même carré avec une légère courbure DXF sur la première arête.
+        // Son import en cordes ne suffit plus à certifier le jeu des pièces.
+        const bulgedHost = await geoCanonicalDxf(dxf([0, 'LWPOLYLINE', 5, '11', 8, '0', 90, 4, 70, 1,
+            10, 0, 20, 0, 42, 0.0012, 10, 100, 20, 0, 10, 100, 20, 100, 10, 0, 20, 100,
+            0, 'CIRCLE', 5, '15', 8, '0', 10, 50, 20, 50, 40, 35]))
+        const bulged = await buildLocalPayload({ ...input, sources: { ...sources, host: bulgedHost },
+            files: [{ ...files[0], parts: (await geoImportFile(bulgedHost)).parts }, files[1]] },
+        deps)
+        expect(bulged.payload.maxFill.blocks?.[0]?.fills.length || 0).toBeLessThan(4)
+    })
+
     it('jeu de 4 mm en quantités fixes : quatre éventails dans le trou, le cinquième sur la tôle', async () => {
         const { payload } = await buildLocalPayload({
             files: [holedSquare('cadre', 1), file('secteur', 5, fanApexAt(234, -75))],
