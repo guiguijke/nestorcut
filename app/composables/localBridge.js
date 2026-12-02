@@ -733,7 +733,17 @@ function _planGeneric(inputItems, space, deadlineMs) {
     const stock = Object.fromEntries(fills.map((i) => [i.id, i.count || 0]))
     const packs = []
     for (const host of hosts) {
+        let repeatedFills = null
         for (let n = 0; n < (host.count || 0); n++) {
+            // Copies of one host have identical holes. With a single filler,
+            // any prefix of its previously verified poses also fits.
+            if (repeatedFills) {
+                const id = fills[0].id
+                const count = Math.min(stock[id], repeatedFills.length)
+                stock[id] -= count
+                packs.push({ hostId: host.id, fills: repeatedFills.slice(0, count) })
+                continue
+            }
             const poses = []
             for (const ring of host.holes || []) {
                 if (deadlineMs != null && Date.now() > deadlineMs) break
@@ -752,6 +762,7 @@ function _planGeneric(inputItems, space, deadlineMs) {
                     poses.push(pose)
                 }
             }
+            if (fills.length === 1 && poses.length) repeatedFills = poses
             packs.push({ hostId: host.id, fills: poses })
         }
     }
