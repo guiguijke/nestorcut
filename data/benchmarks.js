@@ -1,9 +1,6 @@
 /**
- * Page /benchmarks (3.9 — preuve publique de qualité) : chiffres du corpus
- * interne T-A..T-K, extraits du DERNIER run de vérification sur les images
- * Docker PUBLIÉES (commit 3254a9c1, run 2026-11-17 07:55 UTC — celui de
- * la V0.9.15). Extraction :
- * workers/nesting/bench/densities_corpus.py.
+ * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.32.
+ * Extraction des fiches avec workers/nesting/bench/densities_corpus.py.
  *
  * Méthode (reproductible) : chaque cas = un job standard du produit (BPP
  * multi-tôles, 1 direction –X, fillHoles on, 4 cœurs, budget 90 s), semé
@@ -14,18 +11,9 @@
  */
 export const BENCHMARKS = {
     meta: {
-        runDate: '2026-11-17',
-        // Image Docker PUBLIÉE qui a produit les chiffres (workflow
-        // « Build and publish Docker images »), régénérée à chaque
-        // livraison moteur (AGENTS.md §6). Run du 2026-11-17 sur
-        // ghcr.io/…/nest2d-nesting-worker:3254a9c1 (V0.9.15 : un trou
-        // n'est ouvert que si son canal n'abîme pas la pièce ; le binaire
-        // du moteur est celui de la V0.9.13) : corpus 11/11 OK, T-A
-        // [587, 313]. **Les DIX fiches publiées sont identiques** au run
-        // bf12f2ba (V0.9.13). Sur cette image T-F a été rejouée dix
-        // fois : 89, 89, 89, 88, 89, 89, 88, 88, 89, 89 — le chiffre
-        // publié est celui du premier passage.
-        version: '3254a9c1',
+        runDate: '2026-12-02',
+        // Image du worker utilisée pour les onze cas du corpus et les dix passages T-F.
+        version: 'bffdbdb1',
         machine: {
             en: 'Docker worker on an AMD Ryzen 9 9900X (12 cores/24 threads), 4 vcores allocated per job, 90 s budget',
             fr: 'Worker Docker sur AMD Ryzen 9 9900X (12 cœurs/24 threads), 4 vcores alloués par job, budget 90 s',
@@ -157,15 +145,8 @@ export const BENCHMARKS = {
             densityPct: 89.0,
             smallestGapMm: 1.0,
             verdict: 'partial',
-            // Stock serré : le nombre de pièces posées oscille selon le
-            // tirage (87 à 90 sur 90 — mesuré 88, 89, 88 sur l'image
-            // 179b126, 89 sur e51e294, 89 sur 67eef23, 90 sur d890c92, puis
-            // 89, 87, 89, 90, 89, 89, 89, 89, 88, 89 sur 060867a1, puis
-            // 89, 88, 89, 89, 89, 90, 89, 89, 89, 88 sur bf12f2ba, puis
-            // 89, 89, 89, 88, 89, 89, 88, 88, 89, 89 sur **3254a9c1**) :
-            // bruit d'affectation du BPP, pas une différence de moteur. Le
-            // chiffre publié est celui du run de vérification daté
-            // ci-dessus ; c'est le SEUL des dix qui a bougé depuis d890c92.
+            // Sur 90 pièces demandées, les dix passages ont placé respectivement
+            // 89, 89, 89, 88, 89, 89, 89, 89, 89, 89 pièces. La fiche reprend le premier passage.
         },
         {
             id: 'G',
