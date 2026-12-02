@@ -7,12 +7,11 @@
  * préremplit les déclarations URSSAF — c'est le registre légal du
  * micro-entrepreneur. Pas de double numérotation de factures.
  *
- * Constaté par exploration de l'API (2026-08) — non documenté officiellement :
+ * Contrat du livre des recettes : https://docs.abby.fr/reference-de-lapi/livre-des-recettes
  *   - montants en CENTIMES (comme tout l'écosystème Abby) ;
  *   - productType 3 = prestations de services artisanales/commerciales (BIC) ;
  *   - paymentMethodUsed 9 = Stripe (8 = « autre ») ;
- *   - pas de GET /incomeBook : la dédup est trackée côté Mongo
- *     (collection accounting_entries), jamais par re-lecture Abby.
+ *   - la déduplication des envois concurrents est assurée par accounting_entries.
  *
  * La clé (NUXT_ABBY_API_KEY, préfixe suk_) se révoque/régénère dans
  * app.abby.fr → paramètres → intégrations.

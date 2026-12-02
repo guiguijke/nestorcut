@@ -98,7 +98,9 @@ export async function recordPaidInvoice(db, invoice, eventCreated) {
     let abbyIncomeId
     try {
         abbyIncomeId = await createIncomeEntry({
-            client: invoice.customer_name || invoice.customer_email || 'Client Stripe',
+            // Clover freezes Customer.name (business name first) on finalization.
+            // Use the invoice identity even if the customer edits their profile later.
+            client: invoice.customer_name?.trim() || invoice.customer_email?.trim() || 'Client Stripe',
             amountCents: amount.amountCents, paidAt, reference,
         })
     } catch {
