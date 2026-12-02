@@ -36,7 +36,7 @@ export function isCurrentReportAccount(id) {
 // Only a server-confirmed account writes ACTIVE_ACCOUNT_KEY. A stale tab may
 // discard its own cache, but it may never overwrite the new account's marker.
 export function reportStorageChanged(event) {
-    if (activeOwner.value && ((event.key === ACTIVE_ACCOUNT_KEY && event.newValue !== activeOwner.value)
+    if (activeOwner.value && (event.key === null || (event.key === ACTIVE_ACCOUNT_KEY && event.newValue !== activeOwner.value)
         || (event.key === cacheKey(activeOwner.value) && event.newValue === null))) selectReportAccount(null)
 }
 

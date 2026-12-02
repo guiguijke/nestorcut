@@ -92,6 +92,9 @@ function applyUser(userData) {
 
 async function logout() {
     const state = authState()
+    // Effacer la copie privée des onglets avant l'appel réseau, même hors ligne.
+    selectReportAccount(null)
+    clearBranding()
     try {
         await $fetch('/api/auth/logout', {
             method: 'POST',
@@ -103,10 +106,6 @@ async function logout() {
         // refetches instead of returning the pre-logout data (which would
         // keep the user "logged in" on the client).
         clearNuxtData('user')
-        // Logo et nom de l'entreprise du rapport PDF : gardés dans ce navigateur
-        // seulement, effacés à la déconnexion (poste partagé).
-        selectReportAccount(null)
-        clearBranding()
     } catch (err) {
         console.error('Logout failed:', err)
     }

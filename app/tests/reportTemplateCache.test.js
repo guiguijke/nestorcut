@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cachedReportTemplate, selectReportAccount, syncReportTemplate, saveReportTemplate } from '../composables/reportTemplate'
+import { cachedReportTemplate, selectReportAccount, syncReportTemplate, saveReportTemplate, reportStorageChanged } from '../composables/reportTemplate'
 const model = { mode: 'advanced', branding: { company: 'A' } }
 
 afterEach(() => {
@@ -8,6 +8,14 @@ afterEach(() => {
 })
 
 describe('device report template', () => {
+    it('clears a hot tab when its offline peer removes the active account marker', async () => {
+        vi.stubGlobal('$fetch', vi.fn().mockResolvedValue(model))
+        selectReportAccount('first')
+        await syncReportTemplate('first')
+        reportStorageChanged({ key: 'nestorcut.reportTemplate.active', newValue: null })
+        expect(cachedReportTemplate('first')).toEqual({ mode: 'basic' })
+    })
+
     it('invalidates an old tab when its cookie now belongs to another account', async () => {
         const fetcher = vi.fn()
             .mockResolvedValueOnce(model)
