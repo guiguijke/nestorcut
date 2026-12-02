@@ -128,7 +128,7 @@ const layerNames = (text) => {
 
 /** Sortie de HEAD (bundle d'avant le lot), mêmes poses : tôle rectangle 1000 x 500,
  * option active, mm. Une tôle sans forme importée ne bouge pas d'un octet. */
-const HEAD_PLAIN = '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\n0\n70\n0\n62\n7\n0\nLAYER\n2\nCUT\n70\n0\n62\n7\n0\nLAYER\n2\nBIN_BOUNDARY\n70\n0\n62\n5\n0\nLAYER\n2\nOUT_SHAPE\n70\n0\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n1\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n5.0\n20\n5.0\n11\n15.0\n21\n5.0\n0\nCIRCLE\n5\n2\n100\nAcDbEntity\n8\nCUT\n100\nAcDbCircle\n10\n45.0\n20\n45.0\n40\n3.0\n0\nLWPOLYLINE\n5\n3\n100\nAcDbEntity\n8\nBIN_BOUNDARY\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n1000.0\n20\n0.0\n10\n1000.0\n20\n500.0\n10\n0.0\n20\n500.0\n0\nLWPOLYLINE\n5\n4\n100\nAcDbEntity\n8\nOUT_SHAPE\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n3.0\n20\n3.0\n10\n50.0\n20\n3.0\n10\n50.0\n20\n50.0\n10\n3.0\n20\n50.0\n0\nENDSEC\n0\nEOF\n'
+const HEAD_PLAIN = '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n5\n5\n330\n0\n100\nAcDbSymbolTable\n70\n4\n0\nLAYER\n5\n6\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n0\n70\n0\n62\n7\n0\nLAYER\n5\n7\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nCUT\n70\n0\n62\n7\n0\nLAYER\n5\n8\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nBIN_BOUNDARY\n70\n0\n62\n5\n0\nLAYER\n5\n9\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nOUT_SHAPE\n70\n0\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n1\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n5.0\n20\n5.0\n11\n15.0\n21\n5.0\n0\nCIRCLE\n5\n2\n100\nAcDbEntity\n8\nCUT\n100\nAcDbCircle\n10\n45.0\n20\n45.0\n40\n3.0\n0\nLWPOLYLINE\n5\n3\n100\nAcDbEntity\n8\nBIN_BOUNDARY\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n1000.0\n20\n0.0\n10\n1000.0\n20\n500.0\n10\n0.0\n20\n500.0\n0\nLWPOLYLINE\n5\n4\n100\nAcDbEntity\n8\nOUT_SHAPE\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n3.0\n20\n3.0\n10\n50.0\n20\n3.0\n10\n50.0\n20\n50.0\n10\n3.0\n20\n50.0\n0\nENDSEC\n0\nEOF\n'
 
 describe('DXF livré — job sans tôle importée', () => {
     it('octets de HEAD, option active', async () => {
@@ -162,7 +162,7 @@ describe('DXF livré — tôle importée', () => {
         expect(zones.map((z) => z.pts)).toEqual([withoutClosing(ZONE_A), withoutClosing(ZONE_B)])
         expect(zones.every((z) => z.closed === '1')).toBe(true)
         // Calque déclaré, couleur explicite distincte de BIN_BOUNDARY (5), OUT_SHAPE (1) et des pièces (7).
-        expect(dxf).toContain('0\nLAYER\n2\nFORBIDDEN_ZONE\n70\n0\n62\n6\n')
+        expect(dxf).toContain('100\nAcDbLayerTableRecord\n2\nFORBIDDEN_ZONE\n70\n0\n62\n6\n')
         // Pas de cadre autour des pièces sur une tôle importée (décision du 20/11).
         expect(layerNames(dxf)).toEqual(['0', 'CUT', 'BIN_BOUNDARY', 'FORBIDDEN_ZONE'])
         expect(dxf).not.toContain('OUT_SHAPE')
