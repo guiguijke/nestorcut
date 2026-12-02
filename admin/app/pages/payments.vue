@@ -115,14 +115,16 @@
                         </div>
                     </div>
                 </div>
-                <!-- Écritures comptables en échec (discret si 0) -->
+                <p v-if="health.accounting === null" class="text-xs text-err">État du livre des recettes indisponible.</p>
                 <div
-                    v-if="health.accounting && (health.accounting.failed || health.accounting.stuckProcessing)"
+                    v-if="health.accounting && (health.accounting.failed || health.accounting.stuckProcessing || health.accounting.pending || health.accounting.manualReview || health.accounting.refundCount)"
                     class="space-y-1 border-t border-marine-700 pt-2 text-xs"
                 >
                     <div class="text-err">
                         Comptabilité : {{ health.accounting.failed }} écriture(s) en échec,
-                        {{ health.accounting.stuckProcessing }} bloquée(s) en traitement depuis plus d'1 h
+                        {{ health.accounting.stuckProcessing }} bloquée(s) depuis plus d’une heure,
+                        {{ health.accounting.pending }} en attente d’envoi, {{ health.accounting.manualReview }} à vérifier,
+                        {{ health.accounting.refundCount }} remboursement(s) à rapprocher
                     </div>
                     <ul class="space-y-0.5 text-ink-300">
                         <li
@@ -135,6 +137,9 @@
                                 class="text-ink-400"
                                 >· {{ e.error }}</span
                             >
+                        </li>
+                        <li v-for="r in health.accounting.recentRefunds" :key="r._id">
+                            <span class="font-mono">{{ r._id }}</span> · Remboursement à rapprocher dans Stripe et Abby
                         </li>
                     </ul>
                 </div>

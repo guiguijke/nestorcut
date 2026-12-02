@@ -26,6 +26,7 @@ const WEBHOOK_EVENT_TYPES = [
     'checkout.session.completed',
     'checkout.session.expired',
     'invoice.payment_succeeded',
+    'charge.refunded',
     'invoice.payment_failed',
     'customer.subscription.created',
     'customer.subscription.updated',
@@ -38,20 +39,30 @@ const ACCOUNTING_ERROR_MAX = 160
 async function accountingHealth(db: any) {
     const entries = db.collection('accounting_entries')
     const stuckBefore = new Date(Date.now() - ACCOUNTING_STUCK_MS)
-    const stuckFilter = { status: 'processing', createdAt: { $lt: stuckBefore } }
-    const [failed, stuckProcessing, recent] = await Promise.all([
+    const stuckFilter = { $or: [
+        { status: 'processing', createdAt: { $lt: stuckBefore } },
+        { status: 'sending', updatedAt: { $lt: stuckBefore } },
+    ] }
+    const reviewFilter = { status: { $in: ['manual_review', 'skipped_no_key'] } }
+    const refundFilter = { $expr: { $gt: ['$amountRefundedCents', '$reviewedAmountCents'] } }
+    const refunds = db.collection('accounting_refunds')
+    const [failed, stuckProcessing, pending, manualReview, refundCount, recentRefunds, recent] = await Promise.all([
         entries.countDocuments({ status: 'failed' }),
         entries.countDocuments(stuckFilter),
+        entries.countDocuments({ status: 'ready' }),
+        entries.countDocuments(reviewFilter),
+        refunds.countDocuments(refundFilter),
+        refunds.find(refundFilter).project({ _id: 1, currency: 1, amountRefundedCents: 1, reviewedAmountCents: 1 })
+            .sort({ createdAt: -1 }).limit(10).toArray(),
         entries
-            .find({ $or: [{ status: 'failed' }, stuckFilter] })
+            .find({ $or: [{ status: { $in: ['failed', 'ready'] } }, reviewFilter, stuckFilter] })
             .project({ stripeInvoiceId: 1, status: 1, error: 1, createdAt: 1, updatedAt: 1 })
             .sort({ createdAt: -1 })
             .limit(10)
             .toArray(),
     ])
     return {
-        failed,
-        stuckProcessing,
+        failed, stuckProcessing, pending, manualReview, refundCount, recentRefunds,
         recent: recent.map((e: any) => ({
             stripeInvoiceId: e.stripeInvoiceId,
             status: e.status,

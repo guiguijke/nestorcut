@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { connectDB } from '~~/server/db/mongo'
-import { getChargeBalanceTransaction, getInvoiceChargeId, mapSubscription } from '~~/server/features/payment/stripe'
-import { createIncomeEntry } from '~~/server/features/accounting/abby'
+import { mapSubscription } from '~~/server/features/payment/stripe'
+import { recordPaidInvoice, recordRefundForReview } from '~~/server/features/accounting/receipts'
 import logger from '~~/server/utils/logger'
 import { logRef } from '~~/server/utils/logRef'
 
@@ -68,7 +68,9 @@ export default defineEventHandler(async (event) => {
         } else if (type === 'checkout.session.expired') {
             await handleCheckoutExpired(db, object)
         } else if (type === 'invoice.payment_succeeded') {
-            await handleInvoicePaid(db, object)
+            if (payload.livemode === true) await recordPaidInvoice(db, object, payload.created)
+        } else if (type === 'charge.refunded') {
+            if (payload.livemode === true) await recordRefundForReview(db, object)
         } else if (type === 'invoice.payment_failed') {
             await handleInvoicePaymentFailed(db, object)
         } else if (type === 'customer.subscription.created' || type === 'customer.subscription.updated') {
@@ -81,8 +83,12 @@ export default defineEventHandler(async (event) => {
             logger.info(`[${tag}] Unhandled event type`, { type })
         }
     } catch (err) {
-        // Log but still 200: if we throw, Stripe retries forever and floods
-        // the queue. Persistent failures are better caught by the polling sync.
+        // Stripe must redeliver accounting events when Mongo or a read-only
+        // prerequisite is unavailable. The durable send guard survives a replay.
+        if (type === 'invoice.payment_succeeded' || type === 'charge.refunded') {
+            logger.warn(`[${tag}] Accounting event awaiting redelivery`, { type, eventId: payload.id })
+            throw createError({ statusCode: 503, statusMessage: 'Accounting temporarily unavailable' })
+        }
         logger.warn(`[${tag}] Handler error for ${type}`, err)
     }
 
@@ -179,91 +185,6 @@ async function handleInvoicePaymentFailed(db, invoice) {
         { upsert: true }
     )
     logger.warn(`[${tag}] Invoice payment failed`, { stripeInvoiceId, attempt, userRef: logRef(user?.id) })
-}
-
-/**
- * Pushes every Stripe collection into the Abby income book (livre des
- * recettes → préremplit les déclarations URSSAF). Stripe stays the only
- * invoicing system (PDF invoices carry the 293 B footer); Abby only
- * receives receipts, so there is no double invoice numbering.
- *
- * Dedup: Abby has no GET /incomeBook, so sends are tracked in
- * accounting_entries (unique index on stripeInvoiceId). The insert-first
- * pattern makes concurrent webhook retries safe — the loser hits the
- * duplicate key and bows out. Refunds are NOT handled here: they are rare
- * enough to stay a manual Abby correction (documented in
- * specs/infra/stripe-go-live.md (private)).
- */
-async function handleInvoicePaid(db, invoice) {
-    const stripeInvoiceId = invoice?.id
-    const amountPaid = invoice?.amount_paid
-    // Zero-amount invoices are trial starts — nothing was collected.
-    if (!stripeInvoiceId || !amountPaid) return
-
-    let claimed = false
-    try {
-        await db.collection('accounting_entries').insertOne({
-            stripeInvoiceId,
-            status: 'processing',
-            createdAt: new Date(),
-        })
-        claimed = true
-    } catch (err) {
-        // Duplicate key: already sent or in flight. To replay a 'failed'
-        // entry, delete its document and let the next webhook retry in.
-        if (err?.code !== 11000) throw err
-    }
-    if (!claimed) return
-
-    const finish = (fields) =>
-        db
-            .collection('accounting_entries')
-            .updateOne({ stripeInvoiceId }, { $set: { ...fields, updatedAt: new Date() } })
-
-    try {
-        // EUR settles 1:1. For other currencies, record the amount actually
-        // settled in EUR (balance transaction of the charge — a French
-        // account settles in EUR).
-        let amountCents = amountPaid
-        if (invoice.currency !== 'eur') {
-            // invoice.charge is gone since "Basil": the charge is reached via
-            // Invoice Payments (payment_intent.latest_charge). If neither path
-            // yields a settled amount the entry stays 'failed' and visible
-            // instead of recording a wrong amount.
-            const chargeId = invoice.charge || (await getInvoiceChargeId(stripeInvoiceId))
-            const charge = chargeId ? await getChargeBalanceTransaction(chargeId) : null
-            const settled = charge?.balance_transaction?.amount
-            if (!settled) {
-                await finish({ status: 'failed', error: `no settled EUR amount (currency=${invoice.currency})` })
-                logger.warn(`[${tag}] Abby sync: no EUR settlement`, { stripeInvoiceId, currency: invoice.currency })
-                return
-            }
-            amountCents = settled
-        }
-
-        const abbyIncomeId = await createIncomeEntry({
-            client: invoice.customer_name || invoice.customer_email || 'Client Stripe',
-            amountCents,
-            paidAt: invoice.status_transitions?.paid_at
-                ? new Date(invoice.status_transitions.paid_at * 1000)
-                : new Date(),
-            // The Stripe invoice number (e.g. "AB12-0042") is the reference
-            // an accountant will look for.
-            reference: invoice.number || stripeInvoiceId,
-        })
-
-        if (abbyIncomeId) {
-            await finish({ status: 'sent', abbyIncomeId, amountCents, currency: 'eur' })
-            logger.info(`[${tag}] Income entry sent to Abby`, { stripeInvoiceId, amountCents })
-        } else {
-            // No API key configured: integration disabled — record as
-            // skipped so a later backfill can find the gap.
-            await finish({ status: 'skipped_no_key', amountCents })
-        }
-    } catch (err) {
-        await finish({ status: 'failed', error: String(err?.message || err) })
-        logger.warn(`[${tag}] Abby income book push failed`, { stripeInvoiceId, err })
-    }
 }
 
 /**

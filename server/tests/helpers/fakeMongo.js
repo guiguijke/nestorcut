@@ -49,6 +49,9 @@ export function matches(doc, filter) {
 }
 
 function applyUpdate(doc, update) {
+    for (const [k, value] of Object.entries(update.$max || {})) {
+        if (doc[k] == null || doc[k] < value) doc[k] = value
+    }
     if (update.$set) {
         for (const [k, v] of Object.entries(update.$set)) {
             setPath(doc, k, v)
@@ -70,6 +73,7 @@ function makeCollection(docs) {
     const calls = { findOne: [], updateOne: [], findOneAndUpdate: [], find: [], insertOne: [], deleteOne: [], deleteMany: [] }
     return {
         calls,
+        async createIndex() {},
         async insertOne(doc) {
             calls.insertOne.push(doc)
             docs.push(doc)
@@ -108,7 +112,7 @@ function makeCollection(docs) {
             const doc = docs.find((d) => matches(d, filter))
             if (!doc) {
                 if (options.upsert) {
-                    const inserted = { ...filter }
+                    const inserted = { ...filter, ...update.$setOnInsert }
                     applyUpdate(inserted, update)
                     docs.push(inserted)
                     return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 }

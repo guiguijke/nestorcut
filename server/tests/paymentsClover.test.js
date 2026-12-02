@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import './helpers/h3Shims'
+import { fakeDb as accountingDb } from './helpers/fakeMongo'
 
 // Groupe payments : API Stripe épinglée 2025-10-29.clover, champs clover
 // (webhook), mois gratuit admin (discounts) et santé comptable. Aucun appel
@@ -15,6 +16,7 @@ vi.mock('../../admin/server/db/mongo', () => ({
 }))
 vi.mock('../../admin/server/utils/auth', () => ({ requireAdmin: () => {} }))
 vi.mock('~~/server/features/accounting/abby', () => ({
+    abbyConfigured: () => true,
     createIncomeEntry: vi.fn(async (e) => {
         state.abbyCalls.push(e)
         return 'abby_1'
@@ -55,26 +57,14 @@ describe('Stripe-Version épinglée', () => {
     })
 })
 
-describe('getInvoiceChargeId (Invoice Payments)', () => {
-    it('lit payment_intent.latest_charge via /invoice_payments', async () => {
-        const { getInvoiceChargeId } = await import('~~/server/features/payment/stripe')
-        fetchImpl = async () => ({
-            data: [
-                { payment: { type: 'charge' } },
-                { payment: { type: 'payment_intent', payment_intent: { latest_charge: 'ch_9' } } },
-            ],
-        })
-        expect(await getInvoiceChargeId('in_1')).toBe('ch_9')
-        expect(fetchCalls[0].url).toBe('https://api.stripe.com/v1/invoice_payments')
-        expect(fetchCalls[0].opts.query.invoice).toBe('in_1')
-        expect(fetchCalls[0].opts.headers['Stripe-Version']).toBe(VERSION)
-    })
-
-    it('renvoie null sans paiement PaymentIntent', async () => {
-        const { getInvoiceChargeId } = await import('~~/server/features/payment/stripe')
-        fetchImpl = async () => ({ data: [] })
-        expect(await getInvoiceChargeId('in_1')).toBeNull()
-    })
+it('reads paid invoice payments with pagination evidence and the pinned API version', async () => {
+    const { getPaidInvoicePayments } = await import('~~/server/features/payment/stripe')
+    const page = { data: [], has_more: true }
+    fetchImpl = async () => page
+    expect(await getPaidInvoicePayments('in_1')).toBe(page)
+    expect(fetchCalls[0].url).toBe('https://api.stripe.com/v1/invoice_payments')
+    expect(fetchCalls[0].opts.query).toMatchObject({ invoice: 'in_1', status: 'paid' })
+    expect(fetchCalls[0].opts.headers['Stripe-Version']).toBe(VERSION)
 })
 
 function fakeDb() {
@@ -95,9 +85,9 @@ function fakeDb() {
     return { collection: col, cols }
 }
 
-async function postWebhook(type, object) {
+async function postWebhook(type, object, livemode = true) {
     const handler = (await import('~~/server/api/stripe/webhook.post.js')).default
-    const body = JSON.stringify({ id: 'evt_1', type, data: { object } })
+    const body = JSON.stringify({ id: 'evt_1', livemode, created: 1800000000, type, data: { object } })
     const t = Math.floor(Date.now() / 1000)
     const sig = crypto.createHmac('sha256', 'whsec_t').update(`${t}.${body}`).digest('hex')
     const headers = { 'stripe-signature': `t=${t},v1=${sig}` }
@@ -125,27 +115,50 @@ describe('webhook clover', () => {
         expect(state.db.cols.payment_failures.docs[0].update.$setOnInsert.stripeSubscriptionId).toBe('sub_old')
     })
 
-    it('facture non-EUR : charge retrouvée via Invoice Payments, montant réglé en EUR', async () => {
+    it('ne transfère aucun paiement ni remboursement Stripe de test au livre réel', async () => {
         state.db = fakeDb()
+        await postWebhook('invoice.payment_succeeded', { id: 'in_test', amount_paid: 1900 }, false)
+        await postWebhook('charge.refunded', { id: 'ch_test', amount_refunded: 400 }, false)
+        expect(Object.keys(state.db.cols)).toEqual(['stripe_status'])
+        expect(state.abbyCalls).toHaveLength(0)
+    })
+
+    it('conserve le remboursement réel pour vérification manuelle et refuse un acquittement si Mongo échoue', async () => {
+        state.db = accountingDb()
+        const charge = { id: 'ch_review', currency: 'eur', amount_refunded: 100 }
+        await postWebhook('charge.refunded', charge)
+        const refunds = state.db.collection('accounting_refunds')
+        expect(await refunds.findOne({ _id: charge.id })).toMatchObject({ amountRefundedCents: 100 })
+        vi.spyOn(refunds, 'updateOne').mockRejectedValueOnce(new Error('disk unavailable'))
+        await expect(postWebhook('charge.refunded', charge)).rejects.toMatchObject({ statusCode: 503 })
+        expect(state.abbyCalls).toHaveLength(0)
+    })
+
+    it('facture non-EUR : montant brut de la charge réellement réglé en EUR', async () => {
+        state.db = accountingDb()
         fetchImpl = async (url) => {
             if (url.endsWith('/invoice_payments')) {
-                return { data: [{ payment: { type: 'payment_intent', payment_intent: { latest_charge: 'ch_1' } } }] }
+                return { data: [{ amount_paid: 2000, currency: 'usd', payment: { type: 'payment_intent',
+                    payment_intent: { latest_charge: 'ch_1' } } }] }
             }
-            if (url.endsWith('/charges/ch_1')) return { balance_transaction: { amount: 1850 } }
+            if (url.endsWith('/charges/ch_1')) return { currency: 'usd', amount_captured: 2000, balance_transaction: { amount: 1850, currency: 'eur' } }
             throw new Error(`url inattendue ${url}`)
         }
-        await postWebhook('invoice.payment_succeeded', { id: 'in_3', amount_paid: 2000, currency: 'usd', number: 'N-1' })
+        await postWebhook('invoice.payment_succeeded', { id: 'in_3', status: 'paid', amount_paid: 2000, currency: 'usd', number: 'N-1' })
         expect(state.abbyCalls[0].amountCents).toBe(1850)
     })
 
-    it('facture non-EUR sans charge retrouvable : écriture failed, rien envoyé à Abby', async () => {
-        state.db = fakeDb()
+    it('une lecture Stripe indisponible rend 503 avant tout envoi à Abby', async () => {
+        state.db = accountingDb()
         fetchImpl = async () => ({ data: [] })
-        await postWebhook('invoice.payment_succeeded', { id: 'in_4', amount_paid: 2000, currency: 'usd' })
+        await expect(postWebhook('invoice.payment_succeeded', {
+            id: 'in_4', status: 'paid', amount_paid: 2000, currency: 'usd',
+        })).rejects.toMatchObject({ statusCode: 503 })
         expect(state.abbyCalls).toHaveLength(0)
-        const failed = state.db.cols.accounting_entries.docs.find((d) => d.update?.$set?.status === 'failed')
-        expect(failed).toBeTruthy()
+        expect(await state.db.collection('accounting_entries').findOne({ stripeInvoiceId: 'in_4' }))
+            .toMatchObject({ status: 'ready', error: 'stripe_payment_unavailable' })
     })
+
 })
 
 describe('grantStripeFreeMonth (clover)', () => {
@@ -232,7 +245,7 @@ describe('stripe-health : comptabilité', () => {
             },
         }
         state.db = {
-            collection: (n) => (n === 'accounting_entries' ? entries : { findOne: async () => null }),
+            collection: (n) => (n.startsWith('accounting_') ? entries : { findOne: async () => null }),
         }
         globalThis.useRuntimeConfig = () => ({ stripeSecretKey: '' })
         const handler = (await import('../../admin/server/api/payments/stripe-health.get.ts')).default

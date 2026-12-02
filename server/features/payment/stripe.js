@@ -144,27 +144,14 @@ export async function getChargeBalanceTransaction(chargeId) {
     })
 }
 
-/**
- * Finds the charge that paid an invoice. Since API version basil the Invoice
- * no longer carries `charge`: the link goes through Invoice Payments
- * (GET /v1/invoice_payments), whose payment_intent holds `latest_charge`.
- * Returns null when no paid PaymentIntent payment exists (out-of-band, credit).
- * @param {string} invoiceId
- * @returns {Promise<string|null>}
- */
-export async function getInvoiceChargeId(invoiceId) {
-    const response = await $fetch(`${STRIPE_BASE}/invoice_payments`, {
+// An invoice may have multiple or partially allocated payments. Return the
+// page with its pagination marker so accounting can detect these cases.
+export async function getPaidInvoicePayments(invoiceId) {
+    return await $fetch(`${STRIPE_BASE}/invoice_payments`, {
         method: 'GET',
         headers: authHeaders(),
         query: { invoice: invoiceId, status: 'paid', 'expand[]': 'data.payment.payment_intent' },
     })
-    for (const ip of response?.data || []) {
-        if (ip?.payment?.type !== 'payment_intent') continue
-        const latest = ip.payment.payment_intent?.latest_charge
-        const id = typeof latest === 'string' ? latest : latest?.id
-        if (id) return id
-    }
-    return null
 }
 
 /**

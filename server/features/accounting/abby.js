@@ -25,10 +25,10 @@ const ABBY_BASE = 'https://api.app-abby.com'
 export const ABBY_PRODUCT_TYPE_SERVICE_BIC = 3
 export const ABBY_PAYMENT_METHOD_STRIPE = 9
 
-function abbyKey() {
+export function abbyConfigured() {
     // useRuntimeConfig DOIT être appelé dans la fonction : au niveau module,
     // pas de contexte Nuxt et la clé serait undefined.
-    return useRuntimeConfig().abbyApiKey
+    return Boolean(useRuntimeConfig().abbyApiKey)
 }
 
 /**
@@ -39,17 +39,19 @@ function abbyKey() {
  *   paidAt: Date,
  *   reference: string,
  * }} entry montant en centimes EUR, référence = n° de facture Stripe
- * @returns {Promise<string|null>} l'id Abby de la recette, ou null si la
- *   clé API n'est pas configurée (intégration désactivée, pas une erreur)
+ * @returns {Promise<string>} identifiant confirmé par Abby
  */
 export async function createIncomeEntry({ client, amountCents, paidAt, reference }) {
-    const key = abbyKey()
+    const key = useRuntimeConfig().abbyApiKey
     if (!key) {
-        return null
+        throw new Error('Abby key unavailable')
     }
 
     const response = await $fetch(`${ABBY_BASE}/incomeBook`, {
         method: 'POST',
+        retry: 0,
+        redirect: 'error',
+        timeout: 15000,
         headers: {
             'Authorization': `Bearer ${key}`,
             'Content-Type': 'application/json',
@@ -62,25 +64,13 @@ export async function createIncomeEntry({ client, amountCents, paidAt, reference
             vatAmount: 0,
             productType: ABBY_PRODUCT_TYPE_SERVICE_BIC,
             paymentMethodUsed: { value: ABBY_PAYMENT_METHOD_STRIPE },
-            paidAt: paidAt.toISOString().slice(0, 10),
+            paidAt: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(paidAt),
             reference,
             isTaxIncluded: false,
         },
     })
-    return response?._id || null
-}
-
-/**
- * Supprime une recette (ex. après un remboursement complet).
- * @param {string} incomeId id Abby (_id renvoyé à la création)
- */
-export async function deleteIncomeEntry(incomeId) {
-    const key = abbyKey()
-    if (!key || !incomeId) {
-        return
+    if (typeof response?._id !== 'string' || !response._id.trim()) {
+        throw new Error('Abby receipt not confirmed')
     }
-    await $fetch(`${ABBY_BASE}/incomeBook/${incomeId}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${key}` },
-    })
+    return response._id
 }

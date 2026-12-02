@@ -117,7 +117,7 @@ const traces = [
 // Exemption JUSTIFIÉE : écritures comptables légales (conservation 10 ans,
 // Code de commerce L123-22). Elles ne portent que l'id de facture Stripe et
 // les montants — aucune référence à l'utilisateur.
-const EXEMPT = new Set(['accounting_entries'])
+const EXEMPT = new Set(['accounting_entries', 'accounting_refunds'])
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -125,6 +125,7 @@ beforeEach(() => {
     const cols = {}
     for (const [name, doc] of traces) (cols[name] ??= []).push(structuredClone(doc))
     cols.accounting_entries = [{ stripeInvoiceId: 'in_1', status: 'sent', amountCents: 1000 }]
+    cols.accounting_refunds = [{ _id: 'ch_1', amountRefundedCents: 500, reviewedAmountCents: 0 }]
     // Un autre utilisateur, à ne JAMAIS toucher.
     cols.users.push({ id: 'google:42', email: 'autre@example.com' })
     cols.projects.push({ ownerId: 'google:42' })
@@ -166,6 +167,7 @@ describe('deleteUserAccount', () => {
     it('conserve les écritures comptables (obligation légale)', async () => {
         await deleteUserAccount({}, user)
         expect(state.db.docs('accounting_entries')).toHaveLength(1)
+        expect(state.db.docs('accounting_refunds')).toHaveLength(1)
     })
 
     it('supprime la fiche listmonk même sans opt-in newsletter', async () => {
@@ -201,6 +203,7 @@ describe('deleteUserAccount', () => {
         // Exemptions : AUCUNE donnée de l'utilisateur, raison par collection.
         const exempt = {
             accounting_entries: 'écritures comptables légales, id de facture Stripe + montants seulement',
+            accounting_refunds: 'rapprochement comptable, identifiant de charge Stripe et montants',
             admins: 'comptes administrateurs, pas des utilisateurs',
             app_meta: "métadonnées techniques de l'application",
             promoCodes: 'campagnes (compteur de rédemptions), sans référence utilisateur',
