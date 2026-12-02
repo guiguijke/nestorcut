@@ -5,13 +5,13 @@ import { processingType } from '../../constants/files.constants'
 import { MAX_SHEETS_PER_JOB } from '../../shared/constants/payment.constants'
 
 // Quantité illimitée dans le magasin des réglages : requête, validité, bornes,
-// gestes sur les lignes. Hors d'un projet « Cet appareil », la clé est ignorée.
+// gestes sur les lignes et limites propres à la démo.
 
 let store
 
 const file = { slug: 'f1', name: 'f1.dxf', demoQuantity: 3, processingStatus: processingType.done, parts: [{ width: 50, height: 50 }] }
 
-const setup = async (local) => {
+const setup = async (local, isDemo = false) => {
     vi.resetModules()
     vi.doMock('~/composables/useUnit', () => ({ getUnitState: () => 'mm' }))
     vi.doMock('~/composables/localFilesStore', () => ({
@@ -23,7 +23,7 @@ const setup = async (local) => {
     vi.stubGlobal('authStore', { actions: { setUser: vi.fn(async () => {}) } })
     vi.stubGlobal('tryUseNuxtApp', () => ({ runWithContext: (fn) => fn() }))
     vi.stubGlobal('navigateTo', vi.fn())
-    vi.stubGlobal('$fetch', vi.fn(async () => ({ name: 'p', slug: 'p', local, files: [file] })))
+    vi.stubGlobal('$fetch', vi.fn(async () => ({ name: 'p', slug: 'p', local, isDemo, files: [file] })))
     store = (await import('~/composables/files')).filesStore
     await store.actions.getProject(API_ROUTES.PROJECT('p'))
     // Un projet « Cet appareil » lit ses fichiers dans le navigateur : posés ici.
@@ -102,12 +102,12 @@ describe('requête', () => {
         expect(body().params.sheetCount).toBe(1)
     })
 
-    it('autre projet : la clé est ignorée, la quantité saisie part', async () => {
+    it('projet serveur : le moteur reçoit la quantité illimitée', async () => {
         await setup(false)
         set([A('250', { unlimited: true }), A('4')])
-        expect(store.getters.requestBody).not.toContain('unlimited')
-        expect(body().params.sheets.map((s) => s.count)).toEqual([250, 4])
-        expect(body().params.sheetCount).toBe(250)
+        expect(body().params.sheets[0].unlimited).toBe(true)
+        expect(body().params.sheets.map((s) => s.count)).toEqual([1, 4])
+        expect(body().params.sheetCount).toBe(1)
     })
 
     it.each([[true], [false]])('sans illimitée (projet local : %s), le corps d\'avant à l\'octet', async (local) => {
@@ -139,6 +139,9 @@ describe('contrôles', () => {
         expect(store.getters.nestRequestError).toBe('project.invalidParams')
         await setup(false)
         set([A('', { unlimited: true })])
+        expect(store.getters.nestRequestError).not.toBe('project.invalidParams')
+        await setup(false, true)
+        set([A('', { unlimited: true })])
         expect(store.getters.nestRequestError).toBe('project.invalidParams')
     })
 
@@ -149,6 +152,9 @@ describe('contrôles', () => {
         set([A(String(MAX_SHEETS_PER_JOB + 1)), A('1', { unlimited: true })])
         expect(store.getters.sheetCountTooHigh).toBe(true)
         await setup(false)
+        set([A(String(MAX_SHEETS_PER_JOB)), A('500', { unlimited: true })])
+        expect(store.getters.sheetCountTooHigh).toBe(false)
+        await setup(false, true)
         set([A(String(MAX_SHEETS_PER_JOB)), A('500', { unlimited: true })])
         expect(store.getters.sheetCountTooHigh).toBe(true)
     })

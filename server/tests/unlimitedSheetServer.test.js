@@ -61,10 +61,10 @@ const localDb = (userDoc = user()) => fakeDb({
     projects: [{ slug: 'p1', ownerId: 'u1', local: true }],
     user_dxf_files: [],
 })
-const serverDb = (userDoc) => fakeDb({
+const serverDb = (userDoc, polygonParts = []) => fakeDb({
     users: [userDoc],
     projects: [{ slug: 'p1', ownerId: 'u1' }],
-    user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'p.dxf' }],
+    user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'p.dxf', polygonParts }],
 })
 const demoDb = (userDoc) => fakeDb({
     users: [userDoc],
@@ -103,9 +103,35 @@ describe('POST nest - quantité illimitée', () => {
         expect(JSON.stringify(state.enqueued[0].params)).not.toContain('unlimited')
     })
 
-    it.each([['projet serveur', serverDb], ['projet démo', demoDb]])('%s : 400 unlimited_sheet_local_only, rien en file, quota intact', async (_l, make) => {
+    it('projet serveur : met en file le stock et le format illimité', async () => {
+        state.db = serverDb(user())
+        await nestHandler(ev('u1', 'p1', body([A(1), OPEN])))
+        expect(state.enqueued[0].params.sheets).toEqual([A(1), OPEN])
+    })
+
+    it.each([undefined, 5])('précontrôle serveur : plusieurs tôles du format illimité, bord %s', async (edgeDistance) => {
+        const square = { coordinates: [[0, 0], [60, 0], [60, 60], [0, 60], [0, 0]], holes: [] }
+        const stock = { width: 100, height: 100, count: 1 }
+        const request = body([stock])
+        request.files[0].count = 8
+        if (edgeDistance !== undefined) request.params.edgeDistance = edgeDistance
+        state.db = serverDb(user(), [square])
+        await expect(nestHandler(ev('u1', 'p1', request))).rejects.toMatchObject({ statusCode: 422 })
+
+        request.params.sheets = [{ ...stock, unlimited: true }]
+        await nestHandler(ev('u1', 'p1', request))
+        expect(state.enqueued[0].params.sheets).toEqual([{ ...stock, unlimited: true }])
+    })
+
+    it('conserve le format illimité quand sa quantité saisie vaut zéro', async () => {
+        state.db = serverDb(user())
+        await nestHandler(ev('u1', 'p1', body([A(2), A(0, { unlimited: true })])))
+        expect(state.enqueued[0].params.sheets).toEqual([A(2), OPEN])
+    })
+
+    it('démo : réglage refusé, rien en file, quota intact', async () => {
         const userDoc = user()
-        state.db = make(userDoc)
+        state.db = demoDb(userDoc)
         await expect(nestHandler(ev('u1', 'p1', body([A(1), OPEN])))).rejects.toMatchObject({
             statusCode: 400,
             statusMessage: 'unlimited_sheet_local_only',

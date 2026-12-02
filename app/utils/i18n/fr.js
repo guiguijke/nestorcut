@@ -1132,7 +1132,7 @@ export default {
     "settings.sheetUnlimited": "Quantité illimitée",
     "settings.sheetUnlimitedAria": "Quantité illimitée : {sheet}",
     "settings.sheetUnlimitedHint": "Prise après les tôles à quantité fixe, autant qu'il en faut ({n} tôles au plus par calcul).",
-    "settings.sheetUnlimitedLocalOnly": "Pour l'instant, la quantité illimitée n'existe que pour les projets « Cet appareil ».",
+    "settings.sheetUnlimitedDemo": "Utilisez un projet personnel pour choisir une quantité de tôles illimitée.",
     "file.maxFill": "Insérer le maximum de pièces",
     "file.maxFillAria": "Insérer le maximum de pièces : {name}",
     "file.ratioLabel": "Proportion",

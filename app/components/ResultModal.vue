@@ -355,7 +355,7 @@ const capacityPanel = computed(() => {
     }, {
         // Quantité illimitée : lue pour un projet « Cet appareil » seulement
         // (pas de « Ajouter des tôles » alors).
-        sheets: sheetsForProject(p.sheets || [], Boolean(unref(filesStore.getters.projectLocal))),
+        sheets: sheetsForProject(p.sheets || [], !unref(filesStore.getters.projectDemo)),
         spaceMm: displayToMm(num(p.space)),
         kerfMm: displayToMm(num(p.kerf)),
     })

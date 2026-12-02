@@ -1026,7 +1026,7 @@ export default {
     "settings.sheetUnlimited": "Cantidad ilimitada",
     "settings.sheetUnlimitedAria": "Cantidad ilimitada: {sheet}",
     "settings.sheetUnlimitedHint": "Se usa después de las chapas de cantidad fija, tantas como hagan falta ({n} chapas como máximo por cálculo).",
-    "settings.sheetUnlimitedLocalOnly": "Por ahora la cantidad ilimitada solo existe para los proyectos de «Este dispositivo».",
+    "settings.sheetUnlimitedDemo": "Usa un proyecto personal para elegir una cantidad ilimitada de chapas.",
     "file.maxFill": "Insertar el máximo de piezas",
     "file.maxFillAria": "Insertar el máximo de piezas: {name}",
     "file.ratioLabel": "Proporción",

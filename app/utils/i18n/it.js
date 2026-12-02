@@ -1021,7 +1021,7 @@ export default {
     "settings.sheetUnlimited": "Quantità illimitata",
     "settings.sheetUnlimitedAria": "Quantità illimitata: {sheet}",
     "settings.sheetUnlimitedHint": "Usata dopo le lamiere a quantità fissa, quante ne servono (al massimo {n} lamiere per calcolo).",
-    "settings.sheetUnlimitedLocalOnly": "Per ora la quantità illimitata esiste solo per i progetti su «Questo dispositivo».",
+    "settings.sheetUnlimitedDemo": "Usa un progetto personale per scegliere una quantità illimitata di lamiere.",
     "file.maxFill": "Inserisci il massimo di pezzi",
     "file.maxFillAria": "Inserisci il massimo di pezzi: {name}",
     "file.ratioLabel": "Proporzione",

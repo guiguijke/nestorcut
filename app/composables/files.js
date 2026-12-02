@@ -270,7 +270,7 @@ function createFilesState() {
             maxFillBlockReason({
                 local: state.projectLocal,
                 isDemo: state.projectDemo,
-                unlimited: hasUnlimitedSheet(sheetsForProject(normalizedSheets(state.params), state.projectLocal)),
+                unlimited: hasUnlimitedSheet(sheetsForProject(normalizedSheets(state.params), !state.projectDemo)),
             })
         ),
         currentFilesSlug: computed(
@@ -286,9 +286,9 @@ function createFilesState() {
         ),
         isInvalidParams: computed(() => {
             if (state.ratioInvalid) return true
-            // Quantité illimitée (projet « Cet appareil ») : la quantité saisie
+            // Quantité illimitée : la quantité saisie
             // n'est pas lue, elle n'a pas à être valide.
-            const sheets = sheetsForProject(normalizedSheets(state.params), state.projectLocal)
+            const sheets = sheetsForProject(normalizedSheets(state.params), !state.projectDemo)
             if (sheets.length === 0) return false
             const invalid = sheets.some(
                 (sheet) =>
@@ -315,9 +315,8 @@ function createFilesState() {
             })
         ),
         requestBody: computed(() => {
-            // Quantité illimitée : lue pour un projet « Cet appareil » seulement ;
-            // elle part alors avec `unlimited: true` et une quantité de 1.
-            const sheets = sheetsForProject(normalizedSheets(state.params), state.projectLocal)
+            // L'illimitée voyage avec une quantité de 1 ; le moteur calcule la borne.
+            const sheets = sheetsForProject(normalizedSheets(state.params), !state.projectDemo)
             const first = sheets[0] || { width: 0, height: 0, count: 0 }
             const sentCount = (sheet) => (isUnlimitedSheet(sheet) ? 1 : Number(sheet.count))
             // Params hold DISPLAY-unit strings (the user's preferred unit) — the
@@ -1777,7 +1776,7 @@ export const filesStore = readonly({
         demoQuotaReached: getter((state) => state.demoQuotaReached),
         // d6 : miroir UX de la borne technique (Σ count > MAX_SHEETS_PER_JOB),
         // quantités illimitées non comptées (comme le serveur).
-        sheetCountTooHigh: getter((state) => exceedsMaxSheets(sheetsForProject(normalizedSheets(state.params), state.projectLocal))),
+        sheetCountTooHigh: getter((state) => exceedsMaxSheets(sheetsForProject(normalizedSheets(state.params), !state.projectDemo))),
         nestError: getter((state) => state.nestError),
         nestRefusals: getter((state) => state.nestRefusals),
         // Plus de formats que le serveur n'en prend : refusé ici avant le POST.

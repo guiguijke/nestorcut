@@ -5,6 +5,7 @@ import { DOMAINS } from '~~/server/core/domains'
 import { enqueueNestingJob } from '~~/server/core/project/service'
 import { trackEvent } from '~~/server/tracking/add'
 import { edgeShiftMm } from '~~/app/utils/spacingParams'
+import { effectiveSheets } from '~~/app/utils/sheetStock'
 import { assertCanNest, assertCanNestDemo, assertSheetCountWithinMax, BROWSER_COMPUTE, browserWalksForTier, COMPUTE_TIERS, QUALITY_WALKS, getComputeProfile, getComputeTier, maxParallelNestsForTier, refundNestCharge, resolveComputeLocation, validateDirections, NEST_DIRECTIONS } from '~~/server/utils/entitlement'
 import {
     DEMO_MAX_DIRECTIONS,
@@ -250,9 +251,8 @@ export default defineEventHandler(async (event) => {
         return raw
     }
 
-    // « Quantité illimitée » d'une tôle : booléen seulement, et pour un projet
-    // « cet appareil » seulement (le worker Python ne sait pas la lire) ; refus
-    // 400 AVANT toute charge de quota, comme edge_distance_local_only. `false`
+    // Quantité illimitée dans les projets personnels. La démo garde ses
+    // limites avant toute charge de quota. `false`
     // n'écrit rien : la clé n'existe même pas, le document reste ce qu'il était.
     const checkedUnlimited = (raw) => {
         if (typeof raw !== 'boolean') {
@@ -263,7 +263,7 @@ export default defineEventHandler(async (event) => {
             })
         }
         if (!raw) return {}
-        if (isDemo || !project.local) {
+        if (isDemo) {
             throw createError({
                 statusCode: 400,
                 statusMessage: 'unlimited_sheet_local_only',
@@ -285,7 +285,7 @@ export default defineEventHandler(async (event) => {
             .map((sheet) => ({
                 width: Number(sheet.width),
                 height: Number(sheet.height),
-                count: Math.floor(Number(sheet.count)),
+                count: sheet.unlimited === true ? 1 : Math.floor(Number(sheet.count)),
                 // Tôle importée d'un DXF : SEUL son identifiant opaque (le slug
                 // du dossier IndexedDB du navigateur) peut arriver ici, jamais
                 // un nom ni une forme. Absent pour une tôle rectangulaire : la
@@ -387,8 +387,7 @@ export default defineEventHandler(async (event) => {
         throw invalidSheetError()
     }
     // d6 : borne technique, tous paliers, démo comprise — avant le 422 et toute charge.
-    // Une tôle à quantité illimitée ne compte pas : le navigateur lui donne ce que
-    // la borne laisse après le stock.
+    // Les formats illimités se partagent la capacité restante après le stock.
     assertSheetCountWithinMax(normalizedSheets.reduce((sum, s) => sum + (s.unlimited ? 0 : Number(s.count) || 0), 0))
     if (!project.local) {
         const partsBySlug = new Map(
@@ -422,10 +421,11 @@ export default defineEventHandler(async (event) => {
             // active qui n'a plus de place (dimension moteur <= 0) : pas de
             // pré-contrôle, le worker refuse avec la valeur maximale.
             const d = edgeDistance === null ? 0 : edgeShiftMm(space, edgeDistance)
-            let engineSheets = normalizedSheets
+            const availableSheets = effectiveSheets(normalizedSheets)
+            let engineSheets = availableSheets
             let skipCapacity = false
             if (d !== 0) {
-                engineSheets = normalizedSheets.map((s) => ({
+                engineSheets = availableSheets.map((s) => ({
                     width: f32AtOrBelow(s.width - 2 * d),
                     height: f32AtOrBelow(s.height - 2 * d),
                     count: s.count,
@@ -451,7 +451,7 @@ export default defineEventHandler(async (event) => {
                 // = demandé + marge (comme le constructeur du navigateur).
                 const lever = d === 0
                     ? cap
-                    : (capacityReport(parts, normalizedSheets, space + curveMargin, { edge: edgeDistance + curveMargin }) || cap)
+                    : (capacityReport(parts, availableSheets, space + curveMargin, { edge: edgeDistance + curveMargin }) || cap)
                 const totalMax = Object.values(cap.maxPartsAtSpacing || {})
                     .reduce((n, v) => n + Number(v || 0), 0)
                 throw createError({

@@ -87,7 +87,7 @@
                          fixe. Calcul dans le navigateur seulement : grisée
                          ailleurs, avec sa raison sous la liste. -->
                     <label
-                        :class="['size__checkbox', 'size__unlimited', { 'size__unlimited--off': !isLocalProject }]"
+                        :class="['size__checkbox', 'size__unlimited', { 'size__unlimited--off': isDemoProject }]"
                     >
                         <input
                             type="checkbox"
@@ -95,7 +95,7 @@
                             :aria-label="t('settings.sheetUnlimitedAria', { sheet: sheetTitle(sheet, index) })"
                             :aria-describedby="unlimitedDescription(sheet, index)"
                             :checked="unlimitedOn(sheet)"
-                            :disabled="!isLocalProject || unlimitedBlockedByMaxFill(sheet)"
+                            :disabled="isDemoProject || unlimitedBlockedByMaxFill(sheet)"
                             @change="setSheetUnlimited(index, $event.target.checked)"
                         />
                         <span>{{ t('settings.sheetUnlimited') }}</span>
@@ -107,8 +107,8 @@
                         data-testid="settings-sheet-unlimited-hint"
                     >{{ t('settings.sheetUnlimitedHint', { n: fmtNumber(MAX_SHEETS_PER_JOB, 0) }) }}</p>
                 </div>
-                <p v-if="!isLocalProject" :id="`${unlimitedId}-local`" class="size__rule" data-testid="settings-unlimited-local-only">
-                    {{ t('settings.sheetUnlimitedLocalOnly') }}
+                <p v-if="isDemoProject" :id="`${unlimitedId}-demo`" class="size__rule" data-testid="settings-unlimited-demo">
+                    {{ t('settings.sheetUnlimitedDemo') }}
                 </p>
                 <!-- Une fiche « Insérer le maximum de pièces » est cochée : le
                      remplissage n'aurait pas de fin avec une tôle illimitée. -->
@@ -355,9 +355,7 @@
     // Tôle importée d'un DXF : projet local seulement. Entrée (« Importer »),
     // édition des zones (ligne `index`), et suppression avec son enregistrement.
     const isLocalProject = computed(() => Boolean(unref(getters.projectLocal)))
-    // Quantité illimitée active : cochée ET projet « Cet appareil » (ailleurs la
-    // quantité saisie vaut).
-    const unlimitedOn = (sheet) => isLocalProject.value && isUnlimitedSheet(sheet)
+    const unlimitedOn = (sheet) => !isDemoProject.value && isUnlimitedSheet(sheet)
     // Fiches cochées « Insérer le maximum de pièces » : la quantité illimitée est
     // grisée tant qu'il y en a une (une tôle déjà illimitée reste décochable).
     const maxFillCount = computed(() => Number(unref(getters.maxFillCount)) || 0)
@@ -368,7 +366,7 @@
     // est cochée, la raison quand le projet ne la permet pas.
     const unlimitedId = useId()
     const unlimitedDescription = (sheet, index) => {
-        if (!isLocalProject.value) return `${unlimitedId}-local`
+        if (isDemoProject.value) return `${unlimitedId}-demo`
         if (unlimitedBlockedByMaxFill(sheet)) return `${unlimitedId}-maxfill`
         return unlimitedOn(sheet) ? `${unlimitedId}-hint-${index}` : undefined
     }

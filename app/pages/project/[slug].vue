@@ -1036,7 +1036,7 @@ const currentSheets = computed(() => {
 })
 // Les tôles telles que CE projet les lit : la quantité illimitée ne vaut que
 // pour un projet « Cet appareil » (ailleurs la clé est ignorée).
-const projectSheets = computed(() => sheetsForProject(unref(currentSheets), Boolean(unref(filesGetters.projectLocal))));
+const projectSheets = computed(() => sheetsForProject(unref(currentSheets), !unref(filesGetters.projectDemo)));
 // Pour les contrôles et l'estimation : une tôle illimitée porte sa quantité
 // effective, jamais la quantité saisie. Sans tôle illimitée : les mêmes lignes.
 const computedSheets = computed(() => effectiveSheets(unref(projectSheets)));

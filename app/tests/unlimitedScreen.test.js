@@ -43,7 +43,7 @@ function dedentedImports(file) {
     return copy
 }
 
-async function mountSettings({ local, sheets }) {
+async function mountSettings({ local, sheets, demo = false }) {
     const setSheetUnlimited = vi.fn()
     // Comme le magasin réel (readonly) : les getters rendent des valeurs.
     const getters = {
@@ -64,7 +64,7 @@ async function mountSettings({ local, sheets }) {
             }),
             filesStore: { getters, actions },
             authStore: { getters: { user: Vue.ref(null) } },
-            useRoute: () => ({ params: { slug: 'p' } }),
+            useRoute: () => ({ params: { slug: demo ? demoConstants.DEMO_PROJECT_SLUG : 'p' } }),
         },
         modules: {
             '~/utils/units': units,
@@ -127,17 +127,17 @@ describe('panneau de réglages', () => {
         expect(quantities.map((i) => [i.props.value, Boolean(i.props.disabled)])).toEqual([['3', false], ['∞', true]])
         expect(all('settings-sheet-unlimited-hint')).toHaveLength(1)
         expect(view.textOf(all('settings-sheet-unlimited-hint')[0])).toBe('settings.sheetUnlimitedHint {"n":"1000"}')
-        expect(all('settings-unlimited-local-only')).toHaveLength(0)
+        expect(all('settings-unlimited-demo')).toHaveLength(0)
         boxes[0].props.onChange({ target: { checked: true } })
         boxes[1].props.onChange({ target: { checked: false } })
         expect(setSheetUnlimited.mock.calls).toEqual([[0, true], [1, false]])
     })
 
-    it('autre projet : cases grisées, jamais cochées, une seule phrase, la quantité saisie reste', async () => {
-        const { all, inputs } = await mountSettings({ local: false, sheets: [row('3'), row('5', { unlimited: true })] })
+    it('démo : cases grisées, jamais cochées, une seule phrase, la quantité saisie reste', async () => {
+        const { all, inputs } = await mountSettings({ local: false, demo: true, sheets: [row('3'), row('5', { unlimited: true })] })
         expect(all('settings-sheet-unlimited').map((b) => [b.props.checked, b.props.disabled]))
             .toEqual([[false, true], [false, true]])
-        expect(all('settings-unlimited-local-only')).toHaveLength(1)
+        expect(all('settings-unlimited-demo')).toHaveLength(1)
         expect(all('settings-sheet-unlimited-hint')).toHaveLength(0)
         expect(inputs().filter((i) => i.props.value === '5').map((i) => Boolean(i.props.disabled))).toEqual([false])
     })
@@ -160,9 +160,9 @@ describe('panneau de réglages', () => {
         expect(described(second)).toBe(hint.props.id)
     })
 
-    it('autre projet : les cases pointent la raison', async () => {
-        const { all } = await mountSettings({ local: false, sheets: [row('3'), row('5')] })
-        const [reason] = all('settings-unlimited-local-only')
+    it('démo : les cases pointent la raison', async () => {
+        const { all } = await mountSettings({ local: false, demo: true, sheets: [row('3'), row('5')] })
+        const [reason] = all('settings-unlimited-demo')
         expect(reason.props.id).toBeTruthy()
         expect(all('settings-sheet-unlimited').map(described)).toEqual([reason.props.id, reason.props.id])
     })
@@ -335,7 +335,7 @@ describe('rapport', () => {
 
     it('les textes existent dans les six langues, et le libellé parle de quantité', () => {
         const keys = [
-            'settings.sheetUnlimited', 'settings.sheetUnlimitedAria', 'settings.sheetUnlimitedHint', 'settings.sheetUnlimitedLocalOnly',
+            'settings.sheetUnlimited', 'settings.sheetUnlimitedAria', 'settings.sheetUnlimitedHint', 'settings.sheetUnlimitedDemo',
             'report.supply.fromStock', 'report.supply.toBuy', 'report.supply.column', 'report.supply.stock', 'report.supply.new',
         ]
         for (const [lang, dict] of Object.entries(DICTS)) {

@@ -1155,7 +1155,7 @@ export default {
     'settings.sheetUnlimited': 'Unlimited quantity',
     'settings.sheetUnlimitedAria': 'Unlimited quantity: {sheet}',
     'settings.sheetUnlimitedHint': 'Used after the fixed-quantity sheets, as many as needed ({n} sheets at most per calculation).',
-    'settings.sheetUnlimitedLocalOnly': "For now, unlimited quantity is available for \"This device\" projects only.",
+    "settings.sheetUnlimitedDemo": "Use a personal project to choose an unlimited sheet quantity.",
     "file.maxFill": "Insert as many parts as fit",
     "file.maxFillAria": "Insert as many parts as fit: {name}",
     "file.ratioLabel": "Ratio",

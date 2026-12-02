@@ -3,9 +3,8 @@
  * le constructeur de payload et les passes d'après-calcul. Module PUR.
  *
  * Donnée : `params.sheets[].unlimited === true`, clé ABSENTE sinon (jamais
- * `false`). La quantité saisie de la ligne reste gardée telle quelle. Seuls les
- * projets « Cet appareil » (calcul navigateur) la lisent : ailleurs la clé est
- * ignorée et la quantité saisie vaut (`sheetsForProject`).
+ * `false`). La quantité saisie reste disponible quand la case est décochée.
+ * La démo continue à utiliser cette quantité.
  *
  * La règle : les tôles à quantité fixe (« le stock ») sont remplies d'abord, les
  * illimitées complètent. Sans aucune tôle illimitée, chaque fonction rend son
@@ -17,11 +16,9 @@ export const isUnlimitedSheet = (row) => row?.unlimited === true
 
 export const hasUnlimitedSheet = (rows) => Array.isArray(rows) && rows.some(isUnlimitedSheet)
 
-/** Lignes de réglages telles que le projet les lit : hors d'un projet « Cet
- * appareil » (`local` faux), la clé `unlimited` est retirée. Rien à retirer :
- * la liste elle-même. */
-export function sheetsForProject(rows, local) {
-    if (local || !hasUnlimitedSheet(rows)) return rows
+/** La démo ignore le marqueur des projets personnels. */
+export function sheetsForProject(rows, allowUnlimited) {
+    if (allowUnlimited || !hasUnlimitedSheet(rows)) return rows
     return rows.map((row) => {
         if (!isUnlimitedSheet(row)) return row
         const rest = { ...row }

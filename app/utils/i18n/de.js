@@ -1024,7 +1024,7 @@ export default {
     "settings.sheetUnlimited": "Unbegrenzte Menge",
     "settings.sheetUnlimitedAria": "Unbegrenzte Menge: {sheet}",
     "settings.sheetUnlimitedHint": "Wird nach den Blechen mit fester Menge verwendet, so viele wie nötig (höchstens {n} Bleche pro Berechnung).",
-    "settings.sheetUnlimitedLocalOnly": "Die unbegrenzte Menge gibt es vorerst nur für Projekte auf „Dieses Gerät“.",
+    "settings.sheetUnlimitedDemo": "In einem eigenen Projekt können Sie eine unbegrenzte Blechmenge wählen.",
     "file.maxFill": "Maximal viele Teile einfügen",
     "file.maxFillAria": "Maximal viele Teile einfügen: {name}",
     "file.ratioLabel": "Verhältnis",
