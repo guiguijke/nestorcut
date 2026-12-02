@@ -124,6 +124,8 @@ export default {
     "plans.billing.period": "Abrechnungszeitraum",
     "plans.billing.month": "Monatlich",
     "plans.billing.year": "Jährlich",
+    "plans.billing.twelveMonths": "12 Monatsraten",
+    "plans.billing.saving": "Rund {percent} Ersparnis",
     "plans.compare": "Pläne vergleichen",
     "plans.tier.free": "Free",
     "plans.tier.unlimited": "Unlimited",

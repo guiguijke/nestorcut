@@ -134,6 +134,8 @@ export default {
     "plans.billing.period": "Billing period",
     "plans.billing.month": "Monthly",
     "plans.billing.year": "Yearly",
+    "plans.billing.twelveMonths": "12 monthly payments",
+    "plans.billing.saving": "Save ≈ {percent}",
     'plans.compare': 'Compare plans',
     'plans.tier.free': 'Free',
     'plans.tier.unlimited': 'Unlimited',

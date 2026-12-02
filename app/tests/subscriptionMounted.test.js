@@ -38,7 +38,8 @@ async function mountCard(info, { locale = 'fr', context = null, paidDisabled = f
     const view = await mountSfc(file('../components/Subscription.vue'), {
         props: { context },
         modules: { '~/utils/track': { trackEvent } },
-        components: { UiBadge: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue') },
+        components: { UiBadge: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue'),
+            AnnualPlanSavings: file('../components/AnnualPlanSavings.vue'), BillingSavingsBadge: file('../components/BillingSavingsBadge.vue') },
         globals: {
             useLocale: () => ({ locale: localeRef, t: (key, params) => translate(key, locale, params) }),
             useRuntimeConfig: () => ({ public: { paidPlansDisabled: paidDisabled } }),
@@ -130,7 +131,8 @@ async function mountPlans({ info, level = 'free', locale = 'fr', catalog = { sta
     const trackEvent = vi.fn()
     const view = await mountSfc(file('../pages/plans.vue'), {
         modules: { '~/utils/track': { trackEvent } },
-        components: { MainButton: file('../components/MainButton.vue'), LoginView: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue') },
+        components: { MainButton: file('../components/MainButton.vue'), LoginView: passthrough, BillingIntervalPicker: file('../components/BillingIntervalPicker.vue'),
+            AnnualPlanSavings: file('../components/AnnualPlanSavings.vue'), BillingSavingsBadge: file('../components/BillingSavingsBadge.vue') },
         globals: {
             definePageMeta: () => {},
             useLoginDialog: () => ref(false),
@@ -386,7 +388,15 @@ describe('annual subscription purchase and upgrade', () => {
 
     it('passes the chosen annual price from /plans into the dialog and Checkout', async () => {
         const plans = await mountPlans({ info: guest, catalog: offers })
-        await plans.view.click(plans.view.buttonNamed('Annuel'))
+        expect(plans.view.byClass('annual-savings')).toHaveLength(0)
+        const year = plans.view.buttonNamed('Annuel −16,7 %')
+        expect(year.props['aria-pressed']).toBe(false)
+        expect(year.props['aria-label']).toMatch(/Annuel, .*16,7\s*% d’économie/)
+        await plans.view.click(year)
+        const comparisons = plans.view.byClass('annual-savings').map(plans.view.textOf)
+        expect(comparisons).toHaveLength(2)
+        expect(comparisons[0]).toMatch(/12 mensualités\s+228\s*€.*16,7\s*%/)
+        expect(comparisons[1]).toMatch(/12 mensualités\s+468\s*€.*16,7\s*%/)
         expect(plans.view.text()).toMatch(/390\s*€\s*\/ an/)
         await plans.view.click(plans.cards.pro)
         const context = { source: 'plans', offer: 'privacy', interval: 'year' }
@@ -400,9 +410,12 @@ describe('annual subscription purchase and upgrade', () => {
 
     it('changes the cadence inside the dialog and describes the annual charge after the trial', async () => {
         const { view } = await mountCard({ ...guest, trialEligible: true }, { level: 'free' })
-        await view.click(view.buttonNamed('Annuel'))
+        await view.click(view.buttonNamed('Annuel −16,7 %'))
+        expect(view.byClass('annual-savings')).toHaveLength(2)
+        expect(view.textOf(view.byTestId('subscription-pro-offer'))).toMatch(/12 mensualités\s+468\s*€.*16,7\s*%/)
         expect(view.textOf(view.byTestId('subscription-terms'))).toMatch(/190\s*€ par an/)
         await view.click(view.buttonNamed('Mensuel'))
+        expect(view.byClass('annual-savings')).toHaveLength(0)
         expect(view.textOf(view.byTestId('subscription-terms'))).toMatch(/19\s*€ par mois/)
     })
 

@@ -4,6 +4,32 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.33
+
+*FR*
+
+- Pour Unlimited et Pro, le site et l’application affichent le prix annuel, le total de douze mensualités et le pourcentage économisé.
+
+*EN*
+
+- The website and app show the yearly price for Unlimited and Pro alongside the cost of twelve monthly payments and the percentage saved.
+
+*PT*
+
+- O site e o aplicativo mostram o preço anual dos planos Unlimited e Pro, o total de doze mensalidades e o percentual de economia.
+
+*IT*
+
+- Il sito e l’app mostrano il prezzo annuale di Unlimited e Pro, il totale di dodici mensilità e la percentuale di risparmio.
+
+*DE*
+
+- Website und App zeigen für Unlimited und Pro den Jahrespreis, die Summe von zwölf Monatszahlungen und die prozentuale Ersparnis.
+
+*ES*
+
+- La web y la aplicación muestran el precio anual de Unlimited y Pro, el total de doce mensualidades y el porcentaje de ahorro.
+
 ## V0.9.32
 
 *FR*

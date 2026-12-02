@@ -118,6 +118,8 @@ export default {
     "plans.billing.period": "Período de cobrança",
     "plans.billing.month": "Mensal",
     "plans.billing.year": "Anual",
+    "plans.billing.twelveMonths": "12 mensalidades",
+    "plans.billing.saving": "Economia de ≈ {percent}",
     "plans.compare": "Comparar planos",
     "plans.tier.free": "Free",
     "plans.tier.unlimited": "Unlimited",

@@ -40,6 +40,37 @@ export function formatPlanMoney(amount, currency, locale = 'en') {
     }).format(amount)
 }
 
+function annualSavingsRate(monthly) {
+    const annual = monthly?.annual
+    if (monthly?.interval !== 'month' || annual?.interval !== 'year'
+        || monthly.available === false || annual.available === false
+        || !/^[a-z]{3}$/i.test(monthly.currency || '') || monthly.currency !== annual.currency
+        || !Number.isFinite(monthly.amount) || !Number.isFinite(annual.amount)
+        || monthly.amount <= 0 || annual.amount <= 0) return 0
+
+    const total = monthly.amount * 12
+    return annual.amount < total && Number.isFinite(total) ? (total - annual.amount) / total : 0
+}
+
+function formatSavingsRate(rate, locale) {
+    return new Intl.NumberFormat(intlTag(locale), { style: 'percent', maximumFractionDigits: 1 }).format(rate)
+}
+
+export function annualPlanSavings(monthly, locale = 'en') {
+    const rate = annualSavingsRate(monthly)
+    if (!rate) return null
+    return {
+        total: formatPlanMoney(monthly.amount * 12, monthly.currency, locale),
+        percent: formatSavingsRate(rate, locale),
+    }
+}
+
+export function commonAnnualSavings(plans, locale = 'en') {
+    const rates = plans.filter(plan => plan && plan.available !== false).map(annualSavingsRate)
+    const [rate] = rates
+    return rate && rates.every(value => value === rate) ? formatSavingsRate(rate, locale) : null
+}
+
 /**
  * Nom accessible d'un bouton d'offre : le libellé visible, puis l'offre. Deux
  * « Essayer 7 jours » ne se confondent plus au clavier ni au lecteur d'écran.

@@ -7,7 +7,8 @@
             </p>
         </section>
 
-        <BillingIntervalPicker v-if="annualAvailable && !subscriberInterval" v-model="selectedInterval" />
+        <BillingIntervalPicker v-if="annualAvailable && !subscriberInterval" v-model="selectedInterval"
+            :savings="commonAnnualSavings([plans?.standard, plans?.privacy], locale)" />
         <section class="plans__cards cards">
             <div
                 v-for="tier in tiers"
@@ -23,6 +24,7 @@
                     {{ tier.price }}
                     <span class="cards__interval">/ {{ tier.intervalLabel }}</span>
                 </div>
+                <AnnualPlanSavings v-if="billingInterval === 'year' && tier.tierKey !== 'free'" :plan="plans?.[tier.tierKey]" />
                 <p class="cards__description">{{ tier.description }}</p>
                 <ul class="cards__features">
                     <li v-for="feature in tier.features" :key="feature" class="cards__feature">
@@ -99,7 +101,7 @@ import {
 } from '~~/shared/constants/payment.constants'
 import { rememberLoginOffer } from '~/utils/planLoginIntent'
 import { flagOn } from '~/utils/runtimeFlag'
-import { UNLIMITED_FEATURE_KEYS, PRO_FEATURE_KEYS, signedInPlanCta, offerButtonName, formatPlanMoney } from '~/utils/planBenefits'
+import { UNLIMITED_FEATURE_KEYS, PRO_FEATURE_KEYS, signedInPlanCta, offerButtonName, formatPlanMoney, commonAnnualSavings } from '~/utils/planBenefits'
 
 onMounted(() => {
     trackEvent('page_view', { page: 'plans' })

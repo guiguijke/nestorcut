@@ -2,7 +2,8 @@
     <div class="subscription">
         <MainTitle :label="t('profile.subscription')" class="subscription__title" />
 
-        <BillingIntervalPicker v-if="annualAvailable && !isStripeActive && !isPastDue" v-model="selectedInterval" />
+        <BillingIntervalPicker v-if="annualAvailable && !isStripeActive && !isPastDue" v-model="selectedInterval"
+            :savings="commonAnnualSavings([catalog?.plan, catalog?.privacyPlan], locale)" />
         <div v-if="isStripeActive" class="subscription__card">
             <div class="subscription__status">
                 <UiBadge tone="ok" dot>{{ statusLabel }}</UiBadge>
@@ -81,6 +82,7 @@
                 {{ formatPrice(data.privacyPlan.amount, data.privacyPlan.currency) }}
                 <span class="subscription__interval">/ {{ intervalLabel(data.privacyPlan.interval) }}</span>
             </div>
+            <AnnualPlanSavings v-if="billingInterval === 'year'" :plan="catalog?.privacyPlan" />
             <p class="subscription__desc">{{ t('sub.proDesc') }}</p>
             <p v-if="!isStripeActive && !paidDisabled" class="subscription__terms" data-testid="subscription-terms-pro">
                 {{ t(proTerms.key, proTerms.params) }}
@@ -119,6 +121,7 @@
                     {{ formatPrice(data.plan.amount, data.plan.currency) }}
                     <span class="subscription__interval">/ {{ intervalLabel(data.plan.interval) }}</span>
                 </div>
+                <AnnualPlanSavings v-if="billingInterval === 'year'" :plan="catalog?.plan" />
                 <div v-if="!ctxMessage" class="subscription__free">
                     {{ t('sub.freeLeft', { n: data.freeRemaining }) }}
                 </div>
@@ -160,6 +163,7 @@
                     {{ formatPrice(data.privacyPlan.amount, data.privacyPlan.currency) }}
                     <span class="subscription__interval">/ {{ intervalLabel(data.privacyPlan.interval) }}</span>
                 </div>
+                <AnnualPlanSavings v-if="billingInterval === 'year'" :plan="catalog?.privacyPlan" />
                 <ul class="subscription__features">
                     <li v-for="key in PRO_FEATURE_KEYS" :key="key">{{ t(key) }}</li>
                 </ul>
@@ -204,7 +208,7 @@ import { formatQuotaReset } from '~/utils/quotaReset'
 import { hasPaidAccess } from '~/utils/entitlementUi'
 import { flagOn } from '~/utils/runtimeFlag'
 import { trackEvent } from '~/utils/track'
-import { UNLIMITED_DIALOG_FEATURE_KEYS, PRO_FEATURE_KEYS, checkoutTerms, upgradeTerms, formatPlanMoney, isEndingSubscription, offerButtonName } from '~/utils/planBenefits'
+import { UNLIMITED_DIALOG_FEATURE_KEYS, PRO_FEATURE_KEYS, checkoutTerms, upgradeTerms, formatPlanMoney, isEndingSubscription, offerButtonName, commonAnnualSavings } from '~/utils/planBenefits'
 import { writeCheckoutIntent } from '~/utils/checkoutReturn'
 import { contextMessage, checkoutSourceOf, checkoutReturnPath, checkoutErrorCode } from '~/utils/buyCreditsContext'
 

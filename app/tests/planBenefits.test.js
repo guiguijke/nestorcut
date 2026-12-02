@@ -8,6 +8,8 @@ import {
     UNLIMITED_DIALOG_FEATURE_KEYS,
     PRO_FEATURE_KEYS,
     formatPlanMoney,
+    annualPlanSavings,
+    commonAnnualSavings,
     upgradeTerms,
     DELINQUENT_STATUSES,
     checkoutTerms,
@@ -17,6 +19,42 @@ import {
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
 const NOW = new Date('2026-11-07T10:00:00Z')
+
+describe('annual price comparison from the catalogue', () => {
+    const annual = { interval: 'year', amount: 240, currency: 'usd' }
+    const monthly = { interval: 'month', amount: 25, currency: 'usd', annual }
+
+    it('uses the actual monthly and annual amounts and localizes the savings', () => {
+        expect(annualPlanSavings(monthly, 'en')).toEqual({ total: '$300', percent: '20%' })
+        for (const locale of LOCALES) {
+            const result = annualPlanSavings({ ...monthly, annual: { ...annual, amount: 250 } }, locale)
+            const label = translate('plans.billing.saving', locale, { percent: result.percent })
+            expect(result.percent).toMatch(/16[.,]7\s*%/)
+            expect(label).toContain(result.percent)
+            expect(translate('plans.billing.twelveMonths', locale)).not.toBe('plans.billing.twelveMonths')
+        }
+    })
+
+    it('needs available, comparable amounts and a real discount', () => {
+        for (const invalid of [null, {}, { ...monthly, currency: '' }, { ...monthly, interval: 'year' },
+            { ...monthly, available: false }, { ...monthly, amount: null }, { ...monthly, annual: null }]) {
+            expect(annualPlanSavings(invalid)).toBeNull()
+        }
+        for (const change of [{ available: false }, { interval: 'month' }, { currency: 'eur' },
+            ...[0, -1, null, NaN, Infinity, '240', 300, 400].map(amount => ({ amount }))]) {
+            expect(annualPlanSavings({ ...monthly, annual: { ...annual, ...change } })).toBeNull()
+        }
+    })
+
+    it('labels the picker only when every available plan has the same discount', () => {
+        const pro = { ...monthly, amount: 50, annual: { ...annual, amount: 480 } }
+        expect(commonAnnualSavings([monthly, pro])).toBe('20%')
+        expect(commonAnnualSavings([monthly, { available: false }])).toBe('20%')
+        expect(commonAnnualSavings([null, { available: false }])).toBeNull()
+        expect(commonAnnualSavings([monthly, { ...pro, annual: null }])).toBeNull()
+        expect(commonAnnualSavings([monthly, { ...pro, annual: { ...annual, amount: 480.01 } }])).toBeNull()
+    })
+})
 
 describe('checkoutTerms : ce que fait le Checkout, dit avant le clic', () => {
     it("essai : 0 maintenant, prix de l'offre, date = aujourd'hui + durée d'essai", () => {
