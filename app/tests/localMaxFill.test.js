@@ -251,6 +251,46 @@ describe('S1 graine 1 : la trace du vrai moteur, rejouée', () => {
     })
 })
 
+describe('priorité de la recharge', () => {
+    it('écarte les surplus de rang inférieur avant le premier essai, puis conserve le meilleur vecteur de rangs', async () => {
+        const payload = await s1Payload({ files: [A({ maxFillPriority: 1 }), B(), C()] })
+        payload.maxFill.nUb = 2
+        let before, tries = 0
+        const response = (layouts, idOf, bias, unplaced = 0) => ({
+            ok: true, result: { alternatives: [altOf(layouts, idOf, { bias, unplaced })] },
+        })
+        const engine = fakeEngine({ answer: {
+            step1: ({ idOf, bias }) => response(fakePlaced({ A: 1, B: 4, C: 3 }), idOf, bias, 1),
+            trial: ({ idOf, bias }) => response(fakePlaced({ A: 1, B: 2, C: 3 }), idOf, bias, 1),
+            topUp: ({ kinds, idOf, bias, payload: sub }) => {
+                if (!tries++) before = sub.instance.bins[0].shape.data.inner.length
+                return response(fakePlaced({ [kinds[0]]: tries === 1 ? 1 : 0 }), idOf, bias)
+            },
+        } })
+        const result = await runMaxFill('rangs', payload, { runPool: engine.runPool, now: () => 0 })
+        expect(before).toBe(6) // 1 A, 2 B, 3 fixes ; les deux B en surplus ont libéré la place.
+        expect(byKind(result.result.alternatives[0])).toEqual({ A: 2, B: 2, C: 3 })
+    })
+
+    it('épuise la première fiche avant la seconde et conserve la quantité fixe', async () => {
+        const payload = await s1Payload({ files: [A({ maxFillPriority: 2 }), B({ maxFillPriority: 1 }), C()] })
+        const seen = []
+        const engine = fakeEngine({ answer: {
+            topUp: ({ kinds, idOf, bias }) => {
+                expect(kinds).toHaveLength(1)
+                const kind = kinds[0]
+                const add = !seen.includes(kind)
+                seen.push(kind)
+                return { ok: true, result: { alternatives: [altOf(fakePlaced({ [kind]: add ? 1 : 0 }), idOf, { bias })] } }
+            },
+        } })
+        const result = await runMaxFill('ordered', payload, { runPool: engine.runPool, now: () => 0 })
+        expect(result.ok).toBe(true)
+        expect(seen).toEqual(['B', 'B', 'A', 'A'])
+        expect(placedCounts(result.result.alternatives[0]).get(2)).toBe(3)
+    })
+})
+
 describe('trois sens', () => {
     it('le deuxième sens perd une C à l\'étape 1 : jamais livré, ses lots viennent de ses propres essais', async () => {
         const payload = await s1Payload({ directions: ['left', 'bottom', 'balanced'] })

@@ -51,6 +51,7 @@
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { packBlockRows } from './blockRowPacking.js'
+import { addCircleSurplus } from './circleTopUp.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
 
@@ -184,6 +185,7 @@ export function maxFillPlan(payload) {
     const fiches = (mf.fiches || []).map((f) => ({
         slug: f.slug,
         proportion: Math.max(1, Math.trunc(Number(f.proportion)) || 1),
+        ...(Number.isSafeInteger(f.priority) && f.priority > 0 ? { priority: f.priority } : {}),
         itemIds: (f.itemIds || []).map(Number).filter((id) => present.has(id)),
     }))
     const propById = new Map()
@@ -210,6 +212,7 @@ export function maxFillPlan(payload) {
     }
     return {
         exact,
+        ranked: !exact && fiches.some(f => f.priority != null),
         nUb: Math.max(0, Math.trunc(Number(mf.nUb)) || 0),
         ceilingHit: Boolean(mf.ceilingHit),
         single: fiches.length === 1,
@@ -1016,7 +1019,7 @@ async function runSub(ctx, st, stage, prepared) {
     raw.seed = deriveSeed(seed, 0).toString()
     raw.bias = st.bias
     for (const id of mapIdsBack(out.result?.thin_items, prepared.renum.toResolved)) ctx.thin.add(id)
-    return { ok: true, alt: expandBlocks(raw, ctx.plan), raw }
+    return { ok: true, alt: prepared.onlyRequested ? raw : expandBlocks(raw, ctx.plan), raw }
 }
 
 /**
@@ -1090,10 +1093,16 @@ async function trial(ctx, st, n) {
 }
 
 async function topUp(ctx, st, base) {
+    // Ranked jobs replenish once the best base for this direction is known.
+    if (ctx.plan.ranked) return { alt: base, status: { status: 'none' } }
+    return topUpGroup(ctx, st, base, ctx.plan.fiches)
+}
+
+async function topUpGroup(ctx, st, base, group) {
     const space = Number(ctx.payload?.engineConfig?.min_item_separation) || 0
     const skip = topUpSkipReason(placedTotal(base), space, ctx.topUpSkip)
     if (skip) return { alt: base, status: { status: 'skipped', reason: skip } }
-    let fiches = ctx.plan.fiches.filter((f) => f.itemIds.length)
+    let fiches = group.filter((f) => f.itemIds.length)
     const dropped = []
     const withDropped = (s) => (dropped.length ? { ...s, dropped } : s)
     try {
@@ -1101,7 +1110,7 @@ async function topUp(ctx, st, base) {
             progress(ctx, st, null, 'topup')
             const tu = buildTopUp(ctx.payload, base, ctx.plan, fiches)
             if (!tu.renum.items.length) break
-            const r = await runSub(ctx, st, 'topUp', { base: tu.payload, renum: tu.renum, n: null })
+            const r = await runSub(ctx, st, 'topUp', { base: tu.payload, renum: tu.renum, n: null, onlyRequested: ctx.plan.ranked })
             if (r.stop === 'cancelled') return { stop: 'cancelled' }
             if (r.stop === 'time') return { alt: base, status: withDropped({ status: 'skipped', reason: 'time' }) }
             if (!r.ok) {
@@ -1129,6 +1138,66 @@ async function topUp(ctx, st, base) {
         return { alt: base, status: withDropped({ status: 'failed' }) }
     }
     return { alt: base, status: withDropped({ status: 'done', added: 0 }) }
+}
+
+async function rankedTopUp(ctx, st, outcome) {
+    const plan = ctx.plan
+    const baseCounts = placedCounts(outcome.alt)
+    if (outcome.fixedIncomplete || !fixedPlaced(baseCounts, plan)) return outcome
+    const skip = topUpSkipReason(placedTotal(outcome.alt), ctx.payload.engineConfig?.min_item_separation, ctx.topUpSkip)
+    if (skip) return { ...outcome, topUp: { status: 'skipped', reason: skip } }
+    const groups = new Map()
+    for (const f of plan.fiches) {
+        const rank = f.priority ?? Infinity
+        if (!groups.has(rank)) groups.set(rank, [])
+        groups.get(rank).push(f)
+    }
+    const ranks = [...groups.keys()].sort((a, b) => a - b)
+    const lots = lotsOf(baseCounts, plan)
+    // Keep previously placed surplus of the highest rank. Clear lower
+    // surplus before trying higher priorities on the frozen complete lots.
+    const keep = new Map(plan.propById)
+    for (const f of groups.get(ranks[0])) {
+        for (const id of f.itemIds) keep.delete(id)
+    }
+    let alt = trimToLots(outcome.alt, lots, { ...plan, propById: keep })
+    let status = 'done', reason
+    for (const priority of ranks) {
+        const group = groups.get(priority)
+        const eligible = new Set(group.flatMap(f => f.itemIds))
+        let more = true
+        while (more && placedTotal(alt) < MAX_FILL_TOTAL_CEILING) {
+            if (stopped(ctx)) return null
+            // Actual holes between exact disks can be filled cheaply before
+            // the generic solver spends its remaining time on this rank.
+            const extra = addCircleSurplus(ctx.payload, alt, plan, MAX_FILL_TOTAL_CEILING - placedTotal(alt), eligible)
+            if (extra) {
+                alt = extra.alt
+                st.log.push({ stage: 'circleTopUp', priority: Number.isFinite(priority) ? priority : null, added: extra.added })
+            }
+            const top = await topUpGroup(ctx, st, alt, group)
+            if (top.stop) return null
+            alt = top.alt
+            more = top.status.status === 'done' && top.status.added > 0
+            if (top.status.status !== 'done') {
+                status = top.status.status
+                reason = top.status.reason
+            }
+        }
+        if (status !== 'done') break
+    }
+    // A timed or heuristic search can miss poses that the initial search
+    // found. Keep that valid baseline whenever it has the better rank vector.
+    const counts = placedCounts(alt)
+    for (const priority of ranks) {
+        const ids = groups.get(priority).flatMap(f => f.itemIds)
+        const difference = ids.reduce((n, id) => n + (counts.get(id) || 0) - (baseCounts.get(id) || 0), 0)
+        if (difference < 0) { alt = outcome.alt; break }
+        if (difference > 0) break
+    }
+    const finalCounts = placedCounts(alt)
+    const added = [...plan.propById].reduce((n, [id, ratio]) => n + Math.max(0, (finalCounts.get(id) || 0) - lots * ratio), 0)
+    return { ...outcome, alt, topUp: { status, added, ...(reason ? { reason } : {}) } }
 }
 
 function deliverOf(st, alt, topUpStatus, extra = {}) {
@@ -1233,6 +1302,11 @@ async function runDirection(ctx, bias) {
         bias, index, sub: 0, trials: 0, best: null, bestLots: -1, step1Full: null, lb1: null, log: [],
         dirSeed: deriveSeed(ctx.masterSeed, SEED_BASE + index),
     }
+    const base = await chooseDirectionBase(ctx, st)
+    return base && ctx.plan.ranked ? rankedTopUp(ctx, st, base) : base
+}
+
+async function chooseDirectionBase(ctx, st) {
     let rows = null
     try {
         try {
@@ -1519,6 +1593,14 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         const o = outcomes[i]
         if (!o) return
         completed = true
+        if (!o.fixedIncomplete && !plan.exact && !plan.ranked && o.topUp?.status !== 'skipped' && payload.maxFill?.circles) {
+            const extra = addCircleSurplus(payload, o.alt, plan, MAX_FILL_TOTAL_CEILING - placedTotal(o.alt))
+            if (extra) {
+                o.alt = extra.alt
+                o.topUp = { ...o.topUp, status: 'done', added: (o.topUp?.added || 0) + extra.added }
+                o.log.push({ stage: 'circleTopUp', added: extra.added })
+            }
+        }
         const counts = perCardCounts(o.alt, plan)
         summary.push({ bias, lots: counts.lots, nStar: o.nStar, topUp: o.topUp, search: o.log })
         if (!placedTotal(o.alt)) return

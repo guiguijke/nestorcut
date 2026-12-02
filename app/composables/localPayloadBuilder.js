@@ -561,6 +561,14 @@ export function computeSpacingMargin(files, requested, geometry) {
     return spacingMargins(files, requested, geometry).margin
 }
 
+function solidSourceCircle(item, file, entityIndex) {
+    if (!file || file.sheetcam || file.parts?.length !== 1 || item.block || item.holes.length || item.handles?.length !== 1) return null
+    const entities = entityIndex(file.slug)?.get(String(item.handles[0]).toUpperCase())
+    const circle = entities?.[0]
+    const ring = file.parts[0].coordinates ?? file.parts[0].coords
+    return entities?.length === 1 && circleCoversRing(circle, ring, CIRCLE_IMPORT_TOL_MM) ? circle : null
+}
+
 /** Poses exactes à contact sur rectangles serrés, en f64 dans le repère DXF. */
 function planTouchingCircles(files, inputItems, sheets, entityIndex, margin) {
     const active = inputItems.filter((item) => Number(item.count) > 0)
@@ -574,11 +582,8 @@ function planTouchingCircles(files, inputItems, sheets, entityIndex, margin) {
     for (const item of active) {
         const file = fileBySlug.get(item.file_slug)
         const count = Number(item.count)
-        if (!Number.isSafeInteger(count) || file?.sheetcam || item.block || item.holes.length || item.handles?.length !== 1) return null
-        const entities = entityIndex(file.slug)?.get(String(item.handles[0]).toUpperCase())
-        const circle = entities?.[0]
-        const ring = file.parts[0].coordinates ?? file.parts[0].coords
-        if (entities?.length !== 1 || !circleCoversRing(circle, ring, CIRCLE_IMPORT_TOL_MM)) return null
+        const circle = solidSourceCircle(item, file, entityIndex)
+        if (!Number.isSafeInteger(count) || !circle) return null
         radius ??= circle.r
         if (circle.r !== radius) return null
         const rotation = Number(item.rotations?.[0] ?? 0)
@@ -2226,6 +2231,16 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             const it = inputItems.find((x) => x.id === oldId)
             if (it) closedOuterById[String(newId)] = it.coords.map((p) => [p[0], p[1]])
         }
+        let circles = null
+        if (spacingGeometry && !maxFillExact && !meta && !blocks.length) {
+            const fileBySlug = new Map(activeFiles.map(f => [f.slug, f]))
+            const active = inputItems.filter(it => it.count > 0)
+            const entries = active.map(it => {
+                const c = solidSourceCircle(it, fileBySlug.get(it.file_slug), spacingGeometry.entityIndex)
+                return c && [it.id, { id: it.id, x: c.c[0], y: c.c[1], r: c.r, rotation: it.rotations?.[0] ?? 0 }]
+            })
+            if (entries.length && entries.every(Boolean)) circles = Object.fromEntries(entries)
+        }
         maxFill = {
             exact: maxFillExact,
             nUb,
@@ -2236,11 +2251,14 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
                 return {
                     slug: f.slug,
                     proportion: maxFillRatioOf(f),
+                    ...(Number.isSafeInteger(Number(f.maxFillPriority)) && Number(f.maxFillPriority) > 0
+                        ? { priority: Number(f.maxFillPriority) } : {}),
                     itemIds: engineIds.filter(([, oldId]) => ownIds.has(oldId)).map(([newId]) => newId),
                     partIds: own.map((it) => it.id),
                 }
             }),
             closedOuterById,
+            ...(circles ? { circles } : {}),
             // Gabarits des hôtes fermés sur place (absent sans gabarit : payload d'avant à l'octet).
             ...(blocks.length ? { blocks } : {}),
         }
