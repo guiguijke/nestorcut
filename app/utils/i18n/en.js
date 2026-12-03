@@ -513,6 +513,8 @@ export default {
     'files.scaleAction': 'Scale',
     'files.resetScaleAction': 'Reset scale',
     'files.explodeAction': 'Split into parts',
+    "files.explodeGeometryMismatch": "The split would change the cut geometry. Your original drawing has been kept.",
+    "files.explodeSaveFailed": "The pieces could not be saved. Your original drawing is still available. You can try splitting it again.",
     'files.explodeConfirmText': 'Split this card into {n} parts, one card each? This cannot be undone.',
     'files.explodeConfirmOk': 'Split',
     // Lot E1-bis/E4-b : aperçu du dessin posé sur une tôle, ouvert sur

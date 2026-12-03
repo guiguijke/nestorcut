@@ -8,7 +8,7 @@
  * AUCUN byte ne quitte la machine — DWG refusé (conversion serveur, D-PRV-2).
  */
 import {
-    geoImportFile, geoCanonicalDxf, geoCanonicalDxfScaled, geoCanonicalDxfPart,
+    geoImportFile, geoCanonicalDxf, geoCanonicalDxfScaled, geoExtractDxfParts,
     IMPORT_MAX_ENTITIES,
 } from './geometryClient'
 import { drawingExtent, resolveScale } from './advancedImport'
@@ -591,8 +591,7 @@ export async function importLocalFile(file, projectSlug, options = {}) {
  * explicite pour remplacer une fiche EN PLACE (échelle : même rang) ou
  * étager des filles (éclatement : ordre des pièces, miroir du serveur).
  */
-async function storeFiche(imp, dxf, label, projectSlug, options = {}, extra = {}) {
-    const { saveLocalFile } = await import('./localFilesStore')
+function makeFiche(imp, dxf, label, projectSlug, options = {}, extra = {}) {
     const scale = Number(extra.appliedScale) || 0
     const colors = pickColors(imp.parts.length)
     const parts = imp.parts.map((p, i) => ({
@@ -650,8 +649,13 @@ async function storeFiche(imp, dxf, label, projectSlug, options = {}, extra = {}
         ...(options.sheetcamSource === 'job' ? { source: 'job' } : {}),
         ...(extra.fields || {}),
     }
-    await saveLocalFile(record)
     return record
+}
+
+async function storeFiche(...args) {
+    const { saveLocalFile } = await import('./localFilesStore')
+    const record = makeFiche(...args)
+    return saveLocalFile(record)
 }
 
 /**
@@ -772,11 +776,8 @@ export async function resetLocalFicheScale(record) {
  * dessin mis à l'échelle). Chaîne E1 : un DXF canonique par pièce, écrit
  * depuis ses handles, repassé par l'import ORDINAIRE.
  *
- * La fiche d'origine est SUPPRIMÉE (miroir du serveur : le dessin éclaté
- * n'est plus une fiche). Les filles sont insérées À SON RANG, ordre des
- * pièces (une milliseconde d'écart, miroir du serveur). Une pièce dont le
- * sous-ensemble ne se referme pas n'est PAS perdue (repli : géométrie de
- * l'import complet + octets canoniques du dessin complet).
+ * Le noyau vérifie les contours et les trous avant de rendre les DXF.
+ * Les fiches validées remplacent le parent dans une seule transaction.
  *
  * Rend la liste des filles (vide si rien à éclater).
  */
@@ -791,7 +792,7 @@ export async function explodeLocalFiche(record) {
     const total = parts.length
     const canonical = new Uint8Array(record.dxfBytes || new ArrayBuffer(0))
     const parentAt = Date.parse(record.addedAt || '') || Date.now()
-    const { deleteLocalFile } = await import('./localFilesStore')
+    const { replaceLocalFileWithParts } = await import('./localFilesStore')
 
     const inherited = {
         ...(record.importScaleApplied ? {
@@ -811,55 +812,17 @@ export async function explodeLocalFiche(record) {
         ...(record.source === 'job' ? { sheetcamSource: 'job' } : {}),
     }
 
-    const out = []
-    for (let k = 0; k < total; k++) {
-        const part = parts[k]
-        const label = `${base} (${k + 1}/${total})${suffix}`
-        let partBytes = null
-        try {
-            partBytes = await geoCanonicalDxfPart(canonical, part.handles || [])
-        } catch {
-            partBytes = null
-        }
-        let sub = null
-        if (partBytes instanceof Uint8Array) {
-            try {
-                sub = await geoImportFile(partBytes)
-            } catch {
-                sub = null
-            }
-        }
-        const fields = { ...inherited, explodedIndex: k + 1 }
-        if (sub && Array.isArray(sub.parts) && sub.parts.length >= 1) {
-            out.push(await storeFiche(sub, partBytes, label, record.projectSlug, options, {
-                addedAt: new Date(parentAt + k).toISOString(),
-                fields,
-            }))
-            continue
-        }
-        // Repli : le sous-ensemble ne referme rien tout seul (deux pièces qui
-        // partagent une arête, par exemple). On NE PERD PAS la pièce : sa
-        // géométrie vient de la fiche d'origine et ses octets du canonique
-        // complet — l'export par handle reste exact.
-        out.push(await storeFiche(
-            {
-                source_units: record.sourceUnits,
-                entity_count: record.entityCount,
-                warnings: record.warnings || [],
-                findings: (record.findings || []).filter((f) => f.code !== 'import.scaleApplied'),
-                parts: [part],
-            },
-            canonical,
-            label,
-            record.projectSlug,
-            options,
-            {
-                addedAt: new Date(parentAt + k).toISOString(),
-                fields: { ...fields, explodeFallback: true },
-            },
-        ))
+    const extracted = await geoExtractDxfParts(canonical, parts)
+    if (!Array.isArray(extracted) || extracted.length !== total) {
+        throw new Error('files.explodeGeometryMismatch')
     }
-    await deleteLocalFile(record.slug)
+    const out = extracted.map(({ imported, bytes }, k) =>
+        makeFiche(imported, bytes, `${base} (${k + 1}/${total})${suffix}`, record.projectSlug, options, {
+            addedAt: new Date(parentAt + k).toISOString(),
+            fields: { ...inherited, explodedIndex: k + 1 },
+        }),
+    )
+    await replaceLocalFileWithParts(record, out)
     return out
 }
 

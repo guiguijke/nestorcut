@@ -24,6 +24,7 @@ vi.mock('../composables/localFilesStore', async (importOriginal) => {
         ...actual,
         saveLocalFile: vi.fn(async (record) => {
             state.saved.push(record)
+            return record
         }),
     }
 })

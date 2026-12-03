@@ -261,13 +261,16 @@ def read_gridfs(bucket, filename: str, owner_id: str, dek=None) -> bytes:
     return data
 
 
-def write_gridfs(bucket, filename: str, data: bytes, owner_id: str, dek=None):
+def write_gridfs(bucket, filename: str, data: bytes, owner_id: str, dek=None, *, file_id=None):
     """Uploads to GridFS, encrypting and flagging when a DEK is provided."""
     metadata = {"ownerId": owner_id}
     if dek is not None:
         metadata["enc"] = ENC_FLAG
         data = encrypt_bytes(dek, filename, owner_id, data)
-    bucket.upload_from_stream(filename=filename, source=data, metadata=metadata)
+    if file_id is None:
+        bucket.upload_from_stream(filename=filename, source=data, metadata=metadata)
+    else:
+        bucket.upload_from_stream_with_id(file_id, filename, data, metadata=metadata)
 
 
 def encrypt_polygon_parts(dek: bytes, file_slug: str, owner_id: str, parts) -> dict:

@@ -42,9 +42,11 @@ vi.mock('../composables/geometryClient', () => ({
         state.calls.push(['scaled', factor, bytes?.[0] ?? null])
         return state.scaled
     }),
-    geoCanonicalDxfPart: vi.fn(async (bytes, handles) => {
-        state.calls.push(['part', handles.join(',')])
-        return state.partBytes
+    geoExtractDxfParts: vi.fn(async (_bytes, parts) => {
+        if (state.partImports.some(sub => sub.parts.length !== 1)) {
+            throw new Error('files.explodeGeometryMismatch')
+        }
+        return parts.map((_, i) => ({ bytes: state.partBytes, imported: state.partImports[i] }))
     }),
     IMPORT_MAX_ENTITIES: 10000,
     IMPORT_TIME_BUDGET_MS: 20000,
@@ -56,6 +58,11 @@ vi.mock('../composables/localFilesStore', async (importOriginal) => {
         ...actual,
         saveLocalFile: vi.fn(async (record) => {
             state.saved.push(record)
+            return record
+        }),
+        replaceLocalFileWithParts: vi.fn(async (parent, parts) => {
+            state.saved.push(...parts)
+            state.deleted.push(parent.slug)
         }),
         deleteLocalFile: vi.fn(async (slug) => {
             state.deleted.push(slug)
@@ -266,12 +273,9 @@ describe('E4-c — explodeLocalFiche : N fiches NORMALES, le parent disparaît',
             { parts: [part(2, 30, 40)], warnings: [], findings: [] },
             { parts: [part(3, 50, 60)], warnings: [], findings: [] },
         ]
-        const out = await explodeLocalFiche(FICHE)
-        expect(out).toHaveLength(3)
-        expect(out[0].explodeFallback).toBe(true)
-        expect(out[0].parts).toHaveLength(1)
-        expect(out[0].parts[0].width).toBe(10)
-        expect(out[1].explodeFallback).toBeUndefined()
+        await expect(explodeLocalFiche(FICHE)).rejects.toThrow('files.explodeGeometryMismatch')
+        expect(state.saved).toEqual([])
+        expect(state.deleted).toEqual([])
     })
 
     it('une fiche à une seule pièce : rien à éclater, rien de supprimé', async () => {

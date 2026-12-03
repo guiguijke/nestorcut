@@ -232,7 +232,7 @@ def _run_file(monkeypatch, data):
     monkeypatch.setattr(main_mod, "get_dek", lambda *a, **k: None)
     monkeypatch.setattr(main_mod, "read_gridfs", lambda b, s, o, d: written.get("copy", data))
     monkeypatch.setattr(main_mod, "write_gridfs",
-                        lambda b, s, payload, o, d: written.__setitem__("copy", payload))
+                        lambda b, s, payload, o, d, **kwargs: written.__setitem__("copy", payload))
     doc = {"_id": 1, "slug": "s9", "ownerId": "u", "isDxfCopyExist": False,
            "flattening": 0.01, "name": "drawing.dxf"}
     main_mod._drawing_cache.clear()

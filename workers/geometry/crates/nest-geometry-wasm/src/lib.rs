@@ -126,6 +126,31 @@ pub fn canonical_dxf_part(bytes: &[u8], handles_json: &str) -> Result<Vec<u8>, J
         .map_err(|e| JsError::new(&format!("{e}")))
 }
 
+/// Parse the drawing once. No partial array is returned on a refused child.
+#[wasm_bindgen]
+pub fn extract_dxf_parts(bytes: &[u8], parts_json: &str, tol: f64) -> Result<js_sys::Array, JsError> {
+    let parts: Vec<_> = serde_json::from_str(parts_json).map_err(|e| JsError::new(&e.to_string()))?;
+    let source = nest_import::extract::ExtractionSource::new(bytes).map_err(|e| JsError::new(&e.to_string()))?;
+    let out = js_sys::Array::new();
+    for part in parts {
+        let child = extracted_child(&source, &part, tol)?;
+        out.push(child.as_ref());
+    }
+    Ok(out)
+}
+
+fn extracted_child(source: &nest_import::extract::ExtractionSource, part: &nest_import::extract::PartSelection, tol: f64) -> Result<js_sys::Object, JsError> {
+    let (bytes, imported) = source.extract(part, tol)
+        .map_err(|e| JsError::new(&e.to_string()))?;
+    let out = js_sys::Object::new();
+    let json = serde_json::to_string(&imported).map_err(|e| JsError::new(&e.to_string()))?;
+    js_sys::Reflect::set(&out, &"bytes".into(), &js_sys::Uint8Array::from(bytes.as_slice()))
+        .map_err(|_| JsError::new("could not return DXF"))?;
+    js_sys::Reflect::set(&out, &"imported".into(), &json.into())
+        .map_err(|_| JsError::new("could not return import result"))?;
+    Ok(out)
+}
+
 /// pinwheel_capacity(json {hole_ring, filler_coords, space_mm, allowed?})
 ///   -> JSON {rotations: [...]} — miroir exact de holefill.py (J-085/J-089,
 /// trou érodé de space en entier, espacement > space strict).

@@ -1,6 +1,12 @@
 # Build context is ./workers (repo CI sets it) so the shared worker_common
 # package can be installed into the image.
 
+FROM rust:1.88 AS geometry
+WORKDIR /src/geometry
+COPY geometry/Cargo.toml geometry/Cargo.lock ./
+COPY geometry/crates ./crates
+RUN cargo build --locked --release -p nest-import --bin nest-import-cli --no-default-features
+
 # ---------------------------------------------------------------------------
 # Stage 1: build GNU LibreDWG (GPL v3) — provides dwgread (DWG -> DXF import)
 # and dwgwrite (test fixtures). Pinned version + sha256; the source tree is
@@ -40,6 +46,8 @@ COPY --from=libredwg /opt/libredwg-0.13.3/src/.libs/libredwg.so* /usr/local/lib/
 RUN ldconfig
 # GPL source offer: the exact sources the binaries were built from.
 COPY --from=libredwg /opt/libredwg-0.13.3 /opt/libredwg-src
+
+COPY --from=geometry /src/geometry/target/release/nest-import-cli /usr/local/bin/nest-import-cli
 
 WORKDIR /app
 

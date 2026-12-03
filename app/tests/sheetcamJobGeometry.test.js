@@ -63,7 +63,7 @@ vi.mock('../composables/geometryClient', () => ({
 }))
 vi.mock('../composables/localFilesStore', async (importOriginal) => ({
     ...await importOriginal(),
-    saveLocalFile: vi.fn(async (record) => { saved.records.push(record) }),
+    saveLocalFile: vi.fn(async (record) => { saved.records.push(record); return record }),
 }))
 const { readSheetCamJob, importLocalBytes, importLocalFiles } = await import('../composables/localImport')
 const { resolveJobDrawingSources } = await import('../composables/sheetcamJobImport')

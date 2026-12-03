@@ -144,7 +144,7 @@ fn cycle_edges(ring: &[Pt]) -> Vec<(Pt, Pt)> {
 /// Arêtes d'un corps, calculées UNE fois : `cycle_edges` allouait un vecteur
 /// de n arêtes à chaque test point-dans-corps, soit n² allocations sur une
 /// très longue polyligne.
-struct PreparedBody<'a> {
+pub(crate) struct PreparedBody<'a> {
     body: &'a Body<'a>,
     outer: Vec<(Pt, Pt)>,
     holes: Vec<Vec<(Pt, Pt)>>,
@@ -153,7 +153,7 @@ struct PreparedBody<'a> {
 }
 
 impl<'a> PreparedBody<'a> {
-    fn new(body: &'a Body<'a>) -> Self {
+    pub(crate) fn new(body: &'a Body<'a>) -> Self {
         let outer = cycle_edges(body.outer);
         let holes: Vec<Vec<(Pt, Pt)>> = body.holes.iter().map(|h| cycle_edges(h)).collect();
         let mut all = outer.clone();
@@ -219,38 +219,41 @@ fn clip_length_in_body(
     let mut total = 0.0;
     for (i, &(a, b)) in ink.iter().enumerate() {
         dl.check_at(i)?;
-        let len = norm(sub(b, a));
-        if len == 0.0 {
-            continue;
+        material_spans(a, b, pb, |lo, hi| total += hi - lo);
+    }
+    Ok(total)
+}
+
+/// Visit the intervals in material (including its edges) in millimetres from A.
+pub(crate) fn material_spans(a: Pt, b: Pt, pb: &PreparedBody, mut visit: impl FnMut(f64, f64)) {
+    let len = norm(sub(b, a));
+    if len == 0.0 { return; }
+    let mut ts: Vec<f64> = vec![0.0, 1.0];
+    for &(c, d) in &pb.all {
+        if let Some(p) = ga::seg_intersection(a, b, c, d) {
+            ts.push(dot(sub(p, a), sub(b, a)) / (len * len));
         }
-        let mut ts: Vec<f64> = vec![0.0, 1.0];
-        for &(c, d) in &pb.all {
-            if let Some(p) = ga::seg_intersection(a, b, c, d) {
+        // recouvrements colinéaires : les extrémités de l'arête du
+        // corps SUR le segment d'encre bornent la zone de recouvrement.
+        for &p in &[c, d] {
+            if on_seg_incl(p, a, b) {
                 ts.push(dot(sub(p, a), sub(b, a)) / (len * len));
-            }
-            // recouvrements colinéaires : les extrémités de l'arête du
-            // corps SUR le segment d'encre bornent la zone de recouvrement.
-            for &p in &[c, d] {
-                if on_seg_incl(p, a, b) {
-                    ts.push(dot(sub(p, a), sub(b, a)) / (len * len));
-                }
-            }
-        }
-        ts.sort_by(f64::total_cmp);
-        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
-        for w in ts.windows(2) {
-            let (t0, t1) = (w[0], w[1]);
-            if t1 - t0 < 1e-15 {
-                continue;
-            }
-            let tm = (t0 + t1) / 2.0;
-            let mid = [a[0] + tm * (b[0] - a[0]), a[1] + tm * (b[1] - a[1])];
-            if point_in_body(mid, pb) {
-                total += (t1 - t0) * len;
             }
         }
     }
-    Ok(total)
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+    for w in ts.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        if t1 - t0 < 1e-15 {
+            continue;
+        }
+        let tm = (t0 + t1) / 2.0;
+        let mid = [a[0] + tm * (b[0] - a[0]), a[1] + tm * (b[1] - a[1])];
+        if point_in_body(mid, pb) {
+            visit(t0 * len, t1 * len);
+        }
+    }
 }
 
 // ------------------------------------------------------------ centroïdes

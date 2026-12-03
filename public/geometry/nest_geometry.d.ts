@@ -66,6 +66,11 @@ export function export_dxf_sheet(slugs: string[], sources: Uint8Array[], json: s
 export function export_svg_sheet(json: string): string;
 
 /**
+ * Parse the drawing once. No partial array is returned on a refused child.
+ */
+export function extract_dxf_parts(bytes: Uint8Array, parts_json: string, tol: number): Array<any>;
+
+/**
  * import_file(bytes, tol) -> JSON ImportResult (détection par signature).
  */
 export function import_file(bytes: Uint8Array, tol: number): string;
@@ -135,6 +140,7 @@ export interface InitOutput {
     readonly export_dxf: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly export_dxf_sheet: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly export_svg_sheet: (a: number, b: number) => [number, number, number, number];
+    readonly extract_dxf_parts: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly import_file: (a: number, b: number, c: number) => [number, number, number, number];
     readonly import_file_limited: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly import_sheet_limited: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -145,6 +151,7 @@ export interface InitOutput {
     readonly wasm_memory_pages: () => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;

@@ -46,9 +46,11 @@ export default defineEventHandler(async (event) => {
         throw createError({ statusCode: 409, statusMessage: 'Single part file' })
     }
 
-    await db.collection('user_dxf_files').updateOne(
-        { _id: file._id },
+    const queued = await db.collection('user_dxf_files').updateOne(
+        { _id: file._id, processingStatus: 'completed', explodedInto: { $exists: false },
+            $or: [{ purgedAt: { $exists: false } }, { purgedAt: null }] },
         { $set: { explodeRequested: true, processingStatus: 'pending' } },
     )
+    if (!queued.matchedCount) throw createError({ statusCode: 409, statusMessage: 'File is processing' })
     return { ok: true }
 })

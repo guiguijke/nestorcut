@@ -222,14 +222,17 @@ export async function getProjectFiles(domain, userId, slug) {
           // 24 h) mais quitte la liste, comme côté navigateur où le dessin
           // complet n'a jamais de carte. Champ additif : les fichiers
           // d'avant ne le portent pas et restent visibles.
-          explodedInto: { $exists: false },
+          $or: [{ explodedInto: { $exists: false } }, { splitStaging: { $exists: true } }],
         })
         .sort({ uploadAt: 1 })
         .toArray();
 
-  const files = await Promise.all(
-    projectFiles.map((file) => FILE_MAPPERS[domain.id](userId, file))
-  );
+  // During publication all rows already exist. The parent decides in one
+  // write whether its complete set of children or its original is visible.
+  const committed = new Set(projectFiles.filter(f => f.splitStaging && f.explodedInto).flatMap(f => f.explodedInto));
+  const files = await Promise.all(projectFiles
+    .filter(f => !f.explodedInto && (f.processingStatus !== "split_staged" || committed.has(f.slug)))
+    .map(file => FILE_MAPPERS[domain.id](userId, file)));
 
   return {
     name: project.name,
@@ -247,7 +250,7 @@ export async function getProjectFiles(domain, userId, slug) {
 const mapProcessingStatus = (processingStatus) => {
   if (processingStatus === "completed") {
     return "done";
-  } else if (processingStatus === "processing" || processingStatus === "pending") {
+  } else if (processingStatus === "processing" || processingStatus === "pending" || processingStatus === "split_staged") {
     return "in-progress";
   }
   return processingStatus;

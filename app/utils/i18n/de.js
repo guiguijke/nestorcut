@@ -457,6 +457,8 @@ export default {
     "files.scaleAction": "Skalieren",
     "files.resetScaleAction": "Skalierung zurücksetzen",
     "files.explodeAction": "In Einzelteile zerlegen",
+    "files.explodeGeometryMismatch": "Das Zerlegen würde die Schnittkonturen verändern. Die ursprüngliche Zeichnung bleibt erhalten.",
+    "files.explodeSaveFailed": "Die Teile konnten nicht gespeichert werden. Die Originalzeichnung ist weiterhin verfügbar. Du kannst es erneut versuchen.",
     "files.explodeConfirmText": "Diese Teilekarte in {n} Einzelteile zerlegen, je eine Karte? Das lässt sich nicht rückgängig machen.",
     "files.explodeConfirmOk": "Zerlegen",
     "importPreview.reading": "Zeichnung wird gelesen…",

@@ -454,6 +454,8 @@ export default {
     "files.scaleAction": "Scala",
     "files.resetScaleAction": "Reimposta la scala",
     "files.explodeAction": "Separa in pezzi",
+    "files.explodeGeometryMismatch": "La separazione modificherebbe i contorni di taglio. Il disegno originale è stato conservato.",
+    "files.explodeSaveFailed": "Impossibile salvare i pezzi. Il disegno originale è ancora disponibile. Puoi riprovare.",
     "files.explodeConfirmText": "Separare questa scheda in {n} pezzi, una scheda ciascuno? Non si può annullare.",
     "files.explodeConfirmOk": "Separa",
     "importPreview.reading": "Lettura del disegno…",

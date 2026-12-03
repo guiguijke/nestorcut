@@ -168,6 +168,18 @@ pub fn canonical_entities_stats_bounded(
     ceiling: usize,
     max_depth: usize,
 ) -> Result<(Vec<Entity>, Vec<String>, crate::findings::ImportStats), decompose::Overflow> {
+    entities_with_handles(doc, ceiling, max_depth, false)
+}
+
+/// A pre-flattened server DXF keeps its existing modelspace handles:
+/// they index previews and exports of that same stored drawing. An
+/// unsupported entity can leave a gap in its otherwise sequential handles.
+pub(crate) fn entities_with_handles(
+    doc: &Document,
+    ceiling: usize,
+    max_depth: usize,
+    source_handles: bool,
+) -> Result<(Vec<Entity>, Vec<String>, crate::findings::ImportStats), decompose::Overflow> {
     let mut stats = crate::findings::ImportStats::default();
     let mut kept: Vec<Entity> = Vec::new();
     let mut warnings = Vec::new();
@@ -211,7 +223,9 @@ pub fn canonical_entities_stats_bounded(
             scale_entity(e, factor);
         }
     }
-    assign_canonical_handles(&mut flat);
+    if !source_handles {
+        assign_canonical_handles(&mut flat);
+    }
     for e in &flat {
         stats.kinds_by_handle.insert(e.handle().to_string(), entity_kind(e));
     }

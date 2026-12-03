@@ -9,6 +9,7 @@ pub mod assemble;
 pub mod attach;
 pub mod budget;
 pub mod dxf;
+pub mod extract;
 pub mod findings;
 pub mod sheet;
 pub mod sheet_cut;
@@ -165,12 +166,20 @@ pub fn import_dxf_limited(
     flatten_tol: f64,
     limits: &budget::Limits,
 ) -> Result<ImportResult, ImportError> {
+    import_dxf_with_handles(bytes, flatten_tol, limits, false)
+}
+
+fn import_dxf_with_handles(
+    bytes: &[u8], flatten_tol: f64, limits: &budget::Limits, source_handles: bool,
+) -> Result<ImportResult, ImportError> {
     let dl = budget::Deadline::new(limits.time_budget_ms);
     let doc = dxf::Document::parse(bytes)?;
-    let (entities, mut warnings, mut stats) = dxf::flattened_modelspace_bounded(
+    if source_handles { require_normalized(&doc)?; }
+    let (flat, mut warnings, mut stats) = dxf::canonical::entities_with_handles(
         &doc,
         limits.expansion_ceiling(),
         budget::MAX_INSERT_DEPTH,
+        source_handles,
     )
     .map_err(|o| {
         if o.depth_exceeded {
@@ -186,10 +195,12 @@ pub fn import_dxf_limited(
             too_many_entities(o.entities, true, limits, &dl)
         }
     })?;
-    let count = entities.len();
+    let count = flat.len();
     if count > limits.max_entities {
         return Err(too_many_entities(count, false, limits, &dl));
     }
+    let entities: Vec<_> = flat.iter().map(dxf::decompose::primitive_of).collect();
+    drop(flat);
     let model_has_matter = stats.skipped.keys().any(|k| findings::is_material(k))
         || entities.iter().any(|p| match p {
             dxf::flatten::Primitive::Unsupported(kind) => findings::is_material(kind),
@@ -342,7 +353,22 @@ pub fn guarded_import_json(
     flatten_tol: f64,
     limits: &budget::Limits,
 ) -> Result<String, ImportError> {
-    match import_file_limited(bytes, flatten_tol, limits) {
+    guarded_result_json(import_file_limited(bytes, flatten_tol, limits))
+}
+
+fn require_normalized(doc: &dxf::Document) -> Result<(), ImportError> {
+    if doc.source_insunits != 4 || doc.entities.iter().any(|e| matches!(e, dxf::entities::Entity::Insert(_))) {
+        return Err(ImportError::Corrupt("expected a modelspace DXF normalized to mm".into()));
+    }
+    Ok(())
+}
+
+pub fn guarded_canonical_import_json(bytes: &[u8], tol: f64, limits: &budget::Limits) -> Result<String, ImportError> {
+    guarded_result_json(import_dxf_with_handles(bytes, tol, limits, true))
+}
+
+fn guarded_result_json(result: Result<ImportResult, ImportError>) -> Result<String, ImportError> {
+    match result {
         Ok(result) => serde_json::to_string(&serde_json::json!({
             "status": "ok",
             "result": result,

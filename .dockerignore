@@ -26,5 +26,15 @@ logs
 .secret.json
 
 workers
+admin
+.git
+.testparts
+.qa-pw
+.omc
+.claude
+.codegraph
+.omo
+.zcode
+.vitest-ci-report.json
 
 .mongo-data

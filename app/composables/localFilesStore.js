@@ -30,6 +30,12 @@ function tx(db, mode) {
     return db.transaction(STORE, mode).objectStore(STORE)
 }
 
+function randomId() {
+    return [...crypto.getRandomValues(new Uint8Array(8))]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+}
+
 /**
  * Identifiant opaque d'un fichier 100 % privé. L'extension d'origine est
  * conservée (DXF vs SVG) ; le nom de fichier n'entre pas dans le slug —
@@ -40,19 +46,47 @@ export function makeLocalFileSlug(fileName) {
     const dotIndex = name.lastIndexOf('.')
     const ext = dotIndex >= 0 ? name.slice(dotIndex).toLowerCase() : ''
     const kept = ext === '.svg' ? '.svg' : '.dxf'
-    const rand = [...crypto.getRandomValues(new Uint8Array(8))]
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-    return `f-${rand}${kept}`
+    return `f-${randomId()}${kept}`
 }
 
 /** Enregistre (ou remplace) un fichier local. */
 export async function saveLocalFile(record) {
     const db = await openDb()
     return new Promise((resolve, reject) => {
-        const r = tx(db, 'readwrite').put(record)
-        r.onsuccess = () => resolve()
-        r.onerror = () => reject(r.error)
+        const transaction = db.transaction(STORE, 'readwrite')
+        const saved = { ...record, storageRevision: randomId() }
+        transaction.objectStore(STORE).put(saved)
+        transaction.oncomplete = () => resolve(saved)
+        transaction.onabort = () => reject(transaction.error)
+    })
+}
+
+/** Commit a verified split as one operation, including when two tabs split the same file. */
+export async function replaceLocalFileWithParts(parent, parts) {
+    const db = await openDb()
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction(STORE, 'readwrite')
+        const store = transaction.objectStore(STORE)
+        const request = store.get(parent.slug)
+        transaction.oncomplete = resolve
+        transaction.onabort = () => reject(transaction.error || new Error('files.explodeGeometryMismatch'))
+        request.onsuccess = () => {
+            const current = request.result
+            const bytes = new Uint8Array(parent.dxfBytes)
+            const stored = new Uint8Array(current?.dxfBytes)
+            if (!current || current.storageRevision !== parent.storageRevision ||
+                bytes.length !== stored.length || !bytes.every((value, i) => value === stored[i])) {
+                transaction.abort()
+                return
+            }
+            try {
+                for (const part of parts) store.add(part)
+                store.delete(parent.slug)
+            } catch (error) {
+                transaction.abort()
+                reject(error)
+            }
+        }
     })
 }
 

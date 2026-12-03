@@ -18,6 +18,7 @@ Les nombres attendus sont calculÃ©s Ã  la main dans chaque test â€” auc
 """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import ezdxf
 import pytest
@@ -26,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.main as main_mod  # noqa: E402
 from core.geometry.build_geometry import build_geometry  # noqa: E402
-from dxf_utils import read_dxf_file, scale_drawing, subset_drawing_bytes  # noqa: E402
+from core.extract_parts import ExtractionMismatch, extract_parts
+from dxf_utils import read_dxf_file, scale_drawing  # noqa: E402
 
 TOL = 0.01
 
@@ -143,7 +145,7 @@ def test_subset_par_handles_rend_la_seule_piece_visee(tmp_path):
     assert len(parts) == 2
     big = max(parts, key=lambda p: p.geometry.area)
 
-    payload = subset_drawing_bytes(drawing, big.handles)
+    payload = extract_parts(drawing, [big], 0.01)[0]
     assert payload, "le sous-ensemble ne doit pas Ãªtre vide"
 
     out = tmp_path / "part.dxf"
@@ -166,7 +168,7 @@ def test_subset_renumerote_les_handles_en_sequence_canonique(tmp_path):
     assert second.handles and second.handles[0] != "2F"
 
     out = tmp_path / "part2.dxf"
-    out.write_bytes(subset_drawing_bytes(drawing, second.handles))
+    out.write_bytes(extract_parts(drawing, [second], 0.01)[0])
     _, sub_parts = _imported(out)
     assert sub_parts[0].handles == ["2F"]
 
@@ -174,11 +176,12 @@ def test_subset_renumerote_les_handles_en_sequence_canonique(tmp_path):
 def test_subset_sans_handles_ne_rend_rien(tmp_path):
     src = tmp_path / "squares.dxf"
     _two_squares(src)
-    drawing, _ = _imported(src)
-    assert subset_drawing_bytes(drawing, []) == b""
-    assert subset_drawing_bytes(drawing, None) == b""
-    # Handle inconnu : aucune entitÃ© ne rÃ©pond, donc pas de document.
-    assert subset_drawing_bytes(drawing, ["FFFFFF"]) == b""
+    drawing, parts = _imported(src)
+    # A translated contour sharing no cut geometry with the file cannot be split.
+    from shapely.affinity import translate
+    parts[0].geometry = translate(parts[0].geometry, xoff=1000)
+    with pytest.raises(ExtractionMismatch):
+        extract_parts(drawing, parts, 0.01)
 
 
 # --- 4) les fiches filles --------------------------------------------------
@@ -196,12 +199,43 @@ class _FakeCollection:
     def __init__(self):
         self.inserted = []
         self.updates = []
+        self.parent = {}
 
     def insert_many(self, records):
         self.inserted.extend(records)
 
     def update_one(self, query, update):
         self.updates.append((query, update))
+        for key, wanted in query.items():
+            if key == "_id":
+                continue
+            if isinstance(wanted, dict) and "$exists" in wanted:
+                matched = (key in self.parent) == wanted["$exists"]
+            else:
+                matched = self.parent.get(key) == wanted
+            if not matched:
+                return SimpleNamespace(matched_count=0)
+        self.parent.update(update.get("$set", {}))
+        for key in update.get("$unset", {}):
+            self.parent.pop(key, None)
+        for key, item in update.get("$addToSet", {}).items():
+            values = self.parent.setdefault(key, [])
+            if item not in values:
+                values.append(item)
+        return SimpleNamespace(matched_count=1)
+
+    def find_one(self, query, projection):
+        return dict(self.parent)
+
+    def update_many(self, query, update):
+        for row in self.inserted:
+            if row["_id"] in query["_id"]["$in"] and row["processingStatus"] == query["processingStatus"]:
+                row.update(update["$set"])
+
+    def delete_many(self, query):
+        self.inserted[:] = [row for row in self.inserted if not (
+            row["_id"] in query["_id"]["$in"] and row["processingStatus"] == query["processingStatus"]
+        )]
 
 
 @pytest.fixture()
@@ -210,11 +244,12 @@ def explode_env(monkeypatch, tmp_path):
     coll = _FakeCollection()
     written = {}
     monkeypatch.setattr(main_mod, "db", {"user_dxf_files": coll})
-    monkeypatch.setattr(main_mod, "user_dxf_bucket", object())
+    monkeypatch.setattr(main_mod, "user_dxf_bucket", SimpleNamespace(
+        delete=lambda file_id: written.pop(f"f-{file_id}.dxf", None)))
     monkeypatch.setattr(main_mod, "get_dek", lambda db, doc: None)
     monkeypatch.setattr(
         main_mod, "write_gridfs",
-        lambda bucket, slug, data, owner, dek=None: written.__setitem__(slug, data))
+        lambda bucket, slug, data, owner, dek=None, file_id=None: written.__setitem__(slug, data))
     return coll, written
 
 
@@ -261,8 +296,127 @@ def test_explode_cree_une_fiche_par_piece(tmp_path, explode_env):
         assert len(sub) == 1
 
     # Le dessin d'origine est marquÃ© (il quitte la liste du projet).
-    assert coll.updates[-1][1]["$set"]["explodedInto"] == children
-    assert coll.updates[-1][1]["$set"]["explodedParts"] == 2
+    assert coll.parent["explodedInto"] == children
+    assert coll.parent["explodedParts"] == 2
+    assert "splitStaging" not in coll.parent
+
+
+@pytest.mark.parametrize("fail_at", ["rows", "bytes", "lost-commit-ack", "interrupted"])
+def test_split_storage_failure_and_replay(monkeypatch, explode_env, fail_at):
+    collection, written = explode_env
+    records = collection.insert_many
+    update = collection.update_one
+    upload = main_mod.write_gridfs
+    original = {"_id": "p", "slug": "source.dxf", "name": "source.dxf", "ownerId": "u"}
+    parts = [{}, {}]
+    logger = main_mod.setup_logger("split")
+    monkeypatch.setattr(main_mod, "extract_parts", lambda *args: [b"left", b"right"])
+
+    def run():
+        return main_mod._explode_into_parts({**original, **collection.parent}, None, parts, logger)
+
+    def partial_rows(rows):
+        records(rows[:1])
+        raise OSError("partial insert")
+
+    def partial_bytes(*args, **kwargs):
+        upload(*args, **kwargs)
+        if len(written) == 2:
+            if fail_at == "interrupted":
+                raise KeyboardInterrupt()
+            raise OSError("partial GridFS upload")
+
+    def lost_ack(query, change):
+        result = update(query, change)
+        if "explodedInto" in change.get("$set", {}):
+            raise ConnectionError("Mongo applied parent update before connection closed")
+        return result
+
+    if fail_at == "rows":
+        monkeypatch.setattr(collection, "insert_many", partial_rows)
+    elif fail_at == "lost-commit-ack":
+        monkeypatch.setattr(collection, "update_one", lost_ack)
+    else:
+        monkeypatch.setattr(main_mod, "write_gridfs", partial_bytes)
+
+    if fail_at == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            run()
+        assert "splitStaging" in collection.parent and "explodedInto" not in collection.parent
+        assert all(r["processingStatus"] == "split_staged" for r in collection.inserted)
+    elif fail_at == "lost-commit-ack":
+        assert run() == collection.parent["explodedInto"]
+    else:
+        assert run() == []
+        assert not written and not collection.inserted
+        assert "explodedInto" not in collection.parent and "splitStaging" not in collection.parent
+        assert collection.parent["importReport.findings"][0]["code"] == "files.explodeSaveFailed"
+
+    monkeypatch.setattr(main_mod, "write_gridfs", upload)
+    monkeypatch.setattr(collection, "insert_many", records)
+    monkeypatch.setattr(collection, "update_one", update)
+    children = run()
+    assert run() == children
+    assert [r["slug"] for r in collection.inserted] == children
+    assert [r["processingStatus"] for r in collection.inserted] == ["pending", "pending"]
+    assert written == dict(zip(children, [b"left", b"right"]))
+    assert "splitStaging" not in collection.parent and "splitAborting" not in collection.parent
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_existing_split_validates_stored_geometry_without_replacing_preview(monkeypatch, explode_env, encrypted, tmp_path):
+    collection, written = explode_env
+    src = tmp_path / "source.dxf"
+    _two_squares(src)
+    drawing, imported = _imported(src)
+    parts = [part.to_mongo_dict() for part in imported]
+    points = parts[0]["coordinates"]
+    xmin = min(x for x, y in points)
+    parts[0]["coordinates"] = [(xmin + (x - xmin) * 1.5, y) for x, y in points]
+    doc = {"_id": "p", "slug": "p.dxf", "ownerId": "u", "explodeRequested": True,
+           "isSvgFileExist": True, "importReport": {"findings": []}}
+    if encrypted:
+        from worker_common.crypto import encrypt_polygon_parts
+        dek = bytes(range(32))
+        doc["encPolygonParts"] = encrypt_polygon_parts(dek, doc["slug"], doc["ownerId"], parts)
+        monkeypatch.setattr(main_mod, "get_dek", lambda db, doc: dek)
+    else:
+        doc["polygonParts"] = parts
+    monkeypatch.setattr(main_mod, "_make_dxf_copy", lambda doc: None)
+    monkeypatch.setattr(main_mod, "_set_valid_entity_count", lambda doc: 2)
+    monkeypatch.setattr(main_mod, "_getting_drawing", lambda doc: drawing)
+    monkeypatch.setattr(main_mod, "_close_polygon_from_dxf", lambda *args: pytest.fail("overwrote stored contours"))
+    monkeypatch.setattr(main_mod, "_make_svg_file", lambda *args: pytest.fail("overwrote existing preview"))
+
+    assert main_mod.process_file(doc)
+    assert not written and not collection.inserted
+    assert "explodedInto" not in collection.parent and "splitStaging" not in collection.parent
+    assert collection.parent["importReport.findings"] == [
+        {"code": "files.explodeGeometryMismatch", "level": "refusal", "count": 1}]
+
+
+def test_committed_split_recovers_activation_and_rejects_late_rollback(monkeypatch, explode_env):
+    collection, written = explode_env
+    doc = {"_id": "p", "slug": "source.dxf", "ownerId": "u"}
+    activate = collection.update_many
+    monkeypatch.setattr(main_mod, "extract_parts", lambda *args: [b"left", b"right"])
+
+    def unavailable(*args):
+        raise main_mod.PyMongoError("activation delayed after commit")
+
+    monkeypatch.setattr(collection, "update_many", unavailable)
+    with pytest.raises(main_mod.PyMongoError):
+        main_mod._explode_into_parts(doc, None, [{}, {}], main_mod.setup_logger("split"))
+    assert not main_mod.process_file(dict(doc, **collection.parent))
+    ids = collection.parent["splitStaging"]
+    children = collection.parent["explodedInto"]
+    assert set(written) == set(children)
+    monkeypatch.setattr(collection, "update_many", activate)
+    assert main_mod.process_file(dict(doc, **collection.parent))
+    main_mod._finish_split({"_id": "p"}, ids, False)
+    assert [r["processingStatus"] for r in collection.inserted] == ["pending", "pending"]
+    assert len(collection.inserted) == 2 and written == dict(zip(children, [b"left", b"right"]))
+    assert "splitStaging" not in collection.parent
 
 
 def test_explode_d_une_piece_unique_ne_fait_rien(tmp_path, explode_env):

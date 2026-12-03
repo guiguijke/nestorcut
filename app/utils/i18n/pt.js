@@ -451,6 +451,8 @@ export default {
     "files.scaleAction": "Escala",
     "files.resetScaleAction": "Redefinir escala",
     "files.explodeAction": "Separar em peças",
+    "files.explodeGeometryMismatch": "A separação alteraria os contornos de corte. O desenho original foi preservado.",
+    "files.explodeSaveFailed": "Não foi possível guardar as peças. O desenho original continua disponível. Podes tentar novamente.",
     "files.explodeConfirmText": "Separar esta ficha em {n} peças, uma ficha para cada? Esta ação não pode ser desfeita.",
     "files.explodeConfirmOk": "Separar",
     "importPreview.reading": "Lendo o desenho…",

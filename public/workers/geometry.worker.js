@@ -8,7 +8,7 @@
  * J-090 : + canonical_dxf (bytes as Array -> bytes canoniques mm, renvoyés
  * en Array) et pinwheel_capacity (json string) — l'import 100 % client.
  * Lot E1 : + canonical_dxf_scaled (mise à l'échelle du dessin complet) et
- * canonical_dxf_part (le DXF d'UNE pièce, par ses handles) — l'« import
+ * extract_dxf_parts (les DXF des pièces, vérifiés avant remplacement) — l'« import
  * avancé ». + import_sheet_limited (tôle importée d'un DXF : les contours du
  * dessin, mêmes bornes que import_file_limited) et cut_sheet (json string :
  * la tôle moins ses défauts dessinés). + offset_ring (json string : le contour
@@ -20,7 +20,7 @@ import init, {
     import_file, import_file_limited, import_sheet_limited, cut_sheet, offset_ring, open_holes, export_svg_sheet,
     compute_report,
     export_dxf_sheet,
-    canonical_dxf, canonical_dxf_scaled, canonical_dxf_part, pinwheel_capacity,
+    canonical_dxf, canonical_dxf_scaled, extract_dxf_parts, pinwheel_capacity,
 } from '/geometry/nest_geometry.js'
 
 let ready = null
@@ -95,13 +95,12 @@ self.onmessage = async (event) => {
                     canonical_dxf_scaled(new Uint8Array(args.bytes), args.factor),
                 )
                 break
-            case 'canonical_dxf_part':
-                // Lot E1 : DXF canonique d'UNE pièce (ses handles), à
-                // l'identité. L'entrée doit être un document canonique.
-                result = Array.from(
-                    canonical_dxf_part(new Uint8Array(args.bytes), JSON.stringify(args.handles || [])),
-                )
-                break
+            case 'extract_dxf_parts': {
+                const extracted = extract_dxf_parts(args.bytes, JSON.stringify(args.parts), args.tol ?? 0.01)
+                const children = extracted.map(({ bytes, imported }) => ({ bytes, imported: JSON.parse(imported) }))
+                self.postMessage({ id, ok: true, result: children }, children.map(child => child.bytes.buffer))
+                return
+            }
             case 'pinwheel_capacity':
                 result = pinwheel_capacity(args.json)
                 break

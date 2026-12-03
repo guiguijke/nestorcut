@@ -1,6 +1,9 @@
 import io
 import os
-import secrets
+import ezdxf
+from bson import ObjectId
+from gridfs.errors import NoFile
+from pymongo.errors import PyMongoError
 from worker_common.logger import setup_logger
 from worker_common.mongo import db, get_bucket
 from dxf_utils import (
@@ -8,26 +11,21 @@ from dxf_utils import (
     PaperSpaceOnly,
     read_dxf,
     scale_drawing,
-    subset_drawing_bytes,
 )
 from ezdxf.document import Drawing
+from core.extract_parts import ExtractionMismatch, extract_parts, import_canonical
 from core.svg_generator import create_svg_from_doc
 
 from datetime import datetime, timedelta, timezone
-from typing import List
-from ezdxf.document import Drawing
-from shapely.geometry import Point
 import time
 
-from core.geometry.build_geometry import build_geometry
 from core.import_budget import (
-    Deadline,
     ImportTooHeavy,
     REASON_ENTITIES,
     max_entity_limit_from_env,
     time_budget_s_from_env,
 )
-from worker_common.geometry.import_findings import build_findings, empty_stats
+from worker_common.geometry.import_findings import build_findings
 from core.format_detect import detect_format
 from core.svg_to_drawing import svg_bytes_to_drawing
 from core.dwg_convert import (
@@ -65,10 +63,11 @@ def _getting_drawing(doc) -> Drawing:
     dek = get_dek(db, doc)
     dxf_bytes = read_gridfs(valid_dxf_bucket, dxf_file_slug, doc["ownerId"], dek)
 
-    # The valid bucket holds pipeline-produced copies — already canonical mm
-    # (copies written before the units feature even declare meters while
-    # holding mm numbers). Never re-normalize them.
-    drawing = read_dxf(io.BytesIO(dxf_bytes), normalize_units=False)
+    # The stored handles are the ones used by nesting and subsequent splits.
+    # The upload cleaner rebuilds modelspace and would reassign sparse handles.
+    drawing = ezdxf.read(io.StringIO(dxf_bytes.decode("utf-8-sig")))
+    # Legacy copies already hold mm coordinates but can declare meters.
+    drawing.header["$INSUNITS"] = 4
     _drawing_cache[dxf_file_slug] = drawing
     
     return drawing
@@ -161,10 +160,17 @@ def _make_dxf_copy(doc) -> Drawing:
     # n'en contient plus, la relecture ne peut plus les compter.
     read_skipped = dict((getattr(dxf_copy, "import_stats", None) or {}).get("skipped") or {})
     
+    source_stats = getattr(dxf_copy, "import_stats", None) or {}
+    # Persist only facts lost when the input is normalized to mm/flat modelspace.
+    read_findings = build_findings({k: source_stats[k] for k in (
+        "insunits", "unitFactor", "unitUnknown", "blocksFlattened", "skipped", "paperSpaceSkipped"
+    ) if k in source_stats})
+    doc["importReadFindings"] = read_findings
     db["user_dxf_files"].update_one(
         {"_id": doc["_id"]},
         {"$set": {
             "isDxfCopyExist": True,
+            "importReadFindings": read_findings,
             "paperSpaceSkipped": paper_space_skipped,
             "importSkipped": read_skipped,
             # Declared drawing units of the SOURCE file ($INSUNITS code,
@@ -257,7 +263,11 @@ def _parts_extent(parts):
     minx = miny = float("inf")
     maxx = maxy = float("-inf")
     for part in parts:
-        x0, y0, x1, y1 = part.geometry.bounds
+        if isinstance(part, dict):
+            xs, ys = zip(*part["coordinates"])
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        else:
+            x0, y0, x1, y1 = part.geometry.bounds
         minx = min(minx, x0)
         miny = min(miny, y0)
         maxx = max(maxx, x1)
@@ -381,6 +391,22 @@ def _restore_original_copy(doc, logger):
     logger.info("scale reset: original copy restored", extra={"slug": doc["slug"]})
 
 
+def _combine_findings(*groups):
+    """Combine source-reader and polygonizer diagnostics without dropping either count."""
+    merged = {}
+    for group in groups:
+        for finding in group:
+            code = finding["code"]
+            if code not in merged:
+                merged[code] = finding.copy()
+            else:
+                target = merged[code]
+                target["count"] += finding["count"]
+                if "types" in finding:
+                    target["types"] = list(dict.fromkeys(target.get("types", []) + finding["types"]))
+    return sorted(merged.values(), key=lambda f: (f["level"] != "attention", -f["count"]))
+
+
 def _close_polygon_from_dxf(doc, logger_tag: str):
     logger = setup_logger(logger_tag)
 
@@ -397,19 +423,9 @@ def _close_polygon_from_dxf(doc, logger_tag: str):
     if doc.get("importScaleReset"):
         _restore_original_copy(doc, logger)
         drawing = _getting_drawing(doc)
-    # Constats d'import (lot 2c) : ceux de la lecture (unités, entités
-    # supprimées, blocs, splines — portés par le document reconstruit) plus
-    # ceux de l'assemblage, remplis ci-dessous.
-    stats = dict(getattr(drawing, "import_stats", None) or empty_stats())
-    stats["skipped"] = dict(doc.get("importSkipped") or {})
-    stats["paperSpaceSkipped"] = doc.get("paperSpaceSkipped") or 0
-    closed_parts = build_geometry(
-        drawing,
-        tolerance,
-        deadline=Deadline(import_time_budget_s, len(drawing.modelspace())),
-        stats=stats,
-    )
-    
+    imported = import_canonical(drawing, tolerance, max_entity_limit, import_time_budget_s)
+    closed_parts = imported["parts"]
+
     # Lot E2 : ECHELLE demandee a la depose. Miroir du navigateur — mesurer
     # (l'import qu'on vient de faire), mettre le DXF canonique a l'echelle,
     # RELIRE. Une seule chaine de code : aucune branche « geometrie mise a
@@ -418,52 +434,25 @@ def _close_polygon_from_dxf(doc, logger_tag: str):
     if factor != 1.0 and closed_parts:
         _rewrite_scaled_copy(doc, drawing, factor, logger)
         drawing = _getting_drawing(doc)
-        stats = dict(getattr(drawing, "import_stats", None) or empty_stats())
-        stats["skipped"] = dict(doc.get("importSkipped") or {})
-        stats["paperSpaceSkipped"] = doc.get("paperSpaceSkipped") or 0
-        closed_parts = build_geometry(
-            drawing,
-            tolerance,
-            deadline=Deadline(import_time_budget_s, len(drawing.modelspace())),
-            stats=stats,
-        )
-    # Le constat de mise a l'echelle est lu sur le DOCUMENT, pas sur ce
-    # passage : une fiche issue d'un eclatement herite du facteur du dessin
-    # d'origine (deja applique a ses octets) et doit le dire quand meme —
-    # c'est ce que fait le navigateur pour chacune de ses fiches.
-    inherited = float(doc.get("importScale") or 1.0)
-    if doc.get("importScaleApplied") and inherited != 1.0:
-        stats["scaleApplied"] = inherited
+        imported = import_canonical(drawing, tolerance, max_entity_limit, import_time_budget_s)
+        closed_parts = imported["parts"]
 
-    logger.info("result", extra={
-        "closed_parts": len(closed_parts),
-    })
-    
-    if len(closed_parts) == 0:
-        _record_import_error(doc, "no_closed_part")
-        raise Exception("Closed parts is 0")
-    
-    polygon_parts = []
-    emitted_parts = []
-    # One random display color per part, sampled without replacement first so
-    # parts of the same file look distinct in the viewer and result SVG.
-    for part, color in zip(closed_parts, pick_colors(len(closed_parts))):
-        mongo_dict = part.to_mongo_dict(color=color, stats=stats)
-        if mongo_dict is not None:
-            polygon_parts.append(mongo_dict)
-            emitted_parts.append(part)
-        else:
-            # Corps écarté à l'émission (côté sous 0,1 mm) : une pièce qui
-            # n'arrivera jamais sur la tôle — constat lot 2c.
-            stats["droppedParts"] = stats.get("droppedParts", 0) + 1
-
+    # Rust has already normalized, cleaned, filtered and attached source
+    # entities. Re-emitting through Shapely would polygonize a second time.
+    polygon_parts = [dict(part, color=color) for part, color in zip(closed_parts, pick_colors(len(closed_parts)))]
     _check_handle_coverage(drawing, polygon_parts, logger, doc["slug"])
 
     # Champ ADDITIF `importReport` (lot 2c) : les constats de cet import, avec
     # leur niveau et leur compte. Les fichiers déjà en base n'en ont pas et
     # continuent de s'afficher sans (même discipline que le rapport de
     # nesting, piège #19b). Une liste VIDE veut dire « rien à signaler ».
-    findings = build_findings(stats)
+    read_findings = doc.get("importReadFindings")
+    if read_findings is None:
+        # Legacy canonical copies predate source-stage finding persistence.
+        read_findings = build_findings({"skipped": doc.get("importSkipped") or {},
+                                       "paperSpaceSkipped": doc.get("paperSpaceSkipped") or 0})
+    scale = doc.get("importScale") if doc.get("importScaleApplied") else 1.0
+    findings = _combine_findings(read_findings, imported["findings"], build_findings({"scaleApplied": scale}))
     logger.info("import findings", extra={"findings": findings})
     db["user_dxf_files"].update_one(
         {"_id": doc["_id"]},
@@ -512,7 +501,7 @@ def _close_polygon_from_dxf(doc, logger_tag: str):
     # du lot E2 a besoin des handles, connus d'ici seulement.
     # Seuls les corps EMIS : un corps ecarte a l'emission n'a pas de fiche
     # fille (l'appareil n'eclate que les pieces emises).
-    return drawing, emitted_parts
+    return drawing, closed_parts
 
 def _exploded_names(name, total):
     """Noms des fiches d'un dessin eclate — miroir EXACT du navigateur :
@@ -521,6 +510,35 @@ def _exploded_names(name, total):
     base = name[:dot] if dot >= 0 else name
     suffix = name[dot:] if dot >= 0 else ""
     return [f"{base} ({k + 1}/{total}){suffix}" for k in range(total)]
+
+
+def _finish_split(doc, ids, published):
+    """Release a complete batch or remove only its staged rows and GridFS chunks."""
+    files = db["user_dxf_files"]
+    staged = {"_id": {"$in": ids}, "processingStatus": "split_staged"}
+    if published:
+        files.update_many(staged, {"$set": {"processingStatus": "pending"}})
+    else:
+        # Fence a late commit from an interrupted attempt before deleting
+        # any bytes. Every new attempt reserves different object IDs.
+        abort = files.update_one(
+            {"_id": doc["_id"], "splitStaging": ids, "explodedInto": {"$exists": False}},
+            {"$set": {"splitAborting": True}},
+        )
+        if not abort.matched_count:
+            current = files.find_one({"_id": doc["_id"]}, {"explodedInto": 1})
+            if current and current.get("explodedInto") == [f"f-{i}.dxf" for i in ids]:
+                doc["explodedInto"] = current["explodedInto"]
+                _finish_split(doc, ids, True)
+                return
+        for file_id in ids:
+            try:
+                user_dxf_bucket.delete(file_id)
+            except NoFile:
+                pass  # GridFS.delete also removes orphan chunks for this exact id.
+        files.delete_many(staged)
+    files.update_one({"_id": doc["_id"], "splitStaging": ids}, {"$unset": {"splitStaging": "", "splitAborting": ""}})
+    doc.pop("splitStaging", None)
 
 
 def _explode_into_parts(doc, drawing, parts, logger):
@@ -541,6 +559,10 @@ def _explode_into_parts(doc, drawing, parts, logger):
 
     Rend la liste des slugs crees ; vide quand il n'y a rien a eclater.
     """
+    if doc.get("splitStaging"):
+        _finish_split(doc, doc["splitStaging"], bool(doc.get("explodedInto")))
+    if doc.get("explodedInto"):
+        return doc["explodedInto"]
     total = len(parts)
     if total < 2:
         # Un seul contour : rien a eclater, la fiche unique garde son nom.
@@ -555,22 +577,24 @@ def _explode_into_parts(doc, drawing, parts, logger):
     base_time = doc.get("uploadAt") or datetime.now(timezone.utc)
     children = []
     records = []
-    for k, part in enumerate(parts):
-        handles = list(getattr(part, "handles", None) or [])
-        payload = subset_drawing_bytes(drawing, handles)
-        if not payload:
-            # Une piece sans handles (ou dont aucune entite ne repond) ne
-            # peut pas devenir un fichier : on le DIT, on ne livre pas une
-            # fiche vide.
-            logger.warning("explode: empty subset, part skipped", extra={
-                "slug": doc["slug"], "part": k, "handles": len(handles)})
-            continue
-        child_slug = f"f-{secrets.token_hex(8)}.dxf"
-        write_gridfs(user_dxf_bucket, child_slug, payload, doc["ownerId"], dek)
+    try:
+        payloads = extract_parts(drawing, parts, doc.get("flattening", 0.01))
+    except ExtractionMismatch:
+        db["user_dxf_files"].update_one(
+            {"_id": doc["_id"]},
+            {"$unset": {"explodeRequested": ""},
+             "$addToSet": {"importReport.findings": {"code": "files.explodeGeometryMismatch", "level": "refusal", "count": 1}}},
+        )
+        logger.warning("Split refused: source contours could not be preserved")
+        return []
+    for k in range(len(payloads)):
+        file_id = ObjectId()
+        child_slug = f"f-{file_id}.dxf"
         records.append({
+            "_id": file_id,
             "slug": child_slug,
             "name": names[k],
-            "processingStatus": "pending",
+            "processingStatus": "split_staged",
             "projectSlug": doc.get("projectSlug"),
             "ownerId": doc["ownerId"],
             "uploadAt": base_time + timedelta(milliseconds=k + 1),
@@ -594,12 +618,43 @@ def _explode_into_parts(doc, drawing, parts, logger):
         logger.warning("explode: no part could be written", extra={"slug": doc["slug"]})
         return []
 
-    db["user_dxf_files"].insert_many(records)
-    db["user_dxf_files"].update_one(
-        {"_id": doc["_id"]},
-        {"$set": {"explodedInto": children, "explodedParts": len(children)}},
+    files = db["user_dxf_files"]
+    ids = [r["_id"] for r in records]
+    reserved = files.update_one(
+        {"_id": doc["_id"], "splitStaging": {"$exists": False}, "explodedInto": {"$exists": False}},
+        {"$set": {"splitStaging": ids}},
     )
+    if not reserved.matched_count:
+        raise RuntimeError("Split already in progress or file no longer available")
+    doc["splitStaging"] = ids
+    try:
+        files.insert_many(records)
+        for record, payload in zip(records, payloads):
+            write_gridfs(user_dxf_bucket, record["slug"], payload, doc["ownerId"], dek, file_id=record["_id"])
+        committed = files.update_one(
+            {"_id": doc["_id"], "splitStaging": ids, "splitAborting": {"$exists": False}},
+            {"$set": {"explodedInto": children, "explodedParts": len(children)}},
+        )
+        if not committed.matched_count:
+            raise RuntimeError("Source file changed during split")
+    except Exception:
+        # A lost acknowledgement can follow a successful publication. Never
+        # remove its children. If Mongo is unavailable the journal survives.
+        parent = files.find_one({"_id": doc["_id"]}, {"explodedInto": 1})
+        if not parent or parent.get("explodedInto") != children:
+            _finish_split(doc, ids, False)
+            if doc.get("explodedInto"):
+                return doc["explodedInto"]
+            if not parent:
+                raise
+            files.update_one({"_id": doc["_id"], "splitStaging": {"$exists": False}, "explodedInto": {"$exists": False}}, {
+                "$unset": {"explodeRequested": ""},
+                "$addToSet": {"importReport.findings": {"code": "files.explodeSaveFailed", "level": "refusal", "count": 1}},
+            })
+            logger.warning("Split storage failed; original drawing retained")
+            return []
     doc["explodedInto"] = children
+    _finish_split(doc, ids, True)
     logger.info("explode: parts created", extra={
         "slug": doc["slug"], "parts": len(children), "requested": total})
     return children
@@ -654,7 +709,15 @@ def process_file(doc):
     start_time = time.time()
     logger = setup_logger("core_fileprocessing")
     logger.info("Processing file", extra={"doc": doc["slug"]})
-    
+
+    if doc.get("explodedInto"):
+        if doc.get("splitStaging"):
+            try:
+                _finish_split(doc, doc["splitStaging"], True)
+            except PyMongoError:
+                return False
+        return True
+
     _make_dxf_copy(doc)
     entity_count = _set_valid_entity_count(doc)
     
@@ -671,7 +734,18 @@ def process_file(doc):
         return False
     
     try:
-        drawing, closed_parts = _close_polygon_from_dxf(doc, "dxf_polygonizer")
+        stored_parts = None
+        if doc.get("explodeRequested") and not doc.get("importScaleReset") and (doc.get("polygonParts") or doc.get("encPolygonParts")):
+            # A stored drawing must be checked against the shapes its owner
+            # actually saw, including shapes saved by earlier importers.
+            candidate = resolve_polygon_parts(db, doc, get_dek(db, doc))
+            if resolve_import_scale(doc, candidate) == 1.0:
+                stored_parts = candidate
+        if stored_parts is not None:
+            drawing = _getting_drawing(doc)
+            closed_parts = stored_parts
+        else:
+            drawing, closed_parts = _close_polygon_from_dxf(doc, "dxf_polygonizer")
     except ImportTooHeavy as heavy:
         _park_too_heavy(doc, heavy, logger)
         return False
@@ -680,10 +754,14 @@ def process_file(doc):
     # dans la file comme des fichiers deposes ; le dessin d'origine est
     # marque et disparait de la liste du projet — inutile donc de lui
     # fabriquer un apercu.
-    exploded = []
-    if doc.get("explodeRequested") and not doc.get("explodedInto"):
-        exploded = _explode_into_parts(doc, drawing, closed_parts, logger)
-    if not exploded:
+    exploded = doc.get("explodedInto") or []
+    if doc.get("splitStaging") or (doc.get("explodeRequested") and not exploded):
+        try:
+            exploded = _explode_into_parts(doc, drawing, closed_parts, logger)
+        except PyMongoError:
+            # Defer journal recovery through the worker's bounded retry.
+            return False
+    if not exploded and not (stored_parts is not None and doc.get("isSvgFileExist")):
         _make_svg_file(doc)
     
     end_time = time.time()
@@ -701,4 +779,3 @@ def process_file(doc):
     )
     
     return True
-    

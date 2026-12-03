@@ -29,6 +29,8 @@ export const FINDING_LEVELS = { info: 0, attention: 1, refusal: 2 }
  */
 const CARD_CODES = new Set([
     'import.entitiesSkipped',
+    'files.explodeGeometryMismatch',
+    'files.explodeSaveFailed',
     'import.contoursDropped',
     'import.entitiesUncut',
     'import.partsDropped',

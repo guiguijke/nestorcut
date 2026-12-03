@@ -24,6 +24,8 @@ vi.mock('~~/server/utils/colors', () => ({
 import { DOMAINS } from '~~/server/core/domains'
 import { getProjectFiles } from '~~/server/core/project/service'
 import { fakeDb } from './helpers/fakeMongo'
+import './helpers/h3Shims'
+import requestSplit from '~~/server/api/files/[slug]/explode.post'
 
 const PROJECT = { slug: 'p1', name: 'Projet', ownerId: 'u1' }
 
@@ -41,6 +43,34 @@ function dbWith(files) {
 
 beforeEach(() => {
     state.db = null
+})
+
+it('queues a ready split once when two requests arrive together', async () => {
+    state.db = dbWith([{ _id: 'file', slug: 'parent', processingStatus: 'completed', purgedAt: null, polygonParts: [{}, {}] }])
+    const event = { context: { auth: { userId: 'u1' } }, _params: { slug: 'parent' } }
+    const outcomes = await Promise.allSettled([requestSplit(event), requestSplit(event)])
+    expect(outcomes.filter(o => o.status === 'fulfilled')).toHaveLength(1)
+    expect(outcomes.find(o => o.status === 'rejected')?.reason.statusCode).toBe(409)
+})
+
+it.each([
+    ['staging', ['parent', 'historical']],
+    ['committing', ['child1', 'child2', 'historical']],
+    ['finished', ['child1', 'child2', 'historical']],
+])('exposes complete project cards while splitting (%s)', async (phase, visible) => {
+    const published = phase !== 'staging'
+    state.db = dbWith([
+        { slug: 'parent', processingStatus: 'processing',
+            ...(phase !== 'finished' && { splitStaging: [1, 2] }),
+            ...(published && { explodedInto: ['child1', 'child2'] }) },
+        { slug: 'child1', processingStatus: published ? 'pending' : 'split_staged' },
+        { slug: 'child2', processingStatus: phase === 'finished' ? 'pending' : 'split_staged' },
+        { slug: 'detached-staging', processingStatus: 'split_staged' },
+        { slug: 'historical', processingStatus: 'completed', explodedFromSlug: 'older-parent' },
+    ])
+    const { files } = await getProjectFiles(DOMAINS.bin, 'u1', 'p1')
+    expect(files.map(f => f.slug)).toEqual(visible)
+    if (published) expect(files.filter(f => f.slug.startsWith('child')).every(f => f.processingStatus === 'in-progress')).toBe(true)
 })
 
 describe('constats d\'import côté serveur (lot 2c)', () => {

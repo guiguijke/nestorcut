@@ -498,6 +498,8 @@ export default {
     'files.scaleAction': 'Échelle',
     'files.resetScaleAction': "Réinitialiser l'échelle",
     'files.explodeAction': 'Éclater en pièces',
+    "files.explodeGeometryMismatch": "L’éclatement modifierait les contours de coupe. Le dessin d’origine a été conservé.",
+    "files.explodeSaveFailed": "Impossible d’enregistrer les pièces. Le dessin d’origine est conservé. Tu peux réessayer.",
     'files.explodeConfirmText': "Éclater cette fiche en {n} pièces, une fiche chacune ? C'est irréversible.",
     'files.explodeConfirmOk': 'Éclater',
     // Lot E1-bis/E4-b : aperçu du dessin posé sur une tôle, ouvert sur

@@ -49,7 +49,11 @@ function createFakeIndexedDB() {
                 db.stores.set(name, store)
                 return { createIndex: (indexName, keyPath) => { store.indexes.set(indexName, keyPath) } }
             },
-            transaction: () => ({ objectStore: (name) => makeStoreHandle(db.stores.get(name)) }),
+            transaction: () => {
+                const transaction = { objectStore: (name) => makeStoreHandle(db.stores.get(name)) }
+                setTimeout(() => transaction.oncomplete?.(), 0)
+                return transaction
+            },
         }
         handles.push(handle)
         return handle

@@ -46,6 +46,10 @@ function createFakeIndexedDB() {
                 store.data.set(record[store.keyPath], record)
                 return undefined
             }),
+            add: (record) => wrap(() => {
+                if (store.data.has(record[store.keyPath])) throw new Error('duplicate key')
+                store.data.set(record[store.keyPath], record)
+            }),
             get: (key) => wrap(() => store.data.get(key)),
             delete: (key) => wrap(() => {
                 store.data.delete(key)
@@ -76,9 +80,17 @@ function createFakeIndexedDB() {
                 },
             }
         },
-        transaction: (storeName) => ({
-            objectStore: (name) => makeStoreHandle(db.stores.get(name)),
-        }),
+        transaction: () => {
+            const transaction = {
+                objectStore: (name) => makeStoreHandle(db.stores.get(name)),
+                abort: () => {
+                    clearTimeout(completion)
+                    transaction.onabort?.()
+                },
+            }
+            const completion = setTimeout(() => transaction.oncomplete?.(), 0)
+            return transaction
+        },
     })
 
     const open = (name, version) => {
@@ -251,4 +263,22 @@ describe('localResultsStore — regression apres refactor (openDb partage)', () 
             Array.from({ length: 20 }, (_, i) => i + 6),
         )
     })
+})
+
+it('retains the parent when another tab edits its SheetCam settings during a split', async () => {
+    const parent = await filesStore.saveLocalFile(makeFile({ slug: 'original.dxf' }))
+    const child = makeFile({ slug: 'child.dxf' })
+    await filesStore.saveLocalFile({ ...parent, sheetcam: { leadIn: 4 } })
+    await expect(filesStore.replaceLocalFileWithParts(parent, [child])).rejects.toThrow()
+    expect(await filesStore.getLocalFile(parent.slug)).toMatchObject({ sheetcam: { leadIn: 4 } })
+    expect(await filesStore.getLocalFile(child.slug)).toBeNull()
+})
+
+it('only the first split replaces the parent', async () => {
+    const parent = await filesStore.saveLocalFile(makeFile({ slug: 'original.dxf' }))
+    const child = makeFile({ slug: 'child.dxf' })
+    await filesStore.replaceLocalFileWithParts(parent, [child])
+    await expect(filesStore.replaceLocalFileWithParts(parent, [makeFile({ slug: 'duplicate.dxf' })])).rejects.toThrow()
+    expect(await filesStore.getLocalFile(parent.slug)).toBeNull()
+    expect(await filesStore.getLocalFile(child.slug)).toMatchObject({ slug: child.slug })
 })
