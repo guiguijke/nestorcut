@@ -1,19 +1,9 @@
 /**
- * Measured queue/compute times per compute tier, for the public /plans page.
- *
- * Source of truth: `nesting_jobs` docs that reached status 'done' with the
- * three real timestamps (createdAt → startAt → finishedAt). Browser-computed
- * jobs (Mode Local) are never claimed by a worker, so they have no startAt
- * and are excluded naturally by the $exists filters. Demo jobs
- * (ownerId 'demo') are excluded — their anti-abuse profile is not
- * representative of a paid tier.
- *
- * Tier resolution: recent jobs carry `compute.level` ('free' | 'standard' |
- * 'privacy') written server-side; older jobs only have `params.vcores`
- * (8 → privacy, 4 → standard, otherwise free). Numbers are MEASURED, never
- * marketing — that honesty is the selling point.
+ * The public plans and admin dashboard measure queue and wall time only for
+ * native solves. A hosted project solved in the browser may also have a
+ * worker startAt: its worker prepared the input, then the browser took over.
  */
-import { DEMO_OWNER_ID } from '../../../shared/constants/demo.constants'
+import { DEMO_OWNER_ID, DEMO_PROJECT_SLUG } from '../constants/demo.constants.js'
 
 export const QUEUE_TIMES_WINDOW_DAYS = 30
 
@@ -68,46 +58,70 @@ export function summarizeQueueTimes(rows) {
 }
 
 function resolveTier(doc) {
-    const level = doc?.compute?.level
-    if (TIERS.includes(level)) return level
+    for (const level of [doc.params?.computeLevel, doc.compute?.level]) {
+        if (TIERS.includes(level)) return level
+    }
     const vcores = Number(doc?.params?.vcores)
     if (vcores >= 8) return 'privacy'
     if (vcores >= 4) return 'standard'
     return 'free'
 }
 
-/**
- * Queries done jobs over the last 30 rolling days and aggregates wait
- * (startAt - createdAt) and wall (finishedAt - startAt) times per tier.
- */
-export async function getQueueTimes(db) {
+function executionMode(doc) {
+    // Only private device projects receive localConfig at enqueue.
+    if (doc.localConfig) return 'device'
+    const location = doc.params?.computeLocation ?? doc.computeLocation
+    if (location === 'local' || doc.localOnly === true || doc.params?.computeLevel === 'browser') {
+        return doc.startAt instanceof Date ? 'browserWithPreparation' : 'unknown'
+    }
+    // Before computeLocation existed, the worker timestamp identified a native run.
+    if (location === 'server' || (location == null && doc.startAt instanceof Date)) return 'native'
+    return 'unknown'
+}
+
+export async function getQueueTimes(db, { includeExecutionCounts = false } = {}) {
     const now = new Date()
     const since = new Date(now.getTime() - QUEUE_TIMES_WINDOW_DAYS * 24 * 60 * 60 * 1000)
     const docs = await db
         .collection('nesting_jobs')
         .find({
             status: 'done',
-            createdAt: { $gte: since },
-            startAt: { $exists: true },
-            finishedAt: { $exists: true },
+            createdAt: { $gte: since, $lte: now },
+            ...(!includeExecutionCounts && { startAt: { $exists: true }, finishedAt: { $exists: true } }),
             ownerId: { $ne: DEMO_OWNER_ID },
+            projectSlug: { $ne: DEMO_PROJECT_SLUG },
+            'params.computeLevel': { $ne: 'demo' },
+            'charge.type': { $ne: 'demo' },
         })
         .project({
             'compute.level': 1,
+            'params.computeLevel': 1,
             'params.vcores': 1,
+            'params.computeLocation': 1,
+            computeLocation: 1,
+            localOnly: 1,
+            localConfig: 1,
             createdAt: 1,
             startAt: 1,
             finishedAt: 1,
         })
         .toArray()
-    const rows = docs.map((doc) => ({
-        tier: resolveTier(doc),
-        waitSec: (doc.startAt - doc.createdAt) / 1000,
-        wallSec: (doc.finishedAt - doc.startAt) / 1000,
-    }))
+    const executionCounts = { native: 0, browserWithPreparation: 0, device: 0, unknown: 0 }
+    const rows = []
+    for (const doc of docs) {
+        const mode = executionMode(doc)
+        executionCounts[mode]++
+        if (mode !== 'native' || !(doc.startAt instanceof Date) || !(doc.finishedAt instanceof Date)) continue
+        rows.push({
+            tier: resolveTier(doc),
+            waitSec: (doc.startAt - doc.createdAt) / 1000,
+            wallSec: (doc.finishedAt - doc.startAt) / 1000,
+        })
+    }
     return {
         windowDays: QUEUE_TIMES_WINDOW_DAYS,
         generatedAt: now.toISOString(),
         tiers: summarizeQueueTimes(rows),
+        ...(includeExecutionCounts && { executionCounts }),
     }
 }

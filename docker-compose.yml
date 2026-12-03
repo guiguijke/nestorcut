@@ -88,7 +88,8 @@ services:
     # comment the `image:` line.
     image: ghcr.io/guiguijke/nest2d-admin:latest
     # build:
-    #   context: ./admin
+    #   context: .
+    #   dockerfile: admin/Dockerfile
     # Host-only by default (see the binding note above).
     ports:
       - 127.0.0.1:7200:3000

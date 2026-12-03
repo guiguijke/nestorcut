@@ -65,7 +65,7 @@
                     <span class="font-semibold text-white">{{ data.jobsToday.count }}</span> job(s) terminé(s) ({{
                         fmtDurationMin(data.jobsToday.totalTimeMin)
                     }}
-                    de calcul) et
+                    de durée cumulée, navigateur et serveur) et
                     <span class="font-semibold text-white">{{ data.payments.newSubscriptions }}</span> nouvelle(s)
                     souscription(s).
                 </p>
@@ -82,7 +82,7 @@
                             accent="ok"
                         />
                         <StatCard
-                            label="Temps calcul"
+                            label="Durée cumulée, tous modes"
                             :value="fmtDurationMin(data.jobsToday.totalTimeMin)"
                             accent="blue"
                         />

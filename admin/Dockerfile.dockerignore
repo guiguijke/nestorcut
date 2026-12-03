@@ -1,0 +1,19 @@
+# The admin build uses the repository root to share its metrics with the app.
+**
+!admin/
+!admin/app/
+!admin/app/**
+!admin/server/
+!admin/server/**
+!admin/public/
+!admin/public/**
+!admin/package.json
+!admin/package-lock.json
+!admin/nuxt.config.ts
+!admin/tailwind.config.js
+!admin/tsconfig.json
+!shared/
+!shared/metrics/
+!shared/metrics/queueTimes.js
+!shared/constants/
+!shared/constants/demo.constants.js

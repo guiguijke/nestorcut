@@ -7,8 +7,14 @@ const state = vi.hoisted(() => ({ db: null }))
 vi.mock('~~/server/db/mongo', () => ({
     connectDB: async () => state.db,
 }))
+vi.mock('../../admin/server/db/mongo', () => ({ connectDB: async () => state.db }))
+vi.mock('../../admin/server/utils/auth', () => ({
+    requireAdmin: (event) => {
+        if (!event.context.admin) throw new Error('Forbidden')
+    },
+}))
 
-import { getQueueTimes, summarizeQueueTimes } from '~~/server/features/metrics/queueTimes'
+import { getQueueTimes, summarizeQueueTimes } from '~~/shared/metrics/queueTimes'
 import { fakeDb } from './helpers/fakeMongo'
 
 // Fresh handler per test: the 60 s response cache is module-level state.
@@ -133,6 +139,35 @@ describe('getQueueTimes (Mongo query)', () => {
         state.db = fakeDb({ nesting_jobs: [] })
         const res = await getQueueTimes(state.db)
         expect(res.tiers).toEqual({ free: null, standard: null, privacy: null })
+    })
+
+    it('serves native timings through both routes and counts all non-demo completed paths only for admins', async () => {
+        const device = job({ params: { computeLocation: 'local' }, localConfig: { level: 'standard' }, startAt: undefined })
+        const hosted = job({ params: { computeLocation: 'local', computeLevel: 'standard' } })
+        state.db = fakeDb({ nesting_jobs: [
+            device, hosted,
+            job({ params: { computeLocation: 'server', computeLevel: 'privacy', vcores: 4 }, compute: { level: 'standard' } }),
+            job({ params: { vcores: 4 } }), // native before explicit routing
+            job({ computeLocation: 'local' }), // earlier hosted browser solve
+            job({ localOnly: true }), // browser result without the original routing field
+            job({ startAt: undefined }), // neither device configuration nor worker claim
+            job({ startAt: undefined, params: { computeLocation: 'local' } }), // browser, prep history unknown
+            job({ status: 'error' }),
+            job({ projectSlug: 'demo', ownerId: 'actual-signed-in-user', params: { computeLocation: 'local' } }),
+            job({ ownerId: 'demo' }),
+            job({ params: { computeLevel: 'demo' } }),
+        ] })
+        const publicHandler = await loadHandler()
+        const adminHandler = (await import('../../admin/server/api/stats/queue-times.get.ts')).default
+        await expect(adminHandler({ context: {} })).rejects.toThrow('Forbidden')
+        const adminResult = await adminHandler({ context: { admin: true } })
+        const publicResult = await publicHandler({ context: {} })
+        expect(adminResult.executionCounts).toEqual({ native: 2, browserWithPreparation: 3, device: 1, unknown: 2 })
+        expect(publicResult.tiers).toEqual(adminResult.tiers)
+        expect(publicResult.tiers.free).toBeNull()
+        expect(publicResult.tiers.standard.jobs).toBe(1)
+        expect(publicResult.tiers.privacy.jobs).toBe(1)
+        expect(Object.keys(publicResult).sort()).toEqual(['generatedAt', 'tiers', 'windowDays'])
     })
 })
 

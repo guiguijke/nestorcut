@@ -83,7 +83,7 @@ const queueTiers = [
       <!-- Measured queue times (30d) -->
       <section v-if="queueTimes" class="card space-y-3">
         <div class="flex items-center justify-between">
-          <h3 class="text-sm font-semibold">File d'attente mesurée (30 j)</h3>
+          <h3 class="text-sm font-semibold">File et calcul sur les serveurs (30 j, hors démo)</h3>
           <span class="text-[11px] text-ink-400">médiane · p95</span>
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -117,6 +117,16 @@ const queueTiers = [
             <p v-else class="text-xs text-ink-400">—</p>
           </div>
         </div>
+      </section>
+
+      <section v-if="queueTimes?.executionCounts" class="card space-y-3">
+        <h3 class="text-sm font-semibold">Calculs terminés par parcours (30 j, hors démo)</h3>
+        <dl class="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+          <div v-for="(label, mode) in { native: 'Serveur', browserWithPreparation: 'Navigateur après préparation serveur', device: 'Cet appareil', unknown: 'Parcours indéterminé' }" :key="mode">
+            <dt class="text-ink-400">{{ label }}</dt>
+            <dd class="font-mono text-ink-200">{{ fmt(queueTimes.executionCounts[mode]) }}</dd>
+          </div>
+        </dl>
       </section>
 
       <!-- Activity -->

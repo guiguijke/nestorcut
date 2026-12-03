@@ -422,13 +422,13 @@
                 class="space-y-3"
             >
                 <div class="flex items-center justify-between">
-                    <h2 class="text-sm font-semibold">Activité &amp; temps de calcul</h2>
+                    <h2 class="text-sm font-semibold">Activité des calculs</h2>
                     <span class="text-[11px] text-ink-400">{{ activity.totals.totalJobs }} job(s) au total</span>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-5">
                     <StatCard
-                        label="Temps consommé"
+                        label="Durée cumulée, tous modes"
                         :value="fmtDurationMin(activity.totals.totalTimeMin)"
                         accent="blue"
                     />

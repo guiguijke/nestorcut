@@ -1,5 +1,5 @@
 import { connectDB } from '~~/server/db/mongo'
-import { getQueueTimes } from '~~/server/features/metrics/queueTimes'
+import { getQueueTimes } from '~~/shared/metrics/queueTimes'
 import { assertRateLimit } from '~~/server/utils/ratelimit'
 
 /**

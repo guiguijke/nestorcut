@@ -1,7 +1,7 @@
 # NestorCut Admin panel — separate Nuxt app sharing the same DB as the main app.
 #
 # Same multi-stage layout as the main app's Dockerfile, but builds from the
-# ./admin subdirectory. The built image is published as
+# admin sources and the common metrics module. The built image is published as
 # ghcr.io/guiguijke/nest2d-admin:latest by the CI workflow.
 
 ARG NODE_VERSION=24.11.0
@@ -17,11 +17,16 @@ WORKDIR /src
 
 FROM base AS build
 
-# Build context is the admin/ directory (configured in docker-compose / CI).
-COPY --link package.json package-lock.json ./
+WORKDIR /src/admin
+COPY --link admin/package.json admin/package-lock.json ./
 RUN npm ci
 
-COPY --link . .
+COPY --link admin/nuxt.config.ts admin/tailwind.config.js admin/tsconfig.json ./
+COPY --link admin/app/ ./app/
+COPY --link admin/public/ ./public/
+COPY --link admin/server/ ./server/
+COPY --link shared/metrics/queueTimes.js /src/shared/metrics/queueTimes.js
+COPY --link shared/constants/demo.constants.js /src/shared/constants/demo.constants.js
 
 RUN npm run build
 
@@ -31,7 +36,7 @@ ENV PORT=$PORT
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 
-COPY --from=build /src/.output /src/.output
+COPY --from=build /src/admin/.output /src/.output
 
 EXPOSE 3000
 CMD ["node", ".output/server/index.mjs"]

@@ -93,8 +93,14 @@ jobs:
         working-directory: workers/common
         run: python -m pytest tests/ -q
 
+      - name: Build shared DXF extractor
+        working-directory: workers/geometry
+        run: cargo build --locked --release -p nest-import --bin nest-import-cli --no-default-features
+
       - name: File-processing worker tests (server importer)
         working-directory: workers/fileprocessing
+        env:
+          NEST_IMPORT_BIN: ${{ github.workspace }}/workers/geometry/target/release/nest-import-cli
         run: python -m pytest tests/ -q
 
   build-and-push:
@@ -115,7 +121,7 @@ jobs:
             context: .
             file: ./Dockerfile
           - image: nest2d-admin
-            context: ./admin
+            context: .
             file: ./admin/Dockerfile
           - image: nest2d-user-file-processing-worker
             context: ./workers
