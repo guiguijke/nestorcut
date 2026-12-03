@@ -114,7 +114,13 @@ function prefixExtent(pattern, n) {
     return [x + a.w + (vertical ? v : u), y + a.h + (vertical ? u : v)]
 }
 
-function remnantArea(width, height, host, nx, counts, patterns, gap) {
+export function directionClearance(bias, width, height, rightGap, topGap) {
+    if (bias === 'left') return rightGap / width
+    if (bias === 'bottom') return topGap / height
+    return Math.min(rightGap / width, topGap / height)
+}
+
+function freeBands(width, height, host, nx, counts, patterns, gap, bias) {
     let right = Math.min(nx, counts.hosts) * (host.w + gap)
     let top = Math.ceil(counts.hosts / nx) * (host.h + gap)
     let left = counts.fillers
@@ -126,7 +132,10 @@ function remnantArea(width, height, host, nx, counts, patterns, gap) {
         top = Math.max(top, y)
         left -= n
     }
-    return Math.max(gap * height, gap * width, (width - right) * height, (height - top) * width)
+    return {
+        remnant: Math.max(gap * height, gap * width, (width - right) * height, (height - top) * width),
+        clearance: directionClearance(bias, width, height, width - right, height - top),
+    }
 }
 
 function stockStrips(w, h, nx, ny, host, gap, fullRight) {
@@ -225,11 +234,23 @@ export function packBlockRows(options) {
                 const material = haveAreas
                     ? counts.hosts * hostMaterialArea + (counts.hosts * fillsPerHost + counts.fillers) * fillMaterialArea
                     : counts.hosts * (maxPieces + 1) + counts.fillers
-                for (const order of [patterns, [patterns[1], patterns[0]]]) {
-                    const remnant = remnantArea(width, height, host, nx, counts, order, gap)
-                    if (!best || counts.lots > best.lots || counts.lots === best.lots
-                        && (material > best.material || material === best.material && remnant > best.remnant)) {
-                        best = { ...counts, material, remnant, host, nx, patterns: order }
+                // Only occupied cells constrain the shape of the block. The two
+                // filler strips stay outside the original nx × ny reservation.
+                const minCols = Math.ceil(counts.hosts / ny)
+                const maxCols = Math.min(nx, counts.hosts)
+                const target = Math.sqrt(counts.hosts * (host.h + gap) * width / ((host.w + gap) * height))
+                const candidateCols = new Set([minCols, maxCols])
+                if (bias === 'balanced') {
+                    for (const n of [Math.floor(target), Math.ceil(target)]) {
+                        candidateCols.add(Math.max(minCols, Math.min(n, maxCols)))
+                    }
+                }
+                for (const columns of candidateCols) for (const order of [patterns, [patterns[1], patterns[0]]]) {
+                    const { remnant, clearance } = freeBands(width, height, host, columns, counts, order, gap, bias)
+                    if (!best || counts.lots > best.lots || counts.lots === best.lots && (
+                        material > best.material || material === best.material && (
+                            clearance > best.clearance || clearance === best.clearance && remnant > best.remnant))) {
+                        best = { ...counts, material, remnant, clearance, host, nx: columns, patterns: order }
                     }
                 }
             }
@@ -262,5 +283,5 @@ export function packBlockRows(options) {
         }
         lotUpperBound = Math.floor(cells(width) * cells(height) / hostRatio)
     }
-    return { hosts: hostPoses, fillers, lotUpperBound, remnant: best.remnant }
+    return { hosts: hostPoses, fillers, lotUpperBound, remnant: best.remnant, clearance: best.clearance }
 }

@@ -394,6 +394,17 @@ describe('un seul budget de workers : sens en parallèle et essai N = 0', () => 
 })
 
 describe('essai N = 0 (fiches fixes seules)', () => {
+    it('ne publie pas une seconde copie orientée Y du seul repli réussi en X', async () => {
+        const payload = await s1Payload({ directions: ['left', 'bottom'] })
+        const partial = (idOf, bias) => altOf(keepFirst(FIX.runs.trial60.layouts, { A: 0, B: 0, C: 2 }), idOf, { bias, unplaced: 1 })
+        const engine = fakeEngine({ answer: {
+            step1: ({ idOf, bias }) => ({ ok: true, result: { alternatives: [partial(idOf, bias)] } }),
+            zero: ({ idOf }) => ({ ok: true, result: { alternatives: [partial(idOf, 'left')] } }),
+        } })
+        const out = await runMaxFill('one-zero-direction', payload, { runPool: engine.runPool, now: () => 0 })
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(a => a.bias)).toEqual(['left'])
+    })
     it('pièces cochées retirées, ids 0..n-1, forme du pool d\'aujourd\'hui, hors du plafond de 60 s', async () => {
         const payload = await s1Payload()
         const clock = { t: 0 }

@@ -12,6 +12,25 @@ const FAN = [[-19.8, 22.6], [0.0, 2.8], [19.8, 22.6], [0.0, 30.8], [-19.8, 22.6]
 const HOST = [[50.0, -50.0], [-50.0, -50.0], [-50.0, 50.0], [50.0, 50.0], [50.0, -50.0]]
 
 describe('capacityClient — miroir capacity.py (plan 2026-09-05 §1.2a)', () => {
+    it('dérogation de rangée mixte : conserve les leviers, les jeux, les quantités et les rotations demandées', () => {
+        const plate = width => ({ count: 1, rotations: [0], coords: [[0, 0], [width, 0], [width, 94], [0, 94]] })
+        const sheets = [{ width: 100, height: 100, count: 1 }]
+        const parts = [plate(58), plate(38)]
+        expect(capacityReport(parts, sheets, 1)).toMatchObject({ ratio: 0.9499, sheetsNeeded: 2, refused: false })
+        expect(capacityReport(parts, sheets, 1, { edge: 2 })).toMatchObject({ refused: true })
+        expect(capacityReport([{ ...parts[0], count: 2 }, parts[1]], sheets, 1).refused).toBe(true)
+        expect(capacityReport([{ ...parts[0], rotations: [45] }, parts[1]], sheets, 1).refused).toBe(true)
+    })
+
+    it('fits a mixed row only when both quarter turns are permitted', () => {
+        const plate = (height, rotations) => ({ count: 1, rotations, coords: [[0, 0], [74, 0], [74, height], [0, height]] })
+        const sheets = [{ width: 120, height: 80, count: 1 }]
+        const report = rotations => capacityReport([plate(65, [0, 90, 180, 270]), plate(50, rotations)], sheets, 1)
+        expect(report([0, 90, 180, 270])).toMatchObject({ ratio: 0.9334, refused: false })
+        expect(report([-90]).refused).toBe(false)
+        expect(report([0, 180]).refused).toBe(true)
+    })
+
     it('écarte les formats de stock zéro de la surface et de la preuve par grille', () => {
         const parts = [{ coords: HOST, count: 10 }]
         const stock = { width: 120, height: 120, count: 1 }

@@ -120,9 +120,9 @@ function edgeOption(opts) {
     return Number.isFinite(n) ? n : null
 }
 
-function bboxGridCapacity(part, width, height, space, edge = null) {
+function boundsSize(part) {
     const coords = (part && part.coords) || []
-    if (coords.length < 3) return 0
+    if (coords.length < 3) return null
     let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity
     for (const [x, y] of coords) {
         if (x < minx) minx = x
@@ -130,8 +130,13 @@ function bboxGridCapacity(part, width, height, space, edge = null) {
         if (y < miny) miny = y
         if (y > maxy) maxy = y
     }
-    const w = maxx - minx
-    const h = maxy - miny
+    return [maxx - minx, maxy - miny]
+}
+
+function bboxGridCapacity(part, width, height, space, edge = null) {
+    const size = boundsSize(part)
+    if (!size) return 0
+    const [w, h] = size
     const s = Math.max(0, Number(space) || 0)
     const W = Number(width) || 0
     const H = Number(height) || 0
@@ -149,6 +154,45 @@ function bboxGridCapacity(part, width, height, space, edge = null) {
         best = Math.max(best, Math.max(0, cols) * Math.max(0, rows))
     }
     return best
+}
+
+// For a given row height, each part can independently take the shortest
+// permitted width that fits. The same proof applies to a column.
+function fitsOneLine(parts, sheets, space, edge) {
+    const classes = []
+    let pieces = 0
+    for (const part of parts) {
+        const count = Math.trunc(Number(part.count) || 0)
+        if (count <= 0) continue
+        const size = boundsSize(part)
+        if (!size || !size.every(v => Number.isFinite(v) && v > 0)) return false
+        const angles = part.rotations?.length ? part.rotations : [0]
+        const sizes = []
+        if (angles.some(angle => angle % 180 === 0)) sizes.push(size)
+        if (angles.some(angle => Math.abs(angle % 180) === 90)) sizes.push([size[1], size[0]])
+        if (!sizes.length) return false
+        classes.push({ count, sizes })
+        pieces += count
+    }
+    if (!pieces) return false
+    const gaps = (pieces - 1) * space
+    const margins = 2 * (edge ?? space)
+    function fits(axis, length, breadth) {
+        let used = gaps
+        for (const { count, sizes } of classes) {
+            let shortest = Infinity
+            for (const size of sizes) {
+                if (size[1 - axis] <= breadth) shortest = Math.min(shortest, size[axis])
+            }
+            used += count * shortest
+            if (used > length) return false
+        }
+        return true
+    }
+    return sheets.some(sh => {
+        const w = sh.width - margins, h = sh.height - margins
+        return fits(0, w, h) || fits(1, h, w)
+    })
 }
 
 // Miroit _constructive_fit : une instance qui tient par construction en
@@ -287,14 +331,13 @@ export function capacityReport(parts, sheets, space, opts = {}) {
         maxSpacing = Math.round(lo * 100) / 100
     }
 
-    const constructive = constructiveFit(parts, sheets, s, edge)
     // Au moins une tôle importée : le moteur tranche sous l'aire totale, le
     // résultat partiel existant couvre le reste. Rectangles seuls : inchangé
     // (parité avec capacity.py).
     const hasShaped = (sheets || []).some(isShapedFormat)
     const refused = hasShaped
         ? ratio > SHAPED_REFUSE_RATIO
-        : ratio > REFUSE_RATIO && !constructive
+        : ratio > REFUSE_RATIO && !constructiveFit(parts, sheets, s, edge) && !fitsOneLine(parts, sheets, s, edge)
     return {
         ratio: Math.round(ratio * 10000) / 10000,
         totalInflatedMm2: Math.round(totalInflated * 10) / 10,

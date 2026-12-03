@@ -50,7 +50,7 @@
  * poses brutes (la demande du moteur ne compte pas les pièces des trous).
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
-import { packBlockRows } from './blockRowPacking.js'
+import { directionClearance, packBlockRows } from './blockRowPacking.js'
 import { addCircleSurplus, roundSheetCandidate } from './circleTopUp.js'
 import { comparePriorityScores, completeCardCopies, priorityScore } from '../utils/maxFillReport.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
@@ -1077,11 +1077,12 @@ function zeroTrial(ctx) {
 }
 
 /** Alternative de l'essai N = 0 pour un sens : `{ alt (dépliée), raw }`, ou null. */
-function zeroAltFor(zero, bias) {
+function zeroAltFor(zero, bias, singleDirection) {
     const raws = zero.raws || []
     let i = raws.findIndex((a) => a.bias === bias)
-    if (i < 0) i = raws.findIndex((a) => isComplete(a, zero.demands))
-    if (i < 0) i = raws.length ? 0 : -1
+    // An unlabelled legacy result can only be attributed to an unambiguous
+    // request. A partial pool may have lost the walk for this direction.
+    if (i < 0 && singleDirection) i = raws.findIndex((a) => !a.bias)
     return i < 0 ? null : { alt: zero.alts[i], raw: raws[i] }
 }
 
@@ -1265,7 +1266,7 @@ function blockRowCandidate(ctx, st) {
     if (plan.exact) alt = trimToLots(alt, lots, plan)
     const certified = hostRotations.length === host.allowed_orientations.length && rows.lotUpperBound === lots
     st.log.push({ stage: 'blockRows', lots, placed: placedTotal(alt), certified })
-    return { alt, lots, certified, width, height, areas, remnant: rows.remnant }
+    return { alt, lots, certified, width, height, areas, remnant: rows.remnant, clearance: rows.clearance }
 }
 
 // À nombre de lots égal, les surplus se comparent en aire de matière, trous
@@ -1291,6 +1292,8 @@ function preferRows(ctx, rows, other) {
         bottom = Math.min(bottom, y0)
         top = Math.min(top, rows.height - y1)
     }
+    const clearance = directionClearance(rows.alt.bias, rows.width, rows.height, right, top)
+    if (Math.abs(rows.clearance - clearance) > 1e-8) return rows.clearance > clearance
     return rows.remnant > Math.max(Math.max(left, right) * rows.height, Math.max(bottom, top) * rows.width)
 }
 
@@ -1484,7 +1487,7 @@ async function runSteps(ctx, st) {
             else ctx.errors.push(z.error)
             return null
         }
-        const zpick = zeroAltFor(z, bias)
+        const zpick = zeroAltFor(z, bias, ctx.plan.directions.length === 1)
         if (!zpick) {
             ctx.errors.push('pool_failed')
             return null

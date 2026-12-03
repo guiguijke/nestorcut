@@ -1810,7 +1810,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     // (la quantité d'une fiche cochée n'est pas une demande).
     const capParts = inputItems
         .filter((it) => !it.maxFill)
-        .map((it) => ({ coords: it.coords, count: it.count || 0 }))
+        .map((it) => ({ coords: it.coords, count: it.count || 0, rotations: it.rotations }))
     const cap = capacityReport(capParts, capacitySheetsOf(engineSheets), space)
     // Plan 2026-09-05 §1.2a (défense navigateur) : refus AVANT le calcul
     // — quelques millisecondes au lieu de 4 min de wasm, aucune pose

@@ -157,6 +157,89 @@ const dxf = entities => new TextEncoder().encode([
     0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
 ].join('\n'))
 
+it.each([
+    { sheet: [100, 100], widths: [58, 38], height: 94, turned: false },
+    { sheet: [120, 80], widths: [65, 50], height: 74, turned: true },
+])('exports both mixed rectangles on one sheet (quarter-turn required: $turned)', async ({ sheet, widths, height, turned }) => {
+    const files = [], sources = {}
+    for (const width of widths) {
+        const slug = 'plate-' + width
+        const [w, h] = turned ? [height, width] : [width, height]
+        const ring = [[0, 0], [w, 0], [w, h], [0, h]]
+        sources[slug] = await geoCanonicalDxf(dxf([0, 'LWPOLYLINE', 5, '10', 8, 'CUT', 90, 4,
+            70, 1, ...ring.flatMap(([x, y]) => [10, x, 20, y])]))
+        const { parts } = await geoImportFile(sources[slug])
+        files.push({ slug, name: slug + '.dxf', count: 1, parts, rotations: turned ? [0, 90, 180, 270] : [0] })
+    }
+    const { payload } = await buildLocalPayload({ files, sources, params: {
+        sheets: [{ width: sheet[0], height: sheet[1], count: 1 }], space: 1, directions: ['left'],
+    } }, deps)
+    payload.engineConfig.prng_seed = '23'
+    const jobSlug = 'mixed-row'
+    const outcome = await runPool(jobSlug, payload, { walks: 1, concurrency: 1 })
+    expect(outcome.ok, outcome.error).toBe(true)
+    const { alternatives: [best] } = await assembleBrowserArtifacts({ result: outcome.result, jobSlug, payload, sources })
+    expect(best.dxfs).toHaveLength(1)
+    const entities = [...readDxfEntities(best.dxfs[0].content).values()].flat()
+    const boxes = entities.filter(e => e.layer !== 'BIN_BOUNDARY').map(e => {
+        expect(e.type).toBe('LWPOLYLINE')
+        expect(e.closed).toBe(true)
+        const xs = e.verts.map(p => p[0]), ys = e.verts.map(p => p[1])
+        return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) }
+    }).sort((a, b) => a.minX - b.minX)
+    expect(boxes).toHaveLength(2)
+    const actualWidths = boxes.map(b => b.maxX - b.minX).sort((a, b) => a - b)
+    expect(actualWidths[0]).toBeCloseTo(Math.min(...widths), 4)
+    expect(actualWidths[1]).toBeCloseTo(Math.max(...widths), 4)
+    for (const box of boxes) {
+        expect(box.maxY - box.minY).toBeCloseTo(height, 4)
+        expect(Math.min(box.minX, box.minY, sheet[0] - box.maxX, sheet[1] - box.maxY)).toBeGreaterThanOrEqual(1 - 0.0001)
+    }
+    expect(boxes[1].minX - boxes[0].maxX).toBeGreaterThanOrEqual(1 - 0.0001)
+})
+
+it.each(['fixed', 'exact lots'])('exports the requested directions on asymmetric stock (%s)', async mode => {
+    const stock = { width: 412, height: 247, count: 1 }
+    const polygons = [[[0, 0], [54, 0], [54, 18], [42, 30], [0, 30]], [[0, 0], [20, 0], [0, 12]]]
+    const files = [], sources = {}
+    for (const [i, ring] of polygons.entries()) {
+        if (mode === 'fixed' && i === 1) continue
+        const slug = i ? 'marker' : 'plate'
+        sources[slug] = await geoCanonicalDxf(dxf([0, 'LWPOLYLINE', 5, '10', 8, 'CUT', 90, ring.length,
+            70, 1, ...ring.flatMap(([x, y]) => [10, x, 20, y])]))
+        const { parts } = await geoImportFile(sources[slug])
+        const count = mode === 'fixed' ? 12 : i ? 1 : 30
+        files.push({ slug, name: slug + '.dxf', count, ...(mode === 'fixed' ? {} : { ratio: count }), parts, rotations: [0] })
+    }
+
+    const bands = {}
+    for (const bias of ['left', 'bottom', 'balanced']) {
+        const { payload } = await buildLocalPayload({ files, sources, params: {
+            sheets: [stock], directions: [bias], space: 2, ...(mode === 'fixed' ? {} : { maxFill: { exact: true } }),
+        } }, deps)
+        payload.engineConfig.prng_seed = '23'
+        const jobSlug = 'direction-' + bias
+        const pool = { walks: 1, concurrency: 1 }
+        const outcome = mode === 'fixed' ? await runPool(jobSlug, payload, pool)
+            : await runMaxFill(jobSlug, payload, { ...pool, runPool })
+        expect(outcome.ok, outcome.error).toBe(true)
+        const { alternatives } = await assembleBrowserArtifacts({ result: outcome.result, jobSlug, payload, sources })
+        const option = alternatives.find(alt => alt.strategy === bias)
+        expect(option.dxfs).toHaveLength(1)
+        const entities = [...readDxfEntities(option.dxfs[0].content).values()].flat()
+        const pieces = entities.filter(e => e.layer !== 'BIN_BOUNDARY')
+        expect(pieces).toHaveLength(mode === 'fixed' ? 12 : 31)
+        expect(pieces.every(e => e.closed && e.type === 'LWPOLYLINE')).toBe(true)
+        expect(option.report).toMatchObject({ spacingOk: true, insideSheet: true, overlapFree: true })
+        const vertices = pieces.flatMap(e => e.verts)
+        bands[bias] = { right: stock.width - Math.max(...vertices.map(v => v[0])),
+            top: stock.height - Math.max(...vertices.map(v => v[1])) }
+    }
+    expect(bands.left.right).toBeGreaterThan(bands.bottom.right + 30)
+    expect(bands.bottom.top).toBeGreaterThan(bands.left.top + 30)
+    if (mode === 'fixed') expect(Math.abs(bands.balanced.right - bands.balanced.top)).toBeLessThan(3)
+})
+
 it('DXF exporté sur tôle Ø153, jeu 0,5 mm et bord nul : préserve les neuf pièces fixes et la qualité par priorité', async () => {
     const disk = diameter => dxf([0, 'CIRCLE', 5, '10', 8, '0', 10, 0, 20, 0, 40, diameter / 2])
     const { contours, sourceUnits } = await geoImportSheet(disk(153))

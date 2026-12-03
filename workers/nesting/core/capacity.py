@@ -72,6 +72,15 @@ def inflated_area(item, space):
     return a + p * s / 2.0 + math.pi * s * s / 4.0
 
 
+def _bounds_size(part):
+    coords = part.get("coords") or []
+    if len(coords) < 3:
+        return None
+    xs = [p[0] for p in coords]
+    ys = [p[1] for p in coords]
+    return max(xs) - min(xs), max(ys) - min(ys)
+
+
 def _bbox_grid_capacity(item, width, height, space):
     """Capacité constructive d'une tôle pour une classe : grille au pas
     bbox + space (le plan §1.2a « borne rangées »). Minorante EXACTE pour
@@ -85,13 +94,10 @@ def _bbox_grid_capacity(item, width, height, space):
     ``W mod (w + s) ∈ [w, w + s)`` (W=19, w=8, s=2 → 2 au lieu de 1) —
     comme c'est une DÉROGATION au refus, l'erreur laissait passer un
     infaisable. Les deux orientations (0° et 90°) sont essayées."""
-    coords = item.get("coords") or []
-    if len(coords) < 3:
+    size = _bounds_size(item)
+    if not size:
         return 0
-    xs = [c[0] for c in coords]
-    ys = [c[1] for c in coords]
-    w = max(xs) - min(xs)
-    h = max(ys) - min(ys)
+    w, h = size
     s = max(0.0, float(space or 0))
     W = float(width or 0)
     H = float(height or 0)
@@ -136,6 +142,48 @@ def sheet_usable_area(width, height, space):
     (piège #49) → (W − s)·(H − s)."""
     s = max(0.0, float(space or 0))
     return max(0.0, (float(width) - s) * (float(height) - s))
+
+
+def _fits_one_line(parts, sheets, space):
+    """Witness: one row or column of bounding boxes at allowed orientations."""
+    classes = []
+    pieces = 0
+    for part in parts:
+        count = int(part.get("count") or 0)
+        if count <= 0:
+            continue
+        size = _bounds_size(part)
+        if not size or not all(math.isfinite(v) and v > 0 for v in size):
+            return False
+        angles = part.get("rotations") or [0]
+        sizes = []
+        if any(angle % 180 == 0 for angle in angles):
+            sizes.append(size)
+        if any(angle % 180 == 90 for angle in angles):
+            sizes.append((size[1], size[0]))
+        if not sizes:
+            return False
+        classes.append((count, sizes))
+        pieces += count
+    if not pieces:
+        return False
+
+    def fits(axis, length, breadth):
+        used = (pieces - 1) * space
+        for count, sizes in classes:
+            shortest = min((size[axis] for size in sizes if size[1-axis] <= breadth),
+                           default=math.inf)
+            used += count * shortest
+            if used > length:
+                return False
+        return True
+
+    for sheet in sheets:
+        width = float(sheet["width"]) - 2 * space
+        height = float(sheet["height"]) - 2 * space
+        if fits(0, width, height) or fits(1, height, width):
+            return True
+    return False
 
 
 def capacity_report(parts, sheets, space):
@@ -208,7 +256,8 @@ def capacity_report(parts, sheets, space):
     # la construction en grilles est faisable — le ratio statistique ne
     # la refuse pas (carré 8×8 / tôle 12×12 / space 2 : ratio 0,99 mais
     # exactement une case).
-    constructive = _constructive_fit(parts, sheets, s)
+    refused = (ratio > REFUSE_RATIO and not _constructive_fit(parts, sheets, s)
+               and not _fits_one_line(parts, sheets, s))
 
     return {
         "ratio": round(ratio, 4),
@@ -217,5 +266,5 @@ def capacity_report(parts, sheets, space):
         "sheetsNeeded": sheets_needed,
         "maxPartsAtSpacing": max_parts,
         "maxSpacingForFitMm": max_spacing,
-        "refused": ratio > REFUSE_RATIO and not constructive,
+        "refused": refused,
     }

@@ -1133,7 +1133,8 @@ def _nesting_process_impl(doc):
         inflated_area as _inflated_area,
         sheet_usable_area as _sheet_usable_area,
     )
-    cap_parts = [{"coords": it["coords"], "count": it.get("count") or 0}
+    cap_parts = [{"coords": it["coords"], "count": it.get("count") or 0,
+                  "rotations": it.get("rotations") or default_allowed_orientations}
                  for it in input_items]
     cap_sheets = [{"width": s.get("width"), "height": s.get("height"),
                    "count": int(s["count"] if new_bins is not None else (s.get("count") or 1))}

@@ -17,6 +17,22 @@ function placed(ring, { rotation, translation: [x, y] }) {
 }
 
 describe('rectangular block rows', () => {
+    it('places a partially occupied block grid along the requested axis without losing a lot', () => {
+        const setup = { ...options, width: 412, height: 247, hostRing: centered(62, 35),
+            hostRotations: [0], fillRatio: 4, maxPieces: 30, exact: true }
+        const extents = {}
+        for (const bias of ['left', 'bottom', 'balanced']) {
+            const result = packBlockRows({ ...setup, bias })
+            expect(result.hosts).toHaveLength(6)
+            const boxes = result.hosts.map(t => placed(setup.hostRing, t).box)
+            extents[bias] = [Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))]
+        }
+        const { left, bottom, balanced } = extents
+        expect(left[0]).toBeLessThan(balanced[0])
+        expect(balanced[0]).toBeLessThan(bottom[0])
+        expect(bottom[1]).toBeLessThan(balanced[1])
+        expect(balanced[1]).toBeLessThan(left[1])
+    })
     it('fills both strips with the original off-origin shapes at the specified clearance', () => {
         const { hosts, fillers, lotUpperBound, remnant } = packBlockRows(options)
         expect(hosts).toHaveLength(171)

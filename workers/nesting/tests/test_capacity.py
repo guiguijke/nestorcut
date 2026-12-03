@@ -118,6 +118,29 @@ class TestConstructiveOverride:
     statistique — un carré 8×8 dans une tôle 12×12 à space 2 tient
     EXACTEMENT (ratio 0,99)."""
 
+    def test_mixed_row_preserves_threshold_gaps_counts_and_rotations(self):
+        pieces = [{"count": 1, "rotations": [0], "coords": [[0, 0], [w, 0], [w, 94], [0, 94]]}
+                  for w in (58, 38)]
+        stock = [{"width": 100, "height": 100, "count": 1}]
+        result = capacity_report(pieces, stock, 1)
+        assert result["ratio"] == 0.9499
+        assert result["sheetsNeeded"] == 2  # Statistical recommendation remains the same.
+        assert result["refused"] is False
+        assert capacity_report(pieces, [dict(stock[0], width=98)], 1)["refused"]
+        assert capacity_report([dict(pieces[0], count=2), pieces[1]], stock, 1)["refused"]
+        assert capacity_report([dict(pieces[0], rotations=[45]), pieces[1]], stock, 1)["refused"]
+
+    def test_mixed_row_only_when_both_quarter_turns_allowed(self):
+        def plate(height, rotations):
+            return {"count": 1, "rotations": rotations,
+                    "coords": [[0, 0], [74, 0], [74, height], [0, height]]}
+        stock = [{"width": 120, "height": 80, "count": 1}]
+        for rotations, refused in [([0, 90, 180, 270], False), ([-90], False), ([0, 180], True)]:
+            parts = [plate(65, [0, 90, 180, 270]), plate(50, rotations)]
+            report = capacity_report(parts, stock, 1)
+            assert report["ratio"] == 0.9334
+            assert report["refused"] is refused
+
     def test_single_snug_square_not_refused(self):
         rect8 = [[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]]
         r = capacity_report([{"coords": rect8, "count": 1}],
