@@ -357,16 +357,23 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             const strategy = alt.bias || alt.strategy || 'engine'
             if (art?.report?.verify) {
                 const exactLayout = Boolean(payload?.touchingCircleLayouts)
-                const certified = art.containers.length === 1 && !payload.edgeShift && !reserves.size
-                    && hasOnlyCertifiedDisks(art.containers[0], payload.maxFill?.circles, partsById, entityIndex)
+                const [container] = art.containers
+                const requestedEdge = payload.edgeShift ? payload.requestedEdge : null
+                // With a separate edge distance the bin is offset. Only the original
+                // frame for this exact container can certify the physical DXF margin.
+                const frame = payload.sheetFrames?.[container?.container_id]
+                const physicalFrameKnown = !payload.edgeShift || (Number.isFinite(requestedEdge) && requestedEdge >= 0
+                    && Array.isArray(frame?.outer) && Array.isArray(frame.inner))
+                const certified = art.containers.length === 1 && physicalFrameKnown && !reserves.size
+                    && hasOnlyCertifiedDisks(container, payload.maxFill?.circles, partsById, entityIndex)
                 const circles = art.containers.map((c) => placedCircularParts(c, partsById, entityIndex, circleShapes, reserves,
                     exactLayout || certified))
                 art.report.verify = applyCircleVerification(art.report.verify, circles, requestedSpace)
                 if (certified) {
-                    const [container] = art.containers
                     const shape = reportSheetShapes(payload, art.containers)?.[0]
                     if (shape?.shape && !shape.engineShape) {
-                        art.report.verify = measureSolidDiskSheet(art.report.verify, circles[0], container.transforms.length, shape.shape, requestedSpace)
+                        art.report.verify = measureSolidDiskSheet(art.report.verify, circles[0], container.transforms.length,
+                            shape.shape, requestedSpace, requestedEdge)
                     }
                 }
                 if (exactLayout) art.report.verify = verifyTouchingCircleEdges(art.report.verify, circles, art.containers)

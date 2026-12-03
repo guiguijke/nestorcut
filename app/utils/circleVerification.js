@@ -117,16 +117,22 @@ function pairGap(a, b) {
 // Polygonal verification subtracts a sagitta allowance. When the complete
 // sheet consists of exact solid CIRCLEs, their real cuts and the actual DXF
 // boundary give the gap directly, after all post-placement operations.
-export function measureSolidDiskSheet(report, circles, transformCount, sheetShape, requested) {
+export function measureSolidDiskSheet(report, circles, transformCount, sheetShape, requested, requestedEdge = null) {
     if (report?.verifyStatus !== 'measured' || report.shapeVerified !== true || report.insideSheet !== true
         || report.overlapFree !== true || report.duplicatePoses !== 0 || report.partsOutsideOutline !== 0
         || report.zonesChecked !== 0 || report.zoneViolations !== 0 || report.zoneClear === false
-        || 'edgeOk' in report || !Number.isFinite(report.smallestGapMm) || report.smallestGapMm < 0
         || !Number.isFinite(requested) || requested < 0 || !Array.isArray(circles)
         || circles.length !== transformCount || !circles.length || circles.length > 64
         || circles.some(c => !c || !Array.isArray(c.holes) || c.holes.length
             || ![c.x, c.y, c.r].every(Number.isFinite) || c.r <= 0)
         || !sheetShape || sheetShape.inner?.length) return report
+    const separateEdge = requestedEdge !== null
+    if (separateEdge !== ('edgeOk' in report)) return report
+    if (separateEdge && (!Number.isFinite(requestedEdge) || requestedEdge < 0
+        || typeof report.edgeOk !== 'boolean' || !Number.isFinite(report.edgeGapMm))) return report
+    // A single disk has no pair to measure when its edge clearance is reported separately.
+    if (!(separateEdge && circles.length === 1 && report.smallestGapMm === null)
+        && (!Number.isFinite(report.smallestGapMm) || report.smallestGapMm < 0)) return report
     const sheet = diskBoundary(sheetShape)
     if (!sheet) return report
     let pair = Infinity, edge = Infinity, outside = 0
@@ -139,15 +145,17 @@ export function measureSolidDiskSheet(report, circles, transformCount, sheetShap
             pair = Math.min(pair, Math.hypot(a.x - b.x, a.y - b.y) - a.r - b.r)
         }
     }
-    const gap = Math.min(Math.max(0, pair), edge)
+    const gap = separateEdge ? Math.max(0, pair) : Math.min(Math.max(0, pair), edge)
     const rounded = value => Math.round(value * 1000) / 1000
     return {
         ...report,
-        smallestGapMm: rounded(gap), minDistToOutlineMm: rounded(edge),
+        smallestGapMm: Number.isFinite(gap) ? rounded(gap) : null,
+        minDistToOutlineMm: rounded(edge),
+        ...(separateEdge ? { edgeGapMm: rounded(edge), edgeOk: edge >= requestedEdge - 1e-9 } : {}),
         insideSheet: edge >= -1e-9, overlapFree: pair >= -1e-9,
         // These are analytic distances. Allow floating-point contact only;
         // there is no polygonal approximation to subtract from the request.
-        spacingOk: Math.min(pair, edge) >= requested - 1e-9,
+        spacingOk: pair >= requested - 1e-9 && (separateEdge || edge >= requested - 1e-9),
         partsOutsideOutline: outside,
     }
 }

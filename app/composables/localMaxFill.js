@@ -1590,7 +1590,10 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         evalsBanked: 0, evalsLive: new Map(), evalsSent: 0,
         displayedLots: -Infinity, bestLots: new Map(), zero: null,
     }
-    ctx.roundLayout = roundSheetCandidate(payload, plan)
+    // Keep an ordinary first search available even if the optional geometry
+    // search spends its allowance and produces no feasible alternative.
+    const firstSearchMs = 1000 * Math.max(2, budgets.step1 ?? MAX_FILL_BUDGETS.step1)
+    ctx.roundLayout = await roundSheetCandidate(payload, plan, () => stopped(ctx) || remainingMs(ctx) <= firstSearchMs)
     ctx.constructiveFeasible = Boolean(ctx.roundLayout)
     const outcomes = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
     // Annulation : lue avant la finalisation ; jamais de local-fail ensuite (le serveur a remboursé).

@@ -45,14 +45,25 @@ function rotatedCentre(circle, rotation) {
 // Compete with the ordinary search only for one round, unblemished sheet.
 // The inscribed radius comes from the actual segments (not the nominal
 // diameter); the last pass checks each exact circle against those same edges.
-export function roundSheetCandidate(payload, plan) {
+export async function roundSheetCandidate(payload, plan, shouldStop = () => false) {
     const shapes = payload.maxFill?.circles
     const bins = payload.instance?.bins
     if (!shapes || !plan.ranked || plan.exact || plan.fixed.size !== 1 || plan.fiches.length !== 2
         || plan.fiches.some(f => f.itemIds.length !== 1) || bins?.length !== 1
-        || payload.edgeShift || payload.stockPriority || payload.meta || plan.blocks?.length) return null
+        || payload.stockPriority || payload.meta || plan.blocks?.length) return null
     const [bin] = bins
-    const data = bin.shape?.data
+    const shift = payload.edgeShift ?? 0
+    const gap = payload.requestedSpace ?? payload.engineConfig?.min_item_separation
+    const edge = payload.requestedEdge ?? gap
+    if (![gap, edge, shift].every(Number.isFinite) || gap < 0 || edge < 0
+        || Math.abs(edge - gap - shift) > 1e-8 || shouldStop()) return null
+    const engineStock = bin.shape?.data
+    const data = shift ? payload.sheetFrames?.[bin.id] : engineStock
+    // Drawn defects can split the delivered shape or clip the offset stock.
+    // Keep those jobs on the ordinary solver, even if the offset erased a hole.
+    if (engineStock?.inner?.length || (shift && (!Array.isArray(data?.inner) || !diskBoundary(engineStock)))
+        || data?.offsetLostAreaMm2 || payload.edgeAppliedMm != null
+        || payload.shapedSheets?.some(s => s.id === bin.id && s.shape !== undefined)) return null
     if (bin.stock !== 1 || bin.shape?.type !== 'polygon' || data?.outer?.length < 12
         || data?.inner?.length || bin.zones?.length || bin.quality_zones?.length) return null
     const sheet = diskBoundary(data)
@@ -65,21 +76,21 @@ export function roundSheetCandidate(payload, plan) {
     const core = shapes[coreId]
     if (![core, rim, filler].every(c => c && [c.r, c.x, c.y, c.rotation].every(Number.isFinite) && c.r > 0)
         || core.r <= rim.r || rim.r <= filler.r) return null
-    const gap = payload.requestedSpace ?? payload.engineConfig?.min_item_separation
-    if (!Number.isFinite(gap) || gap < 0) return null
-    const disks = packCircleGridAndRing({ radius, gap: gap + 2 * EXPORT_ALLOWANCE_MM, core, count, rim, filler })
+    const disks = await packCircleGridAndRing({ radius, gap: gap + 2 * EXPORT_ALLOWANCE_MM,
+        edge: edge + 2 * EXPORT_ALLOWANCE_MM, core, count, rim, filler,
+        minRim: plan.propById.get(rim.id), minFiller: plan.propById.get(filler.id), shouldStop })
     if (!disks) return null
     for (const [id, ratio] of plan.propById) if (disks.filter(d => d.id === id).length < ratio) return null
     const placed = []
     for (const [i, d] of disks.entries()) {
         const x = cx + d.x, y = cy + d.y
-        if (sheetClearance(sheet, x, y) - d.r < gap + EXPORT_ALLOWANCE_MM) return null
+        if (sheetClearance(sheet, x, y) - d.r < edge + EXPORT_ALLOWANCE_MM) return null
         for (let j = 0; j < i; j++) {
             const p = disks[j]
             if (Math.hypot(d.x - p.x, d.y - p.y) - p.r - d.r < gap + EXPORT_ALLOWANCE_MM) return null
         }
         const c = shapes[d.id], [dx, dy] = rotatedCentre(c, c.rotation)
-        placed.push({ item_id: c.id, transformation: { rotation: c.rotation, translation: [x - dx, y - dy] } })
+        placed.push({ item_id: c.id, transformation: { rotation: c.rotation, translation: [x - dx - shift, y - dy - shift] } })
     }
     return { container_id: bin.id, placed_items: placed }
 }

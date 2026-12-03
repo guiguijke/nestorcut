@@ -3,6 +3,7 @@ import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { hydrateLocalItem } from '../composables/localHydrate'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts, verifyStoredCircles } from '../utils/circleVerification'
 import { entityIndexOf } from '../utils/dxfEntities'
+import { edgeReportModel } from '../utils/overhangView'
 
 vi.mock('../composables/geometryClient', () => ({
     geoExportSvgSheet: vi.fn(async () => '<svg/>'),
@@ -75,6 +76,36 @@ describe('écart physique d’une tôle de disques pleins', () => {
         expect(matches(['A'], {}, certificate, sharedHandle)).toBe(false)
     })
 
+    it('juge indépendamment le jeu entre les disques et le bord physique demandé', () => {
+        const separate = { ...conservative, edgeGapMm: -0.1, edgeOk: false }
+        const measure = (a, b, edge = 0) => measureSolidDiskSheet(separate, [a, b], 2, stock, 0.5, edge)
+        expect(measure(disk(10, 20), disk(30.503, 20))).toMatchObject({
+            insideSheet: true, spacingOk: true, edgeOk: true, smallestGapMm: 0.503, edgeGapMm: 0,
+        })
+        expect(measure(disk(10, 20), disk(30.495, 20))).toMatchObject({
+            insideSheet: true, spacingOk: false, edgeOk: true, smallestGapMm: 0.495, edgeGapMm: 0,
+        })
+        expect(measure(disk(9.998, 20), disk(30.6, 20))).toMatchObject({
+            insideSheet: false, partsOutsideOutline: 1, spacingOk: true, edgeOk: false,
+            smallestGapMm: 0.602, edgeGapMm: -0.002,
+        })
+        expect(measure(disk(10.2, 20), disk(30.8, 20), 0.25)).toMatchObject({
+            insideSheet: true, spacingOk: true, edgeOk: false, smallestGapMm: 0.6, edgeGapMm: 0.2,
+        })
+        expect(measure(disk(10.2, 20), disk(30.1, 20))).toMatchObject({
+            overlapFree: false, spacingOk: false, edgeOk: true, smallestGapMm: 0,
+        })
+        const single = { ...separate, smallestGapMm: null }
+        expect(measureSolidDiskSheet(single, [disk(10, 20)], 1, stock, 0.5, 0)).toMatchObject({
+            smallestGapMm: null, spacingOk: true, edgeGapMm: 0, edgeOk: true,
+        })
+        for (const flags of [{ edgeOk: null }, { edgeGapMm: null }, { verifyStatus: 'skipped' }, { zonesChecked: 1 }]) {
+            const report = { ...separate, ...flags }
+            expect(measureSolidDiskSheet(report, [disk(20, 20), disk(40.503, 20)], 2, stock, 0.5, 0)).toBe(report)
+        }
+        expect(measure(disk(10, 20), disk(30.503, 20), -1)).toBe(separate)
+    })
+
     it('finalise les vrais CIRCLE sur leur tôle au jeu demandé de 0,1 mm', async () => {
         const { geoComputeReport } = await import('../composables/geometryClient')
         geoComputeReport.mockResolvedValueOnce({ per_sheet: [], totals: null,
@@ -91,6 +122,35 @@ describe('écart physique d’une tôle de disques pleins', () => {
             alternatives: [{ solution: { layouts: [{ container_id: 0, placed_items: placed }] } }] },
             payload, sources: { r: drawing(4, circleEntity('A', 0, 0, 10)) }, jobSlug: 'actual-disk-spacing' })
         expect(artifacts.alternatives[0].report).toMatchObject({ spacingOk: true, smallestGapMm: 0.102, minDistToOutlineMm: 10 })
+    })
+
+    it('mesure les positions finales dans le repère du DXF et conserve le repli sans contour physique', async () => {
+        const { geoComputeReport } = await import('../composables/geometryClient')
+        async function finalize(sheetFrames) {
+            geoComputeReport.mockResolvedValueOnce({ per_sheet: [], totals: null,
+                verify: { ...conservative, smallestGapMm: 0.503, edgeOk: true, edgeGapMm: 0.002 } })
+            const engineOuter = [[0, 0], [101, 0], [101, 101], [0, 101], [0, 0]]
+            const payload = {
+                problem: 'bpp', requestedSpace: 0.5, requestedEdge: 0, edgeShift: -0.5, sheetFrames,
+                engineConfig: { min_item_separation: 0.605 },
+                instance: { bins: [{ id: 0, stock: 1, shape: { type: 'polygon', data: { outer: engineOuter } } }],
+                    items: [{ id: 0, demand: 2 }] },
+                parts: [{ id: 0, file_slug: 'r', handles: ['A'], coords: ring(0, 0, 10), count: 2 }],
+                shapedSheets: [{ id: 0, usableAreaMm2: 10000 }],
+                maxFill: { circles: { 0: { id: 0, x: 0, y: 0, r: 10, rotation: 0 } } },
+            }
+            const placed = [10.502, 31.005].map(x => ({ item_id: 0, transformation: { rotation: 0, translation: [x, 20.5] } }))
+            const artifacts = await assembleBrowserArtifacts({ result: { problem: 'bpp',
+                alternatives: [{ solution: { layouts: [{ container_id: 0, placed_items: placed }] } }] },
+                payload, sources: { r: drawing(4, circleEntity('A', 0, 0, 10)) }, jobSlug: 'disk-edge-spacing' })
+            return artifacts.alternatives[0].report
+        }
+        const report = await finalize([{ width: 100, height: 100, outer: stock.outer, inner: [] }])
+        expect(report).toMatchObject({ smallestGapMm: 0.503, spacingOk: true, edgeGapMm: 0.002, edgeOk: true,
+            minDistToOutlineMm: 0.002, insideSheet: true })
+        expect(edgeReportModel(report, 0).edge).toMatchObject({ ok: true, valueMm: 0 })
+        const incomplete = await finalize([])
+        expect(incomplete).toMatchObject({ smallestGapMm: 0.398, spacingOk: false, edgeGapMm: -0.103, edgeOk: false })
     })
 })
 
