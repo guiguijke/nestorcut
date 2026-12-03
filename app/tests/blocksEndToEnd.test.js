@@ -87,12 +87,16 @@ beforeAll(async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {})
 })
 
-import { buildLocalPayload } from '../composables/localPayloadBuilder'
+import { attachRingHulls, buildLocalPayload } from '../composables/localPayloadBuilder'
 import { runPool } from '../composables/localPool'
 import { runMaxFill } from '../composables/localMaxFill'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { nestedInForLayout, normalizeLayouts } from '../composables/localBridge'
-import { geoCanonicalDxf, geoImportFile, geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
+import { geoCanonicalDxf, geoImportFile, geoImportSheet, geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
+import { readDxfEntities } from '../utils/dxfEntities'
+import { shiftDxf } from '../utils/dxfOrigin'
+import { positionsCsv } from '../utils/partPositions'
+import { makeSheetRecord } from '../utils/sheetShape'
 import { centered, circle, fan, fanApexAt, file, holedSquare, moved } from './helpers/blockShapes'
 
 const deps = {
@@ -148,13 +152,98 @@ function expectSpacing(report) {
 }
 
 const idOfSlug = (payload, slug) => payload.parts.find((p) => p.file_slug === slug).id
+const dxf = entities => new TextEncoder().encode([
+    0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
+    0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
+].join('\n'))
+
+it('DXF exporté sur tôle Ø153, jeu 0,5 mm et bord nul : préserve les neuf pièces fixes et la qualité par priorité', async () => {
+    const disk = diameter => dxf([0, 'CIRCLE', 5, '10', 8, '0', 10, 0, 20, 0, 40, diameter / 2])
+    const { contours, sourceUnits } = await geoImportSheet(disk(153))
+    const stock = makeSheetRecord({ id: 'disk', contours, sourceUnits, outlineIndex: 0, forbidden: [] })
+    const [xmin, ymin, xmax, ymax] = contours[0].bbox
+    const files = [], sources = {}
+    for (const [slug, diameter, demand] of [
+        ['small', 17, { count: 1, ratio: 1, maxFillPriority: 2 }],
+        ['medium', 22.5, { count: 1, ratio: 1, maxFillPriority: 1 }],
+        ['large', 35.3, { count: 9 }],
+    ]) {
+        sources[slug] = await geoCanonicalDxf(disk(diameter))
+        const { parts } = await geoImportFile(sources[slug])
+        files.push({ slug, name: slug + '.dxf', ...demand, parts, rotations: [0, 90, 180, 270] })
+    }
+    const { payload, ringHulls } = await buildLocalPayload({ files, sources,
+        params: { sheets: [{ shapeId: 'disk', width: xmax - xmin, height: ymax - ymin, count: 1 }],
+            space: 0.5, edgeDistance: 0, directions: ['left'], maxFill: { exact: false } },
+    }, { ...deps, getSheetRecord: async () => stock })
+    attachRingHulls(payload, ringHulls)
+    const outcome = await runMaxFill('round-dxf', payload, { runPool, walks: 1, concurrency: 1 })
+    expect(outcome.ok, outcome.error).toBe(true)
+    const { alternatives } = await assembleBrowserArtifacts({ result: outcome.result, jobSlug: 'round-dxf', payload, sources })
+    const [best] = alternatives
+    expect(best.dxfs).toHaveLength(1)
+    const [exported] = best.dxfs
+    const centeredDxf = shiftDxf(exported.content, ...exported.center)
+    const entities = [...readDxfEntities(centeredDxf).values()].flat()
+    const outlines = entities.filter(e => e.layer === 'BIN_BOUNDARY')
+    expect(outlines).toHaveLength(1)
+    const [{ verts, closed, type }] = outlines
+    expect([type, closed]).toEqual(['LWPOLYLINE', true])
+    // The original circular stock is centred on (0,0). Its exported physical
+    // boundary must match the source, independently of tessellation density.
+    const source = stock.contours[0].ring.slice(0, -1)
+    expect(source.length).toBeGreaterThanOrEqual(3)
+    expect(source).toHaveLength(verts.length)
+    for (const [x, y, bulge] of verts) {
+        expect(bulge ?? 0).toBe(0)
+        expect(Math.abs(Math.hypot(x, y) - 153 / 2)).toBeLessThan(0.0002)
+        expect(source.some(([u, v]) => Math.hypot(x - u, y - v) < 0.0002)).toBe(true)
+    }
+    const circles = entities.filter(e => e.layer !== 'BIN_BOUNDARY')
+    expect(circles.every(e => !e.bad && e.type === 'CIRCLE' && [17, 22.5, 35.3].includes(2 * e.r))).toBe(true)
+    const count = diameter => circles.filter(e => 2 * e.r === diameter).length
+    const medium = count(22.5), small = count(17)
+    expect(circles.length).toBeGreaterThanOrEqual(29)
+    expect(count(35.3)).toBe(9)
+    expect(Math.min(medium, small)).toBeGreaterThanOrEqual(8)
+    expect(medium > 8 || small >= 12, `exported ${medium} medium, ${small} small`).toBe(true)
+    const csv = positionsCsv({ sheets: best.positions, origin: 'center', unit: 'mm' })
+    const rows = csv.split('\r\n').slice(1)
+    expect(rows).toHaveLength(circles.length)
+    const unmatched = new Set(circles)
+    for (const row of rows) {
+        const [sheet, slug, x, y, diameter] = row.split(',')
+        expect(sheet).toBe('1')
+        expect(Number(diameter)).toBe({ small: 17, medium: 22.5, large: 35.3 }[slug])
+        // CSV prints four decimals. A unique match is required for every row.
+        const matches = [...unmatched].filter(e => 2 * e.r === Number(diameter)
+            && Math.hypot(e.c[0] - Number(x), e.c[1] - Number(y)) < 0.00008)
+        expect(matches).toHaveLength(1)
+        unmatched.delete(matches[0])
+    }
+
+    // Signed supporting-line distances to the convex stock detect both
+    // exterior centres and cuts protruding through its edge.
+    let minPair = Infinity, minEdge = Infinity
+    for (const [i, { c: [x, y], r }] of circles.entries()) {
+        for (const [j, [ax, ay]] of verts.entries()) {
+            const [bx, by] = verts[(j + 1) % verts.length]
+            minEdge = Math.min(minEdge, ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / Math.hypot(bx - ax, by - ay) - r)
+        }
+        for (let j = 0; j < i; j++) {
+            const { c: [u, v], r: other } = circles[j]
+            minPair = Math.min(minPair, Math.hypot(x - u, y - v) - r - other)
+        }
+    }
+    expect(minPair).toBeGreaterThanOrEqual(0.5 - 1e-8)
+    expect(minEdge).toBeGreaterThanOrEqual(-1e-8)
+    expect(best.report).toMatchObject({ spacingOk: true, edgeOk: true, insideSheet: true, overlapFree: true })
+    expect(best.report.smallestGapMm).toBeCloseTo(minPair, 3)
+    expect(best.report.edgeGapMm).toBeCloseTo(minEdge, 3)
+})
 
 describe('trous remplis par blocs, avec le vrai moteur', () => {
     it('vérifie les quatre secteurs sur les arcs du DXF tout en gardant la marge moteur entre blocs', async () => {
-        const dxf = entities => new TextEncoder().encode([
-            0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
-            0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
-        ].join('\n'))
         const line = (h, x, y, u, v) => [0, 'LINE', 5, h, 8, '0', 10, x, 20, y, 11, u, 21, v]
         const t = 28 / Math.SQRT2
         const host = (extra = []) => geoCanonicalDxf(dxf([
