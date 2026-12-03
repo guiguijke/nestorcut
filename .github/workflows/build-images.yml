@@ -79,8 +79,13 @@ jobs:
           pip install -r requirements.txt pytest==8.3.5
           pip install -r ../fileprocessing/requirements.txt
 
+      - name: Build shared DXF extractor
+        working-directory: workers/geometry
+        run: cargo build --locked --release -p nest-import --bin nest-import-cli --no-default-features
+
       - name: Worker tests (unit + integration with the real engine)
         env:
+          NEST_IMPORT_BIN: ${{ github.workspace }}/workers/geometry/target/release/nest-import-cli
           NEST_ENGINE_BIN: ${{ github.workspace }}/workers/nesting/engine/target/release/nest-engine
         run: python -m pytest tests/ -m "not slow" -q
 
@@ -92,10 +97,6 @@ jobs:
       - name: Shared package tests (worker_common)
         working-directory: workers/common
         run: python -m pytest tests/ -q
-
-      - name: Build shared DXF extractor
-        working-directory: workers/geometry
-        run: cargo build --locked --release -p nest-import --bin nest-import-cli --no-default-features
 
       - name: File-processing worker tests (server importer)
         working-directory: workers/fileprocessing

@@ -171,17 +171,21 @@ def dxf_sheet_diff():
 
     # Source A : ligne + cercle ; Source B : polyligne + arc (tous writers).
     src_a = ezdxf.new()
+    src_a.header["$INSUNITS"] = 4
     msp_a = src_a.modelspace()
-    msp_a.add_line((0, 0), (50, 0), dxfattribs={"layer": "CUT"})
+    # A legitimate mark inside the disk; a separate open cut outside this
+    # piece must be rejected when a fabrication DXF is requested.
+    msp_a.add_line((57, 30), (63, 30), dxfattribs={"layer": "CUT"})
     msp_a.add_circle((60, 30), 8, dxfattribs={"layer": "CUT"})
     tmp_a = tempfile.NamedTemporaryFile(suffix=".dxf", delete=False)
     src_a.saveas(tmp_a.name)
 
     src_b = ezdxf.new()
+    src_b.header["$INSUNITS"] = 4
     msp_b = src_b.modelspace()
     msp_b.add_lwpolyline([(0, 0), (40, 0), (40, 20), (0, 20)], close=True,
                          dxfattribs={"layer": "CUT"})
-    msp_b.add_arc((25, 25), 10, 0, 120, dxfattribs={"layer": "CUT"})
+    msp_b.add_arc((25, 10), 4, 0, 120, dxfattribs={"layer": "CUT"})
     tmp_b = tempfile.NamedTemporaryFile(suffix=".dxf", delete=False)
     src_b.saveas(tmp_b.name)
 

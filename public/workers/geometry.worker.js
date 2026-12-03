@@ -19,7 +19,7 @@
 import init, {
     import_file, import_file_limited, import_sheet_limited, cut_sheet, offset_ring, open_holes, export_svg_sheet,
     compute_report,
-    export_dxf_sheet,
+    export_checked_dxf_sheet,
     canonical_dxf, canonical_dxf_scaled, extract_dxf_parts, pinwheel_capacity,
 } from '/geometry/nest_geometry.js'
 
@@ -76,8 +76,9 @@ self.onmessage = async (event) => {
                 result = compute_report(args.json)
                 break
             case 'export_dxf_sheet':
+            case 'export_checked_dxf_sheet':
                 // slugs: string[] ; sources: bytes[][] (une entrée par slug)
-                result = export_dxf_sheet(
+                result = export_checked_dxf_sheet(
                     args.slugs,
                     (args.sources || []).map((b) => new Uint8Array(b)),
                     args.json,

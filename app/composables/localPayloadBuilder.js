@@ -2319,6 +2319,14 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     const ringHulls = {}
     for (const it of inputItems) if (it.ringHull) ringHulls[it.id] = it.ringHull
     return {
+        // Reference cuts use the original imported rings, before simplification,
+        // hole filling, block hulls or SheetCam lead-in allowances.
+        cutSources: Object.fromEntries((files || []).map(file => [file.slug, {
+            tol: 0.01,
+            parts: (file.parts || []).map(({ coordinates, holes, handles }) => ({
+                coordinates, holes: holes || [], handles: handles || [],
+            })),
+        }])),
         payload,
         seed,
         itemMap,

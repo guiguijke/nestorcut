@@ -1,9 +1,13 @@
 use super::{EPS, PartSelection, distance, mismatch, open_ring, overlap};
 use crate::ImportError;
 use crate::assemble::{Pt, point_in_ring};
-use crate::attach::{Body, PreparedBody, material_spans};
+use crate::attach::{Body, PreparedBody, material_spans, point_in_body};
 use crate::budget::Deadline;
-use crate::dxf::{decompose::primitive_of, entities::Entity, flatten::flatten_primitive};
+use crate::dxf::{
+    decompose::{bulge_to_arc, primitive_of},
+    entities::Entity,
+    flatten::flatten_primitive,
+};
 use std::collections::HashSet;
 
 type Edge = (Pt, Pt);
@@ -105,6 +109,62 @@ fn entire(spans: &[Span], len: f64) -> bool {
     matches!(spans, [(lo,hi)] if *lo <= EPS && *hi >= len-EPS)
 }
 
+// Boundaries of imported POLYLINEs are represented by chords. A complete
+// boundary chord retains its source bulge. For a mark elsewhere, the *arc*
+// must stay in the material. Split it at its intersections with all straight
+// ring edges and classify each interval, including excursions into a bore.
+fn check_bulged_mark(
+    a: Pt,
+    b: Pt,
+    bulge: f64,
+    boundary: &Boundary,
+    body: &PreparedBody,
+    deadline: &Deadline,
+) -> Result<(), ImportError> {
+    let (c, start, end, r) = bulge_to_arc(a, b, bulge);
+    let start = start.to_radians();
+    let sweep = (end.to_radians() - start).rem_euclid(std::f64::consts::TAU);
+    if !r.is_finite() || r <= 0. || !sweep.is_finite() || sweep == 0. {
+        return Err(mismatch());
+    }
+    let mut breaks = vec![0., sweep];
+    for (i, &(s, t)) in boundary.edges.iter().enumerate() {
+        deadline.check_at(i).map_err(|_| mismatch())?;
+        let len = distance(s, t);
+        let (ux, uy) = ((t[0] - s[0]) / len, (t[1] - s[1]) / len);
+        let (cx, cy) = (c[0] - s[0], c[1] - s[1]);
+        let along = cx * ux + cy * uy;
+        let offset = (cx * uy - cy * ux).abs();
+        if offset > r {
+            continue;
+        }
+        let delta = ((r - offset) * (r + offset)).sqrt();
+        for at in [along - delta, along + delta] {
+            if at < 0. || at > len {
+                continue;
+            }
+            let angle = libm::atan2(s[1] + at * uy - c[1], s[0] + at * ux - c[0]);
+            let relative = (angle - start).rem_euclid(std::f64::consts::TAU);
+            if relative < sweep {
+                breaks.push(relative);
+            }
+        }
+    }
+    breaks.sort_by(f64::total_cmp);
+    for (i, w) in breaks.windows(2).enumerate() {
+        deadline.check_at(i).map_err(|_| mismatch())?;
+        if w[1] == w[0] {
+            continue;
+        }
+        let angle = start + (w[0] + w[1]) / 2.;
+        let mid = [c[0] + r * libm::cos(angle), c[1] + r * libm::sin(angle)];
+        if !point_in_body(mid, body) {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
 /// A face can close correctly even with a 200 mm source LINE under a 10 mm
 /// edge. Validate the delivered ink as well as the separately checked face.
 pub(super) fn prepare_selected(
@@ -137,6 +197,11 @@ pub(super) fn prepare_selected(
         }
 
         let mut trimmed = false;
+        let bulges = match &entity {
+            Entity::LwPolyline(p) => p.bulges.as_slice(),
+            Entity::Polyline(p) => p.bulges.as_slice(),
+            _ => &[],
+        };
         for (i, pair) in pts.windows(2).enumerate() {
             deadline.check_at(i).map_err(|_| mismatch())?;
             let (a, b) = (pair[0], pair[1]);
@@ -147,6 +212,12 @@ pub(super) fn prepare_selected(
             let mut spans = boundary.spans(a, b, len);
             if entire(&spans, len) {
                 continue;
+            }
+            if let Some(&bulge) = bulges.get(i) {
+                if bulge != 0. {
+                    check_bulged_mark(a, b, bulge, &boundary, &prepared, deadline)?;
+                    continue;
+                }
             }
             let shares_edge = !spans.is_empty();
             material_spans(a, b, &prepared, |lo, hi| spans.push((lo, hi)));

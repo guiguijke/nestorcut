@@ -585,6 +585,7 @@ watch(
               : p.error === 'sheet_shape_missing' ? 'sheet_shape_missing'
               : p.error === 'sheet_shape_unreadable' ? 'sheet_shape_unreadable'
               : p.error === 'all_alternatives_invalid' ? 'all_alternatives_invalid'
+              : p.error === 'cut_geometry_unverified' ? 'cut_geometry_unverified'
               : p.error === 'capacity_exceeded' ? 'capacity_exceeded'
               : p.error === 'item_geometry' ? 'item_geometry'
               : p.error === 'item_unplaceable' ? 'item_unplaceable'

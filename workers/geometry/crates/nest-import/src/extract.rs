@@ -9,14 +9,14 @@ use crate::dxf::entities::{Entity, Line};
 use crate::dxf::flatten::flatten_primitive;
 use crate::{ImportError, ImportResult, Part, import_dxf_limited};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 mod ink;
 
 // Two independently snapped points on the importer's 0.0001 mm grid.
 // The curve-flattening tolerance is not a permitted change to the part.
 const EPS: f64 = 0.00015;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct PartSelection {
     pub coordinates: Vec<Pt>,
     #[serde(default)]
@@ -27,6 +27,44 @@ pub struct PartSelection {
 
 fn mismatch() -> ImportError {
     ImportError::Corrupt("part_extraction_mismatch".into())
+}
+
+/// Map a placement's handles (possibly a rigid block) to an exact partition
+/// of complete source pieces. A repeated or shared handle is ambiguous.
+pub struct PartIndex<'a> {
+    parts: &'a [PartSelection],
+    owner: HashMap<&'a str, Option<usize>>,
+}
+
+impl<'a> PartIndex<'a> {
+    pub fn new(parts: &'a [PartSelection]) -> Self {
+        let mut owner = HashMap::new();
+        for (i, p) in parts.iter().enumerate() {
+            for h in &p.handles {
+                owner.entry(h.as_str()).and_modify(|v| *v = None).or_insert(Some(i));
+            }
+        }
+        Self { parts, owner }
+    }
+
+    pub fn resolve(&self, handles: &[String]) -> Result<Vec<usize>, ImportError> {
+        let wanted: HashSet<_> = handles.iter().collect();
+        if wanted.is_empty() || wanted.len() != handles.len() {
+            return Err(mismatch());
+        }
+        let mut visited = HashSet::new();
+        let mut pieces = Vec::new();
+        for handle in handles {
+            let i = self.owner.get(handle.as_str()).copied().flatten().ok_or_else(mismatch)?;
+            if visited.insert(i) {
+                if !self.parts[i].handles.iter().all(|h| wanted.contains(h)) {
+                    return Err(mismatch());
+                }
+                pieces.push(i);
+            }
+        }
+        Ok(pieces)
+    }
 }
 
 fn distance(a: Pt, b: Pt) -> f64 {
@@ -198,6 +236,21 @@ impl ExtractionSource {
         part: &PartSelection,
         tol: f64,
     ) -> Result<(Vec<u8>, ImportResult), ImportError> {
+        let (_, bytes, imported) = self.validated(part, tol)?;
+        Ok((bytes, imported))
+    }
+
+    /// Validated source-space primitives for regular sheet export. The
+    /// writer rotates and translates these only after their cuts are checked.
+    pub fn cut_entities(&self, part: &PartSelection, tol: f64) -> Result<Vec<Entity>, ImportError> {
+        Ok(self.validated(part, tol)?.0)
+    }
+
+    fn validated(
+        &self,
+        part: &PartSelection,
+        tol: f64,
+    ) -> Result<(Vec<Entity>, Vec<u8>, ImportResult), ImportError> {
         let limits = self.limits;
         let deadline = &self.deadline;
         deadline.check().map_err(|_| mismatch())?;
@@ -232,12 +285,12 @@ impl ExtractionSource {
             deadline.check().map_err(|_| mismatch())?;
             Ok(faithful.then_some((bytes, imported)))
         };
-        if let Some(result) = verify(&mut kept)? {
-            return Ok(result);
+        if let Some((bytes, imported)) = verify(&mut kept)? {
+            return Ok((kept, bytes, imported));
         }
         if restore_line_spans(&self.entities, &selected, part, tol, deadline, &mut kept)? {
-            if let Some(result) = verify(&mut kept)? {
-                return Ok(result);
+            if let Some((bytes, imported)) = verify(&mut kept)? {
+                return Ok((kept, bytes, imported));
             }
         }
         Err(mismatch())

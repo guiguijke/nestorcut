@@ -263,6 +263,8 @@ pub fn compute_report(json: &str) -> Result<String, JsError> {
 struct DxfSheetSpec {
     transforms: Vec<nest_export::Placement>,
     #[serde(default)]
+    cut_sources: std::collections::HashMap<String, nest_export::cut::CutSource>,
+    #[serde(default)]
     space: f64,
     #[serde(default)]
     add_out_shape: bool,
@@ -314,15 +316,31 @@ pub fn export_dxf_sheet(
     sources: Box<[js_sys::Uint8Array]>,
     json: &str,
 ) -> Result<String, JsError> {
-    let i: DxfSheetSpec = serde_json::from_str(json).map_err(|e| JsError::new(&format!("{e}")))?;
+    export_checked_dxf_sheet(slugs, sources, json)
+}
+
+/// A separate name lets a newer app detect a cached module that predates
+/// cut verification. The existing sheet API above remains checked as well.
+#[wasm_bindgen]
+pub fn export_checked_dxf_sheet(
+    slugs: Box<[String]>,
+    sources: Box<[js_sys::Uint8Array]>,
+    json: &str,
+) -> Result<String, JsError> {
+    let mut i: DxfSheetSpec = serde_json::from_str(json).map_err(|e| JsError::new(&format!("{e}")))?;
     if slugs.len() != sources.len() {
         return Err(JsError::new("slugs/sources length mismatch"));
     }
     let mut map = std::collections::HashMap::new();
     for (slug, bytes) in slugs.iter().zip(sources.iter()) {
-        let doc = nest_import::dxf::Document::parse(&bytes.to_vec())
-            .map_err(|e| JsError::new(&format!("parsing source {slug}: {e}")))?;
-        map.insert(slug.clone(), (doc.entities, doc.blocks));
+        let cuts = nest_export::cut::prepare_source(&bytes.to_vec(), i.cut_sources.remove(slug), slug, &mut i.transforms)
+            .map_err(|e| JsError::new(&format!("part_extraction_mismatch ({slug}): {e}")))?;
+        if map.insert(slug.clone(), (cuts, Vec::new())).is_some() {
+            return Err(JsError::new("part_extraction_mismatch: duplicate source"));
+        }
+    }
+    if i.transforms.iter().any(|t| !map.contains_key(&t.file_slug)) {
+        return Err(JsError::new("part_extraction_mismatch: missing source"));
     }
     Ok(nest_export::build_part_dxf_shaped(
         &map,

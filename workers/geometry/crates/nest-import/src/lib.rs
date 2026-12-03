@@ -364,7 +364,13 @@ fn require_normalized(doc: &dxf::Document) -> Result<(), ImportError> {
 }
 
 pub fn guarded_canonical_import_json(bytes: &[u8], tol: f64, limits: &budget::Limits) -> Result<String, ImportError> {
-    guarded_result_json(import_dxf_with_handles(bytes, tol, limits, true))
+    guarded_result_json(import_canonical_limited(bytes, tol, limits))
+}
+
+/// Reopen a normalized source without changing the modelspace handles that
+/// an existing placement or file already references.
+pub fn import_canonical_limited(bytes: &[u8], tol: f64, limits: &budget::Limits) -> Result<ImportResult, ImportError> {
+    import_dxf_with_handles(bytes, tol, limits, true)
 }
 
 fn guarded_result_json(result: Result<ImportResult, ImportError>) -> Result<String, ImportError> {

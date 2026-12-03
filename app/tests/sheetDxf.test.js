@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,6 +26,8 @@ vi.mock('../composables/geometryClient', () => ({
 }))
 
 import { buildAlternativeArtifacts, buildSheetDxf, binShapeForDxf } from '../composables/localBridge'
+import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
+import { buildLocalPayload } from '../composables/localPayloadBuilder'
 import { uniquifyDxfHandles } from '../composables/localHydrate'
 
 const require = createRequire(import.meta.url)
@@ -38,9 +41,13 @@ beforeAll(async () => {
 beforeEach(() => { glue.specs.length = 0 })
 
 const enc = (s) => new Uint8Array(Buffer.from(s))
+const mmDxf = (entities) => enc('0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n' + entities + '0\nENDSEC\n0\nEOF\n')
+const triangleHandles = ['A1', 'A2', 'A3']
 const SOURCES = {
-    f0: enc('0\nSECTION\n2\nENTITIES\n0\nLINE\n5\nA1\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n'),
-    f1: enc('0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n5\nB2\n8\nCUT\n10\n5\n20\n5\n40\n3\n0\nENDSEC\n0\nEOF\n'),
+    f0: mmDxf('0\nLINE\n5\nA1\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n' +
+        '0\nLINE\n5\nA2\n8\n0\n10\n10\n20\n0\n11\n5\n21\n5\n' +
+        '0\nLINE\n5\nA3\n8\n0\n10\n5\n20\n5\n11\n0\n21\n0\n'),
+    f1: mmDxf('0\nCIRCLE\n5\nB2\n8\nCUT\n10\n5\n20\n5\n40\n3\n'),
 }
 
 const sq = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
@@ -58,7 +65,7 @@ const TRI = [[0, 0], [800, 0], [0, 600], [0, 0]]
 const bin = (id, data) => ({ id, cost: 1, stock: 1, shape: { type: 'polygon', data } })
 const RECT = (id, w = 1000, h = 1000) => bin(id, { outer: sq(0, 0, w, h) })
 const part = (id) => ({
-    id, file_slug: `f${id}`, handles: [id === 0 ? 'A1' : 'B2'],
+    id, file_slug: `f${id}`, handles: id === 0 ? triangleHandles : ['B2'],
     coords: sq(0, 0, 100, 100), holes: [], count: 1, color: '#2563EB',
 })
 const place = (x, y, id, rotation = 0) => ({ item_id: id, transformation: { rotation, translation: [x, y] } })
@@ -128,9 +135,74 @@ const layerNames = (text) => {
 
 /** Sortie de HEAD (bundle d'avant le lot), mêmes poses : tôle rectangle 1000 x 500,
  * option active, mm. Une tôle sans forme importée ne bouge pas d'un octet. */
-const HEAD_PLAIN = '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n5\n5\n330\n0\n100\nAcDbSymbolTable\n70\n4\n0\nLAYER\n5\n6\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n0\n70\n0\n62\n7\n0\nLAYER\n5\n7\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nCUT\n70\n0\n62\n7\n0\nLAYER\n5\n8\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nBIN_BOUNDARY\n70\n0\n62\n5\n0\nLAYER\n5\n9\n330\n5\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nOUT_SHAPE\n70\n0\n62\n1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n1\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n5.0\n20\n5.0\n11\n15.0\n21\n5.0\n0\nCIRCLE\n5\n2\n100\nAcDbEntity\n8\nCUT\n100\nAcDbCircle\n10\n45.0\n20\n45.0\n40\n3.0\n0\nLWPOLYLINE\n5\n3\n100\nAcDbEntity\n8\nBIN_BOUNDARY\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n1000.0\n20\n0.0\n10\n1000.0\n20\n500.0\n10\n0.0\n20\n500.0\n0\nLWPOLYLINE\n5\n4\n100\nAcDbEntity\n8\nOUT_SHAPE\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n3.0\n20\n3.0\n10\n50.0\n20\n3.0\n10\n50.0\n20\n50.0\n10\n3.0\n20\n50.0\n0\nENDSEC\n0\nEOF\n'
+const HEAD_PLAIN_HASH = 'ec466ae15d512a1a7dc55dc8f57d9fe56e7d0c621f6c747fd408d5707f394773'
 
 describe('DXF livré — job sans tôle importée', () => {
+    it('can certify a legacy single solution and refuses a result with no layouts', async () => {
+        const payload = payloadOf([RECT(0, 1000, 500)], [])
+        const args = { payload, sources: SOURCES, jobSlug: 'legacy' }
+        const good = await assembleBrowserArtifacts({ ...args, result: { problem: 'bpp', solution: { layouts: [LAYOUT(0)] } } })
+        expect(good.cutExportError).toBeNull()
+        expect(good.alternatives[0].dxfs).toHaveLength(1)
+        const bad = await assembleBrowserArtifacts({ ...args, result: { problem: 'bpp', alternatives: [] } })
+        expect(bad.cutExportError).toBe('cut_geometry_unverified')
+        expect(bad.alternatives).toHaveLength(0)
+    })
+
+    it('recovers the two distinct spans of a shared line for a repeated block, including older payloads', async () => {
+        const segments = [[-100, 0, 100, 0]]
+        for (const [left, right] of [[0, 10], [20, 35]]) {
+            segments.push([left, 0, left, 10], [left, 10, right, 10], [right, 10, right, 0])
+        }
+        const lines = segments.map(([x, y, u, v], i) =>
+            [0, 'LINE', 5, (16 + i).toString(16), 8, i === 0 ? 'Shared' : 'Sides',
+                10, x, 20, y, 11, u, 21, v].join('\n') + '\n')
+        const source = glue.mod.canonical_dxf(mmDxf(lines.join('')), 0.01)
+        const { parts } = JSON.parse(glue.mod.import_file(source, 0.01))
+        expect(parts.map(p => p.handles.length).sort()).toEqual([3, 4])
+        const files = [{ slug: 'block', count: 2, rotations: [0], parts }]
+        const { payload, cutSources } = await buildLocalPayload({ files, sources: { block: source }, params: {
+            sheets: [{ width: 140, height: 40, count: 1 }], space: 1,
+        } }, {})
+        expect(cutSources.block.parts.map(p => p.coordinates)).toEqual(parts.map(p => p.coordinates))
+        expect(payload.parts).toHaveLength(1)
+        const transforms = [0, 55].map(x => ({
+            file_slug: 'block', handles: payload.parts[0].handles, x, y: 0, angle: 0, item_id: '0',
+        }))
+        const container = { transforms, bin_width: 140, bin_height: 40 }
+        const current = await buildSheetDxf('job', 1, container, { ...payload, cutSources }, { block: source })
+        const legacy = await buildSheetDxf('job', 1, container, payload, { block: source })
+        expect(legacy?.content).toBe(current?.content)
+        const parser = (await import(dxfParserUrl)).default
+        const cuts = new parser().parseSync(current.content).entities.filter(e => e.layer === 'Shared')
+        const spans = cuts.map(e => e.vertices.map(p => p.x).sort((a, b) => a - b)).sort((a, b) => a[0] - b[0])
+        expect(spans).toHaveLength(4)
+        for (const [i, [lo, hi]] of [[0, 10], [20, 35], [55, 65], [75, 90]].entries()) {
+            expect(spans[i][0]).toBeCloseTo(lo, 8)
+            expect(spans[i][1]).toBeCloseTo(hi, 8)
+        }
+    })
+
+    it('refuses a partly missing source before exporting even the first available part', async () => {
+        const p = payloadOf([RECT(0, 1000, 500)], [])
+        const arts = await buildAlternativeArtifacts(resultOf([LAYOUT(0)]), p)
+        expect(await buildSheetDxf('job', 1, arts[0].containers[0], p, { f0: SOURCES.f0 })).toBeNull()
+        expect(glue.specs).toHaveLength(0)
+    })
+
+    it('removes all cut files when the second sheet has stale source handles', async () => {
+        const p = payloadOf([RECT(0, 1000, 500)], [])
+        p.parts[1].handles = ['FF']
+        const result = resultOf([
+            { container_id: 0, placed_items: [place(40, 40, 0)] },
+            { container_id: 0, placed_items: [place(40, 40, 1)] },
+        ])
+        const out = await assembleBrowserArtifacts({ result, payload: p, sources: SOURCES, jobSlug: 'test' })
+        expect(out.cutExportError).toBe('cut_geometry_unverified')
+        expect(out.alternatives).toHaveLength(1)
+        expect(out.alternatives[0].dxfs).toEqual([])
+    })
+
     it('octets de HEAD, option active', async () => {
         const p = payloadOf([RECT(0, 1000, 500)], [], { addOutShape: true })
         const arts = await buildAlternativeArtifacts(resultOf([{
@@ -139,7 +211,7 @@ describe('DXF livré — job sans tôle importée', () => {
         }]), p)
         const containers = arts[0].containers
         const file = await buildSheetDxf('job', 1, containers[0], p, SOURCES)
-        expect(file.content).toBe(HEAD_PLAIN)
+        expect(createHash('sha256').update(file.content).digest('hex')).toBe(HEAD_PLAIN_HASH)
         // Rien de nouveau ne traverse : ni clé de container, ni forme dans le spec wasm.
         expect(Object.keys(containers[0])).not.toContain('container_id')
         expect(Object.keys(glue.specs[0])).not.toContain('bin_shape')
@@ -211,7 +283,7 @@ describe('DXF livré — tôle importée', () => {
         const broken = [bin(0, { outer: DISC.map((p, i) => (i === 2 ? [null, p[1]] : p)), inner: [ZONE_A] })]
         const file = await buildSheetDxf('job', 1, {
             bin_width: 1000, bin_height: 1000, container_id: 0,
-            transforms: [{ item_id: '0', file_slug: 'f0', handles: ['A1'], angle: 0, x: 1, y: 1 }],
+            transforms: [{ item_id: '0', file_slug: 'f0', handles: triangleHandles, angle: 0, x: 1, y: 1 }],
         }, payloadOf(broken, [0], { addOutShape: false }), SOURCES)
         expect(file).not.toBeNull()
         expect(polylinesOn(file.content, 'BIN_BOUNDARY')[0].pts).toEqual([[0, 0], [1000, 0], [1000, 1000], [0, 1000]])
@@ -260,7 +332,7 @@ describe('DXF livré — tôle importée', () => {
         expect(binShapeForDxf(payloadOf(bins, [], {}), { container_id: 0 })).toBeNull()
         const dxf = (await buildSheetDxf('job', 1, {
             bin_width: 1000, bin_height: 1000, container_id: 7,
-            transforms: [{ item_id: '0', file_slug: 'f0', handles: ['A1'], angle: 0, x: 1, y: 1 }],
+            transforms: [{ item_id: '0', file_slug: 'f0', handles: triangleHandles, angle: 0, x: 1, y: 1 }],
         }, p, SOURCES)).content
         expect(polylinesOn(dxf, 'BIN_BOUNDARY')[0].pts).toHaveLength(4)
     })

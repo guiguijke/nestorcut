@@ -2840,18 +2840,17 @@ export async function buildSheetDxf(jobSlug, layoutIndex, container, payload, so
     const outputUnit = payload?.outputUnit || 'mm'
     const addOutShape = Boolean(payload?.addOutShape)
 
-    // Slugs réellement présents dans les transforms de la tôle ET dont on a
-    // les bytes — une source manquante est sautée (dégradation sûre).
-    const wanted = new Set()
-    for (const t of container?.transforms || []) {
-        if (t.file_slug) wanted.add(t.file_slug)
-    }
-    const slugs = [...wanted].filter((s) => sources?.[s])
-    if (!slugs.length) return null
+    const transforms = container?.transforms || []
+    if (!transforms.length || transforms.some(t => !t.file_slug || !t.handles?.length)) return null
+    const slugs = [...new Set(transforms.map(t => t.file_slug))]
+    if (slugs.some(slug => !sources?.[slug]?.byteLength)) return null
+    const selected = payload?.cutSources
+    if (selected && slugs.some(slug => !Object.hasOwn(selected, slug))) return null
 
     try {
         const dxf = await geoExportDxfSheet(slugs, slugs.map((s) => sources[s]), {
-            transforms: container.transforms,
+            transforms,
+            ...(selected ? { cut_sources: Object.fromEntries(slugs.map(slug => [slug, selected[slug]])) } : {}),
             space,
             add_out_shape: addOutShape,
             bin_width: container.bin_width,
@@ -2864,7 +2863,7 @@ export async function buildSheetDxf(jobSlug, layoutIndex, container, payload, so
             // importée ne reçoit AUCUNE clé de plus.
             ...binShapeSpec(binShapeForDxf(payload, container)),
         })
-        if (typeof dxf !== 'string') return null
+        if (typeof dxf !== 'string' || !dxf.length) return null
         return {
             fileName: `${jobSlug}_part_${layoutIndex}.dxf`,
             content: dxf,

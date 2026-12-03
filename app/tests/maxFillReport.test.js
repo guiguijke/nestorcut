@@ -6,6 +6,7 @@
  * Cas de l'essai du 28/11 : A coché (proportion 1), B coché (proportion 2), C fixe
  * (3). Une proposition à 60 A, 131 B et 3 C donne 60 lots et + 11 B.
  */
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DICTS, pluralSelect, translate } from '../utils/i18n'
 import { buildLocalPayload } from '../composables/localPayloadBuilder'
@@ -294,7 +295,7 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
         return { '200x100': 'A', '80x60': 'B', '150x150': 'C' }[key]
     }
 
-    async function runWith({ poolCounts, exact = true, files, noTick = false }) {
+    async function runWith({ poolCounts, exact = true, files, noTick = false, missingSource }) {
         const calls = []
         const params = { sheets: [SHEET], space: 2, ...(noTick ? {} : { maxFill: { exact } }), directions: ['left'] }
         vi.stubGlobal('$fetch', vi.fn(async (url, opts) => {
@@ -304,11 +305,23 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
             }
             return { ok: true }
         }))
+        const geometry = await import('../../public/geometry/nest_geometry.js')
+        geometry.initSync({ module: readFileSync(new URL('../../public/geometry/nest_geometry_bg.wasm', import.meta.url)) })
+        const gc = await import('../composables/geometryClient')
+        gc.geoExportDxfSheet.mockImplementation((slugs, bytes, spec) =>
+            geometry.export_checked_dxf_sheet(slugs, bytes, JSON.stringify(spec)))
         vi.doMock('../composables/localFilesStore', () => ({
-            getLocalFile: async (slug) => ({
-                slug, name: `${slug}.dxf`, dxfBytes: new Uint8Array([1]),
-                parts: [{ coordinates: slug === 'A' ? box(200, 100) : slug === 'B' ? ell : box(150, 150), holes: [], handles: ['A'], color: null }],
-            }),
+            getLocalFile: async slug => {
+                const ring = (slug === 'A' ? box(200, 100) : slug === 'B' ? ell : box(150, 150)).slice(0, -1)
+                const raw = new TextEncoder().encode([
+                    0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
+                    0, 'SECTION', 2, 'ENTITIES', 0, 'LWPOLYLINE', 5, 'A', 8, 'CUT', 90, ring.length, 70, 1,
+                    ...ring.flatMap(([x,y]) => [10,x,20,y]), 0, 'ENDSEC', 0, 'EOF', '',
+                ].join('\n'))
+                const dxfBytes = geometry.canonical_dxf(raw, 0.01)
+                const { parts } = JSON.parse(geometry.import_file(raw, 0.01))
+                return { slug, name: slug + '.dxf', dxfBytes: slug === missingSource ? new Uint8Array() : dxfBytes, parts }
+            },
         }))
         vi.doMock('../composables/localPool', async (orig) => {
             const real = await orig()
@@ -340,6 +353,15 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
     }
 
     const files = [{ slug: 'A', count: 1, ratio: 1, rotations: [0, 90] }, { slug: 'B', count: 2, ratio: 2, rotations: [0, 90] }, { slug: 'C', count: 3, rotations: [0, 90] }]
+
+    it('reports the failed cut export without charging a successful solve', async () => {
+        const { res, calls } = await runWith({
+            poolCounts: { C: 1 }, files: [{ slug: 'C', count: 1, rotations: [0] }], noTick: true, missingSource: 'C',
+        })
+        expect(res).toEqual({ ok: false, error: 'cut_geometry_unverified' })
+        expect(calls.filter(c => c.url.endsWith('/local-fail')).map(c => c.body)).toEqual([{ error: 'cut_geometry_unverified' }])
+        expect(calls.some(c => c.url.endsWith('/local-quota'))).toBe(false)
+    })
 
     it('proportion exacte, 60 A, 120 B, 3 C posés : placed 183, requested 183, pas de leviers', async () => {
         const { res, calls } = await runWith({ poolCounts: { A: 60, B: 120, C: 3 }, files })

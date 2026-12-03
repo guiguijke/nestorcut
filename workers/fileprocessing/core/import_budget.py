@@ -23,11 +23,10 @@ Les deux sont réglables par variables d'environnement
 (`MAX_ENTITY_LIMIT`, `IMPORT_TIME_BUDGET_S`) : une borne de temps est une
 décision de produit, elle doit pouvoir bouger sans livrer du code.
 """
-import os
 import time
 
-MAX_ENTITY_LIMIT_DEFAULT = 10000
-TIME_BUDGET_S_DEFAULT = 60.0
+from worker_common.cut_sources import (MAX_ENTITY_LIMIT_DEFAULT, TIME_BUDGET_S_DEFAULT,
+                                       max_entity_limit_from_env, time_budget_s_from_env)
 
 # Cause d'un refus « trop lourd » (mêmes noms que TooHeavyReason en Rust).
 REASON_ENTITIES = "entities"
@@ -101,11 +100,3 @@ class Deadline:
                 elapsed_s=self.elapsed_s,
                 budget_s=self.budget_s,
             )
-
-
-def max_entity_limit_from_env():
-    return int(os.environ.get("MAX_ENTITY_LIMIT", str(MAX_ENTITY_LIMIT_DEFAULT)))
-
-
-def time_budget_s_from_env():
-    return float(os.environ.get("IMPORT_TIME_BUDGET_S", str(TIME_BUDGET_S_DEFAULT)))

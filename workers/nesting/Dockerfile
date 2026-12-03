@@ -11,6 +11,12 @@ COPY nesting/engine ./engine
 WORKDIR /app/engine
 RUN cargo build --release
 
+FROM rust:1.88 AS geometry
+WORKDIR /src/geometry
+COPY geometry/Cargo.toml geometry/Cargo.lock ./
+COPY geometry/crates ./crates
+RUN cargo build --locked --release -p nest-import --bin nest-import-cli --no-default-features
+
 # Stage 2: Create the final runtime image
 FROM python:3.11-slim
 
@@ -32,6 +38,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the built nest-engine binary from the builder stage
 COPY --from=builder /app/engine/target/release/nest-engine /usr/local/bin/nest-engine
+COPY --from=geometry /src/geometry/target/release/nest-import-cli /usr/local/bin/nest-import-cli
 RUN chmod +x /usr/local/bin/nest-engine
 
 # Copy the Python application code

@@ -2,6 +2,8 @@ from datetime import datetime
 import copy
 import sys
 import os
+import re
+from gridfs.errors import NoFile
 import io
 from pathlib import Path
 from worker_common.mongo import db, get_bucket
@@ -59,6 +61,8 @@ from worker_common.logger import setup_logger
 from worker_common.crypto import get_dek, read_gridfs, resolve_polygon_parts, write_gridfs
 from worker_common.colors import resolve_part_color
 from worker_common.geometry.units import output_scale_and_headers
+from worker_common.cut_sources import ExtractionMismatch, extract_cut_parts
+from core.cut_styles import cut_source_bytes, restore_cut_styles
 
 valid_dxf_bucket = get_bucket("validDxf")
 dxf_result_bucket = get_bucket("nestDxf")
@@ -258,6 +262,11 @@ def convert_files_to_input_items(files, dek=None, stats=None):
         # Decrypts the enc blob when the file was processed while the vault
         # was enabled; passes legacy plaintext through untouched.
         plogonParts = resolve_polygon_parts(db, user_dxf_file, dek)
+        cut_source = {
+            "tol": user_dxf_file.get("flattening") or 0.01,
+            "parts": [{"coordinates": p["coordinates"], "holes": p.get("holes") or [],
+                       "handles": p.get("handles") or []} for p in plogonParts],
+        }
         # E4-a (§8.1) : chaque pièce passe par le traitement ORDINAIRE
         # inchangé ; la fiche à PLUSIEURS pièces non éclatées devient ensuite
         # UN item bloc rigide (miroir de localPayloadBuilder.js) ; à une
@@ -303,6 +312,7 @@ def convert_files_to_input_items(files, dek=None, stats=None):
             input_items.append({
                 'id': id,
                 'file_slug': file_slug,
+                '_cutSource': cut_source,
                 'coords': hull,
                 'holes': [],
                 'handles': [h for p in processed for h in (p["handles"] or [])],
@@ -324,6 +334,7 @@ def convert_files_to_input_items(files, dek=None, stats=None):
             input_items.append({
                 'id': id,
                 'file_slug': file_slug,
+                '_cutSource': cut_source,
                 'coords': p["coords"],
                 'holes': p["holes"],
                 'handles': p["handles"],
@@ -390,7 +401,7 @@ def save_svg_result(owner_id, file_name, transforms, items_by_id, dek=None,
     write_gridfs(svg_result_bucket, file_name, svg_bytes, owner_id, dek)
 
 def build_result_dxf_files(owner_id, slug, result_containers, input_items, add_out_shape=False, space=0, dek=None,
-                           output_unit="mm"):
+                           output_unit="mm", cut_drawings=None):
     """
     Iterates through containers, builds a combined/transformed DXF for each,
     and saves the result. Returns (dxf_files, svg_files) — the caller is
@@ -403,6 +414,8 @@ def build_result_dxf_files(owner_id, slug, result_containers, input_items, add_o
 
     # O(1) color/ring lookup for the colored SVG render.
     items_by_id = {item["id"]: item for item in input_items}
+    if cut_drawings is None:
+        cut_drawings = _prepare_cut_drawings(input_items, [(None, slug, result_containers)], owner_id, dek)
 
     dxf_files = []
     svg_files = []
@@ -417,7 +430,7 @@ def build_result_dxf_files(owner_id, slug, result_containers, input_items, add_o
             dek,
             result_container.bin_width,
             result_container.bin_height,
-            output_unit,
+            output_unit, cut_drawings=cut_drawings,
         )
 
         logger.info("Saving combined file", extra={"file_name": dxf_file_name})
@@ -440,16 +453,55 @@ def build_result_dxf_files(owner_id, slug, result_containers, input_items, add_o
 
     return dxf_files, svg_files
 
+def _discard_cut_outputs(job_slug, owner_id):
+    """Remove every prior result version of this owner's exact job."""
+    for bucket, suffix in ((dxf_result_bucket, "dxf"), (svg_result_bucket, "svg")):
+        name = re.compile(rf"^{re.escape(job_slug)}(?:_alt(?:[0-9]+|-[a-zA-Z0-9-]+))?_part_[0-9]+\.{suffix}$")
+        for blob in bucket.find({"metadata.ownerId": owner_id, "filename": name}):
+            try:
+                bucket.delete(blob._id)
+            except NoFile:
+                pass  # The normal purge can remove an expired job concurrently.
+
+
+def _prepare_cut_drawings(input_items, export_plans, owner_id, dek):
+    """Validate each distinct pose selection once, before writing any sheet."""
+    sources = {item["file_slug"]: item.get("_cutSource") for item in input_items}
+    requested = {}
+    for _, _, containers in export_plans:
+        for container in containers:
+            for pose in container.transforms:
+                # The order of component handles is also the cut order.
+                key = tuple(pose.handles or ())
+                requested.setdefault(pose.file_slug, {}).setdefault(key, pose.handles or [])
+
+    checked = {}
+    for slug, groups in requested.items():
+        spec = sources.get(slug)
+        if not spec or not spec["parts"]:
+            raise ExtractionMismatch("part_extraction_mismatch")
+        # validDxf coordinates are already mm. Some historical stored copies
+        # retained their source's header; relabel only, never scale the drawing.
+        source_doc, _ = get_entities_from_dxf_file(slug, (), owner_id, dek)
+        data, styles = cut_source_bytes(source_doc)
+        for key, handles in groups.items():
+            payloads = extract_cut_parts(data, spec["parts"], spec["tol"], pose_handles=handles)
+            entities = [entity for payload in payloads
+                        for entity in ezdxf.read(io.StringIO(payload.decode("utf-8"))).modelspace()]
+            restore_cut_styles(entities, styles)
+            checked[slug, key] = (source_doc, entities)
+    return checked
+
+
 def build_part(transforms, add_out_shape=False, space=0, owner_id=None, dek=None, bin_width=None, bin_height=None,
-               output_unit="mm"):
+               output_unit="mm", *, cut_drawings=None):
     """
     Creates a single new DXF drawing by fetching, transforming, and combining
     entities from a list of transform operations. When bin dimensions are
     provided, the sheet boundary is always drawn on a BIN_BOUNDARY layer.
 
-    Transforms are grouped by source file: the xref Loader is created once
-    per file (it re-processes the source document's tables on execute —
-    one call per placed part made large jobs crawl).
+    Placements sharing a verified source selection reuse the original layer
+    table and the validated cut entities.
     """
 
     logger.info("Building part", extra={"add_out_shape": add_out_shape})
@@ -458,54 +510,31 @@ def build_part(transforms, add_out_shape=False, space=0, owner_id=None, dek=None
     new_msp = new_doc.modelspace()
     added_entities = []
 
-    # Group transforms by source file, preserving placement order within a file.
-    transforms_by_file = {}
+    # All placements of one verified source selection share its source drawings.
+    selections = {}
     for transform in transforms:
-        transforms_by_file.setdefault(transform.file_slug, []).append(transform)
-
-    for file_slug, file_transforms in transforms_by_file.items():
-        try:
-            all_handles = [h for t in file_transforms for h in t.handles]
-            source_doc, entities_to_process = get_entities_from_dxf_file(
-                file_slug, all_handles, owner_id, dek
-            )
-
-            if not entities_to_process:
-                logger.warning("No entities found in file", extra={"file_slug": file_slug})
-                continue
-            required_layers = {entity.dxf.layer for entity in entities_to_process}
-
-            loader = ezdxf.xref.Loader(source_doc, new_doc)
-
-            if required_layers:
-                loader.load_layers(list(required_layers))
-
-            loader.execute()
-
-            entities_by_handle = {e.dxf.handle: e for e in entities_to_process}
-
-            for transform in file_transforms:
-                rotationMatrix = Matrix44.z_rotate(transform.angle)
-                translationMatrix = Matrix44.translate(transform.x, transform.y, 0)
-                matrix = rotationMatrix * translationMatrix
-
-                for handle in transform.handles:
-                    entity = entities_by_handle.get(handle)
-                    if entity is None:
-                        continue
-                    new_entity = entity.copy()
-                    new_entity.transform(matrix)
-                    new_msp.add_entity(new_entity)
-                    added_entities.append(new_entity)
-
-            logger.info(
-                "Entities from file moved to file",
-                extra={"file_slug": file_slug, "count": len(entities_to_process)}
-            )
-
-        except Exception as e:
-            logger.error("Error processing transform", extra={"file_slug": file_slug, "error": e})
-            raise e
+        key = (transform.file_slug, tuple(transform.handles or ()))
+        selections.setdefault(key, []).append(transform)
+    for key, file_transforms in selections.items():
+        components = (cut_drawings or {}).get(key)
+        if not components:
+            raise ExtractionMismatch("part_extraction_mismatch")
+        source_doc, entities = components
+        # The validated fragments carry their entity color and layer. The
+        # source layer table also holds BYLAYER color, line type and weight.
+        loader = ezdxf.xref.Loader(source_doc, new_doc)
+        loader.load_layers(list({entity.dxf.layer for entity in entities}))
+        linetypes = {entity.dxf.linetype for entity in entities if entity.dxf.hasattr("linetype")}
+        if linetypes:
+            loader.load_linetypes(sorted(linetypes))
+        loader.execute()
+        for transform in file_transforms:
+            matrix = Matrix44.z_rotate(transform.angle) * Matrix44.translate(transform.x, transform.y, 0)
+            for entity in entities:
+                placed = entity.copy()
+                placed.transform(matrix)
+                new_msp.add_entity(placed)
+                added_entities.append(placed)
 
     if bin_width is not None and bin_height is not None:
         # Sheet boundary — always drawn so the user sees the plate outline in
@@ -1431,6 +1460,8 @@ def _nesting_process_impl(doc):
                         # le navigateur y juge sa vérification.
                         "requestedSpace": requested_space,
                         "parts": payload_parts,
+                        "cutSources": {item["file_slug"]: item["_cutSource"] for item in input_items
+                                       if item.get("_cutSource")},
                         # Distance au bord (d != 0 seulement, aucune clé sinon) :
                         # bord DEMANDÉ, décalage moteur d et repère réel de
                         # chaque conteneur moteur.
@@ -2275,6 +2306,7 @@ def _nesting_process_impl(doc):
     # distinct layouts, ranked. SPP layouts are inherently max-offcut (used
     # length minimized); BPP layouts are inherently min-sheets.
     alternatives = []
+    export_plans = []
     stock_scores = {}
     if new_bins is not None:
         for alt in engine_alternatives:
@@ -2619,10 +2651,6 @@ def _nesting_process_impl(doc):
         alt_slug = f"{slug}_alt{rank}"
         report_progress("building", rank, n_alternatives,
                         min(99, round(rank / max(1, n_alternatives) * 100)))
-        dxf_files, svg_files = build_result_dxf_files(
-            owner_id, alt_slug, result_containers, input_items, add_out_shape, requested_space, dek,
-            output_unit
-        )
         sheet_area = sum(
             (c.bin_width or 0) * (c.bin_height or 0) for c in result_containers
         )
@@ -2656,8 +2684,6 @@ def _nesting_process_impl(doc):
             "offcut": offcut,
             "cost": cost,
             "layoutCount": len(result_containers),
-            "dxf_files": dxf_files,
-            "svg_files": svg_files,
             # Nesting report data (measured verification + engine stats).
             "report": {
                 **verification,
@@ -2680,6 +2706,7 @@ def _nesting_process_impl(doc):
             },
         })
 
+        export_plans.append((alternatives[-1], alt_slug, result_containers))
         if new_bins is not None:
             stock_scores[id(alternatives[-1])] = score
 
@@ -2807,6 +2834,31 @@ def _nesting_process_impl(doc):
         )
         raise Exception(information)
 
+    # All kept alternatives must be verifiable before any result is downloadable.
+    # An unplaced source of a legitimately partial job is never exported.
+    cut_drawings = None
+    try:
+        cut_drawings = _prepare_cut_drawings(input_items, export_plans, owner_id, dek)
+        for alt, alt_slug, containers in export_plans:
+            alt["dxf_files"], alt["svg_files"] = build_result_dxf_files(
+                owner_id, alt_slug, containers, input_items, add_out_shape, requested_space, dek,
+                output_unit, cut_drawings=cut_drawings)
+    except Exception as exc:
+        _heartbeat_stop.set()
+        information = "DXF export stopped because the cut geometry could not be verified. Re-import the source drawing and calculate again."
+        code = "cut_geometry_unverified"
+        if cut_drawings is not None and not isinstance(exc, ExtractionMismatch):
+            code = "result_export_failed"
+            information = "The result files could not be saved. Please calculate again."
+        db["nesting_jobs"].update_one({"_id": doc["_id"]}, {
+            "$set": {"status": "error", "placed": 0, "errorCode": code,
+                     "information": information, "finishedAt": datetime.now()},
+            "$unset": {key: "" for key in ("alternatives", "dxf_files", "svg_files",
+                                           "progress", "liveLayout", "itemMap", "compute")},
+        })
+        _discard_cut_outputs(slug, owner_id)
+        raise UserFacingError(information) from exc
+
     _heartbeat_stop.set()
     # Display order: la grille canonique d'abord (choix visuel par défaut),
     # puis l'ordre canonique des classes (left/bottom/balanced), qualité
@@ -2879,6 +2931,7 @@ def _nesting_process_impl(doc):
         { "slug": slug },
         {
             "$set": final_set,
-            "$unset": {"progress": "", "liveLayout": "", "itemMap": "", "compute": ""}
+            "$unset": {"progress": "", "liveLayout": "", "itemMap": "", "compute": "",
+                       "error": "", "errorCode": "", "information": ""}
         }
     )

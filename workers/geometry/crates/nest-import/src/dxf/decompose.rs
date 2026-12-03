@@ -571,7 +571,7 @@ fn arc_entity(
 /// ezdxf bulge_to_arc : (centre, début, fin, rayon) d'un arc toujours orienté
 /// dans le sens trigonométrique, angles en degrés. Le rayon SIGNÉ place le centre,
 /// le rayon renvoyé est |r| (AGENTS #1).
-fn bulge_to_arc(a: [f64; 2], b: [f64; 2], bulge: f64) -> ([f64; 2], f64, f64, f64) {
+pub(crate) fn bulge_to_arc(a: [f64; 2], b: [f64; 2], bulge: f64) -> ([f64; 2], f64, f64, f64) {
     let angle = |p: [f64; 2], q: [f64; 2]| libm::atan2(q[1] - p[1], q[0] - p[0]);
     let chord = norm([b[0] - a[0], b[1] - a[1]]);
     let r = chord * (1.0 + bulge * bulge) / 4.0 / bulge;

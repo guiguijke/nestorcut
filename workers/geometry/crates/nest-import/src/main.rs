@@ -5,11 +5,13 @@
 use std::io::{Read, Write};
 
 fn extract_batch() -> Result<(), Box<dyn std::error::Error>> {
-    use nest_import::extract::{ExtractionSource, PartSelection};
+    use nest_import::extract::{ExtractionSource, PartIndex, PartSelection};
     use std::io::BufRead;
     #[derive(serde::Deserialize)]
     struct Batch {
         parts: Vec<PartSelection>,
+        #[serde(default, rename = "poseHandles")]
+        pose_handles: Option<Vec<String>>,
         tol: f64,
         #[serde(default, rename = "sourceHandles")]
         source_handles: bool,
@@ -32,8 +34,12 @@ fn extract_batch() -> Result<(), Box<dyn std::error::Error>> {
     let source = ExtractionSource::with_limits(&bytes, batch.source_handles, limits)?;
     // The consumer checks the process exit status before accepting any frames.
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
-    for part in batch.parts {
-        let (drawing, _) = source.extract(&part, batch.tol)?;
+    let indices = match batch.pose_handles {
+        Some(handles) => PartIndex::new(&batch.parts).resolve(&handles)?,
+        None => (0..batch.parts.len()).collect(),
+    };
+    for i in indices {
+        let (drawing, _) = source.extract(&batch.parts[i], batch.tol)?;
         output.write_all(&u32::try_from(drawing.len())?.to_le_bytes())?;
         output.write_all(&drawing)?;
     }

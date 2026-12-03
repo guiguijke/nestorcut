@@ -279,8 +279,16 @@ describe('pré-contrôles : la capacité est jugée à l’espacement interne co
 })
 
 it('un résultat partiel ne propose 0 mm que si sa capacité couvre la réserve du cercle', async () => {
-    const file = fileOf(disc(50, 24))
-    const source = circleDxf(0, 0, 50)
+    const geometry = await import('../../public/geometry/nest_geometry.js')
+    geometry.initSync({ module: readFileSync(new URL('../../public/geometry/nest_geometry_bg.wasm', import.meta.url)) })
+    const raw = circleDxf(0, 0, 50)
+    const source = geometry.canonical_dxf(raw, 0.01)
+    const { parts } = JSON.parse(geometry.import_file(raw, 0.01))
+    const file = { ...fileOf(parts[0].coordinates), parts }
+    const gc = await import('../composables/geometryClient')
+    const previousDxf = gc.geoExportDxfSheet.getMockImplementation()
+    gc.geoExportDxfSheet.mockImplementation((slugs, bytes, spec) =>
+        geometry.export_checked_dxf_sheet(slugs, bytes, JSON.stringify(spec)))
     const params = {
         sheets: [{ width: 104, height: 177.5, count: 1 }],
         directions: ['left'], space: 0.2, alternativesCount: 1,
@@ -307,6 +315,7 @@ it('un résultat partiel ne propose 0 mm que si sa capacité couvre la réserve 
         expect(quota.body.unfit).toMatchObject({ reason: 'partial', unplaced: 1, maxSpacingForFitMm: 0 })
         expect(quota.body.unfit).not.toHaveProperty('maxSpacingZeroFits')
     } finally {
+        gc.geoExportDxfSheet.mockImplementation(previousDxf)
         vi.unstubAllGlobals()
         vi.doUnmock('../composables/localPool')
         vi.doUnmock('../composables/localFilesStore')

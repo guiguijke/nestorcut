@@ -42,7 +42,7 @@ describe('refus « distance au bord » d’un job « Nos serveurs » : le chiffr
 })
 
 const CODES = [
-    'memory_cap', 'entity_limit', 'geometry_missing', 'sheet_shape_missing', 'sheet_shape_unreadable', 'all_alternatives_invalid',
+    'memory_cap', 'entity_limit', 'geometry_missing', 'sheet_shape_missing', 'sheet_shape_unreadable', 'all_alternatives_invalid', 'cut_geometry_unverified',
     'capacity_exceeded', 'item_geometry', 'item_unplaceable', 'part_too_large', 'spacing_too_large',
     'strip_height', 'crash', 'local_interrupted', 'payload_build', 'pool_failed', 'merge_failed', 'merge_parse', 'local_unknown',
 ]

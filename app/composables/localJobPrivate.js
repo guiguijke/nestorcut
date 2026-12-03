@@ -527,7 +527,7 @@ async function buildClientPayload(meta) {
         })
         sources[f.slug] = new Uint8Array(record.dxfBytes)
     }
-    const { payload, itemMap, ringHulls } = await buildLocalPayload(
+    const { payload, cutSources, itemMap, ringHulls } = await buildLocalPayload(
         { files, params: meta.params, profile: meta.localConfig, sources },
         {
             importTemplateGeometry: async (bytes, tolerance) => (await import('./geometryClient')).geoImportFile(bytes, tolerance),
@@ -560,7 +560,7 @@ async function buildClientPayload(meta) {
     // gardés dans le record du navigateur, le slug opaque n'a aucun sens pour
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
-    return { payload, sources, itemMap, fileNames, ...(sheetcam ? { sheetcam } : {}) }
+    return { payload, cutSources, sources, itemMap, fileNames, ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -647,6 +647,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Lot J4 : de quoi reecrire un `.job` SheetCam a la fin du solve. Reste
     // `null` pour tout projet ordinaire — le chemin est alors inchange.
     let sheetcamContext = null
+    let localCutSources = null
     // Slug -> nom affiché du fichier (projet « Cet appareil » seulement).
     let fileNames = null
     if (fetched?.mode === 'client-built') {
@@ -654,6 +655,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             const built = await buildClientPayload(fetched)
             payload = built.payload
             sources = built.sources
+            localCutSources = built.cutSources
             itemMap = built.itemMap
             sheetcamContext = built.sheetcam || null
             fileNames = built.fileNames || null
@@ -938,7 +940,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     let jobSheets = null
     {
         const assembled = await assembleBrowserArtifactsOffThread({
-            result, payload, sources, jobSlug,
+            result, payload: localCutSources ? { ...payload, cutSources: localCutSources } : payload, sources, jobSlug,
             // Positions des pièces : seulement pour un job construit dans le navigateur.
             withPositions: fetched?.mode === 'client-built',
             // §17.2 : le harnais peut demander l'état MOTEUR des layouts,
@@ -953,6 +955,12 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                     && window.__QA_DUMP_PRE_POSTPASS === true,
             },
         })
+        if (assembled.cutExportError) {
+            await $fetch(`/api/results/${jobSlug}/local-fail`, {
+                method: 'POST', body: { error: assembled.cutExportError },
+            })
+            return { ok: false, error: assembled.cutExportError }
+        }
         alternatives = assembled.alternatives || []
         liveLayout = assembled.liveLayout || null
         placed = assembled.placed || 0

@@ -300,7 +300,7 @@ describe('vérification des cercles DXF', () => {
                 engineConfig: { max_strip_width: 100 },
                 parts: [{ id: 0, file_slug: 'r', handles: ['A'], coords: ring(0, 0, 10), count: 2 }],
             },
-            sources: { r: source }, jobSlug: 'circles',
+            sources: { r: new TextEncoder().encode(source) }, jobSlug: 'circles',
         })
         expect(artifacts.localDiscarded).toMatchObject([{ reason: 'overlap' }])
         expect(artifacts.result.alternatives.map((a) => a.seed)).toEqual([2])

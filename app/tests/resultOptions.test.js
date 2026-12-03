@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { DICTS, LOCALES } from '../utils/i18n'
-import { directionWordKey } from '../utils/sheetView'
+import { directionWordKey, displayDirectionArrow } from '../utils/sheetView'
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
 const codes = LOCALES.map((l) => l.code || l)
@@ -31,8 +31,24 @@ describe('onglets d\'options : le sens dit en mots', () => {
         }
     })
 
-    it('le sélecteur utilise ces mots', () => {
-        expect(read('../components/ResultModal.vue')).toContain('directionWordKey(strategy')
+    it.each(codes)('same physical axis and named edge in settings, results and report (%s)', code => {
+        const dict = DICTS[code]
+        for (const [direction, axis] of [['left', 'X−'], ['bottom', 'Y−']]) {
+            const label = dict[`settings.directions.${direction}`]
+            expect(label.startsWith(axis + ' (') && label.endsWith(')')).toBe(true)
+            expect(dict[`alts.strategy.${direction}`]).toBe(label)
+            expect(dict[`report.finish.${direction}`]).toContain(label)
+        }
+    })
+
+    it('keeps the accessible axis label and rotates the visible arrow for portrait sheets', () => {
+        expect([displayDirectionArrow('left', 2, 1), displayDirectionArrow('bottom', 2, 1)]).toEqual(['←', '↓'])
+        expect([displayDirectionArrow('left', 1, 2), displayDirectionArrow('bottom', 1, 2)]).toEqual(['↑', '←'])
+        const selector = read('../components/MainSettings.vue')
+        expect(selector).toContain(':aria-label="option.label"')
+        expect(selector).toContain(':aria-pressed="option.active"')
+        expect(selector).toContain('aria-hidden="true">{{ option.arrow }}')
+        expect(read('../components/ResultModal.vue')).toContain('directionWordKey(alt.strategy')
     })
 })
 

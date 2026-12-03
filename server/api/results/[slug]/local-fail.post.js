@@ -7,7 +7,7 @@ const LOCAL_FAIL_CODES = new Set([
     'memory_cap', 'entity_limit', 'geometry_missing', 'local_geometry_missing', 'sheet_shape_missing',
     'sheet_shape_unreadable',
     'all_alternatives_invalid', 'capacity_exceeded', 'item_geometry',
-    'item_unplaceable',
+    'item_unplaceable', 'cut_geometry_unverified',
     'part_too_large', 'spacing_too_large', 'strip_height', 'crash', 'payload_build',
     // Remplissage maximum : refus du constructeur (défense : le serveur les refuse déjà).
     'max_fill_unlimited', 'max_fill_invalid',

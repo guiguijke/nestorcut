@@ -53,6 +53,7 @@ def prepare_job(monkeypatch, rows, demand=3):
     poly = source.modelspace().add_lwpolyline(_sq(45)[:-1], close=True)
     item = {"id": 0, "file_slug": "sq", "coords": _sq(45), "holes": [],
             "handles": [poly.dxf.handle], "color": None, "count": demand, "rotations": [0.0]}
+    item["_cutSource"] = {"parts": [{"coordinates": item["coords"], "holes": [], "handles": item["handles"]}], "tol": 0.01}
     monkeypatch.setattr(m, "convert_files_to_input_items", lambda files, dek, stats, **kw: [item])
     monkeypatch.setattr(m, "get_entities_from_dxf_file", lambda *args: (source, [poly]))
     exports = {}

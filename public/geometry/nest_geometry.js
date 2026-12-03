@@ -128,6 +128,39 @@ export function cut_sheet(json) {
 }
 
 /**
+ * A separate name lets a newer app detect a cached module that predates
+ * cut verification. The existing sheet API above remains checked as well.
+ * @param {string[]} slugs
+ * @param {Uint8Array[]} sources
+ * @param {string} json
+ * @returns {string}
+ */
+export function export_checked_dxf_sheet(slugs, sources, json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passArrayJsValueToWasm0(slugs, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(sources, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.export_checked_dxf_sheet(ptr0, len0, ptr1, len1, ptr2, len2);
+        var ptr4 = ret[0];
+        var len4 = ret[1];
+        if (ret[3]) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
  * export_dxf(dxf_bytes_source, json {transforms, space, add_out_shape,
  * bin_width, bin_height, output_unit}) -> DXF texte (une source).
  * @param {Uint8Array} source

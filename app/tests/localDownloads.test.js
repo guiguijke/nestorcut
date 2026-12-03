@@ -73,6 +73,23 @@ const makeRecord = () => ({
 })
 
 describe('downloadLocalZip', () => {
+    it('never downloads a ZIP missing a requested sheet, including older sparse records', () => {
+        const rec = makeRecord()
+        rec.alternatives[0].dxfs.splice(1, 1)
+        expect(() => downloadLocalZip(rec)).toThrow('cut_geometry_unverified')
+        expect(() => downloadLocalZip(rec, null, { maxSheet: 2 })).toThrow('cut_geometry_unverified')
+        expect(downloads).toHaveLength(0)
+    })
+
+    it('refuses an empty sheet in the archive and still allows the first two if only the third is locked', () => {
+        const rec = makeRecord()
+        rec.alternatives[0].dxfs[2].content = ''
+        expect(() => downloadLocalZip(rec)).toThrow('cut_geometry_unverified')
+        expect(downloads).toHaveLength(0)
+        downloadLocalZip(rec, null, { maxSheet: 2 })
+        expect(downloads.map(d => d.name)).toEqual(['nesting-rec-sheets-1-2.zip'])
+    })
+
     it('maxSheet 2 : archive partielle des tôles 1-2, nom nesting-rec-sheets-1-2.zip', async () => {
         downloadLocalZip(makeRecord(), null, { maxSheet: 2 })
         expect(downloads).toHaveLength(1)

@@ -114,6 +114,7 @@ export function useLocalMode(projectSlug) {
                 : t('localMode.edgeTooLargePlain')
         }
         if (err === 'edge_offset_failed') return t('localMode.edgeOffsetFailed')
+        if (err === 'cut_geometry_unverified') return t('results.cutGeometryUnverified')
         if (err === 'crash') {
             return localOnly ? t('localMode.crashLocal') : t('localMode.crashError')
         }

@@ -339,6 +339,7 @@ const downloadLocal = async () => {
         warn: (e) => {
             console.warn('local download failed', e);
             if (e?.message === DXF_ORIGIN_UNSUPPORTED) showToast(t('results.origin.error'), 'alert');
+            if (e?.message === 'cut_geometry_unverified') showToast(t('results.cutGeometryUnverified'), 'alert');
         },
         guard: downloadGuard,
         isCurrent: stillCurrent(),

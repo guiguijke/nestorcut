@@ -3,6 +3,7 @@
 //! (docs/PIPELINE-MAP.md §1.6). Voir dxf_writer / svg / pyfloat.
 
 pub mod bbox;
+pub mod cut;
 pub mod dxf_writer;
 pub mod pyfloat;
 pub mod svg;

@@ -36,8 +36,10 @@ describe('parité exacte du payload moteur à distance au bord (worker Python)',
                 expect(err.__edge).toEqual(c.expected.edgeDetail)
                 return
             }
-            const { payload, seed, itemMap } = await buildLocalPayload(c.input, {})
-            expect(payload).toEqual(c.expected.payload)
+            const { payload, cutSources, seed, itemMap } = await buildLocalPayload(c.input, {})
+            // The browser attaches source cuts after the solve. The hosted
+            // project already includes them in its finalization envelope.
+            expect({ ...payload, cutSources }).toEqual(c.expected.payload)
             expect(seed).toBe(c.expected.seed)
             expect(itemMap).toEqual(c.expected.itemMap)
         })

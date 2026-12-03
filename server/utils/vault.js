@@ -407,7 +407,7 @@ export async function uploadToBucket(bucket, filename, buffer, { ownerId, dek = 
  * caller for ownership checks).
  */
 export function openDownloadFromBucket(bucket, filename, { fileDoc, ownerId, dek = null }) {
-    const raw = bucket.openDownloadStreamByName(filename)
+    const raw = bucket.openDownloadStream(fileDoc._id)
     const encrypted = Boolean(fileDoc?.metadata?.enc)
     if (!encrypted) return raw
     if (!dek) {
@@ -480,8 +480,9 @@ export async function openOwnedFileStream(event, bucket, fileName) {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
-    const files = await bucket.find({ filename: fileName }).toArray()
-    const fileDoc = files[0]
+    const files = await bucket.find({ filename: fileName, 'metadata.ownerId': { $in: [userId, DEMO_OWNER_ID] } })
+        .sort({ uploadDate: -1, _id: -1 }).toArray()
+    const fileDoc = files.find(file => file.metadata?.ownerId === userId) ?? files[0]
     if (!fileDoc) {
         throw createError({ statusCode: 404, statusMessage: 'File not found' })
     }

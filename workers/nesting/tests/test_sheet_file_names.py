@@ -123,6 +123,7 @@ def test_empty_format_keeps_sheet_files_numbered_1_to_n(monkeypatch, sheets):
     monkeypatch.setattr(m, "run_engine", fake_run_engine)
     # Pas de GridFS : on garde la vraie build_result_dxf_files (le nommage
     # vit là) et on capture seulement les écritures.
+    monkeypatch.setattr(m, "_prepare_cut_drawings", lambda *args: {})
     monkeypatch.setattr(m, "build_part", lambda *a, **kw: object())
     written = []
     monkeypatch.setattr(m, "save_dxf_result",

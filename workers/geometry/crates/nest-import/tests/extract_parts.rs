@@ -2,7 +2,7 @@ use nest_import::{
     Part,
     budget::Limits,
     dxf::{Document, entities::Entity},
-    extract::{ExtractionSource, PartSelection},
+    extract::{ExtractionSource, PartIndex, PartSelection},
     import_dxf_limited,
 };
 
@@ -46,6 +46,21 @@ fn all_children_share_the_source_deadline() {
     let source = ExtractionSource::with_limits(&bytes, false, Limits { time_budget_ms: 100, ..Limits::browser() }).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(110));
     assert!(source.extract(&selection(&imported.parts[0]), 0.01).is_err());
+}
+
+#[test]
+fn a_placement_is_an_exact_unambiguous_union_of_whole_parts() {
+    let strings = |s: &[&str]| s.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+    // Two old selections both claim "ambiguous". This must not prevent a
+    // different, independently identified piece from being retrieved.
+    let parts: Vec<_> = [["a", "b"], ["c", "d"], ["x", "ambiguous"], ["y", "ambiguous"]]
+        .iter().map(|hs| PartSelection { coordinates: vec![], holes: vec![], handles: strings(hs) })
+        .collect();
+    let index = PartIndex::new(&parts);
+    assert_eq!(index.resolve(&strings(&["d", "b", "c", "a"])).unwrap(), vec![1, 0]);
+    for bad in [&[][..], &["a"], &["a", "b", "a"], &["bogus"], &["x", "ambiguous"]] {
+        assert!(index.resolve(&strings(bad)).is_err());
+    }
 }
 
 #[test]

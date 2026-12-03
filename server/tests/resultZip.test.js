@@ -31,19 +31,26 @@ vi.mock('~~/server/utils/entitlement', () => ({
 import zipRoute from '~~/server/api/files/result/zip/[nestslug].get'
 import { downloadSheetCapForUser } from '~~/server/utils/entitlement'
 
-const dxfDocs = (names) => names.map((filename) => ({ filename, metadata: {} }))
+const dxfDocs = (names) => names.map((filename, _id) => ({
+    _id, filename, uploadDate: _id, metadata: { ownerId: 'u1' },
+}))
 
 // `find` respecte `$in` ; `reverse` rend les documents dans l'ordre inverse
 // (l'ordre de find n'est pas celui des tôles : la route doit trier, D6).
-function makeBucket(names, { failOn, reverse = false } = {}) {
+function makeBucket(names, { failOn, reverse = false, revisions } = {}) {
+    const docs = revisions ?? dxfDocs(names)
     return {
         find: (q) => ({
-            toArray: async () => {
-                const hits = names.filter((n) => q.filename.$in.includes(n))
-                return dxfDocs(reverse ? [...hits].reverse() : hits)
+            sort(order) { this.order = order; return this },
+            async toArray() {
+                const hits = docs.filter((d) => q.filename.$in.includes(d.filename) && d.metadata.ownerId === q['metadata.ownerId'])
+                if (reverse) hits.reverse()
+                if (this.order) hits.sort((a, b) => (a.uploadDate - b.uploadDate) * this.order.uploadDate || (a._id - b._id) * this.order._id)
+                return hits
             },
         }),
-        openDownloadStreamByName: (name) => {
+        openDownloadStream: (id) => {
+            const name = docs.find(d => d._id === id).filename
             if (name !== failOn) return Readable.from([Buffer.from(`DXF ${name}`)])
             // Émet des octets puis une erreur de flux au milieu de la lecture.
             const s = new Readable({ read() {} })
@@ -134,6 +141,36 @@ describe('GET /api/files/result/zip/[nestslug]', () => {
 })
 
 describe('GET /api/files/result/zip/[nestslug] — tôles téléchargeables (O2)', () => {
+    it('refuse un calcul dont la géométrie de coupe est incertaine, même avec un ancien manifeste', async () => {
+        state.job.errorCode = 'cut_geometry_unverified'
+        const res = await fetch(`${base}/api/files/result/zip/nest-1`)
+        expect(res.status).toBe(409)
+        expect(res.headers.get('content-type')).not.toBe('application/zip')
+    })
+
+    it('deux révisions de la première tôle ne remplacent pas la seconde', async () => {
+        state.bucket = makeBucket([SHEETS3[0], SHEETS3[0]])
+        const res = await fetch(`${base}/api/files/result/zip/nest-1`)
+        expect(res.status).toBe(404)
+    })
+
+    it('sert une seule fois la dernière révision de chaque fichier', async () => {
+        const revisions = dxfDocs([SHEETS3[0], SHEETS3[0], SHEETS3[1], SHEETS3[0]])
+        revisions[3].metadata.ownerId = 'another-owner'
+        state.bucket = makeBucket([], { revisions: [revisions[1], revisions[0], revisions[2], revisions[3]] })
+        const read = vi.spyOn(state.bucket, 'openDownloadStream')
+        const res = await fetch(`${base}/api/files/result/zip/nest-1`)
+        expect(res.status).toBe(200)
+        expect(zipEntryNames(Buffer.from(await res.arrayBuffer()))).toEqual(SHEETS3.slice(0, 2))
+        expect(read.mock.calls.map(([id]) => id)).toEqual([1, 2])
+    })
+
+    it('refuse un manifeste vide avant d’ouvrir un ZIP', async () => {
+        state.job.dxf_files = []
+        const res = await fetch(`${base}/api/files/result/zip/nest-1`)
+        expect(res.status).toBe(404)
+    })
+
     beforeEach(() => {
         state.job = { slug: 'nest-1', projectSlug: 'p1', dxf_files: [...SHEETS3] }
     })

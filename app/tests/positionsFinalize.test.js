@@ -39,8 +39,9 @@ const ringOf = (cx, cy, r, n = 72) => {
     pts.push(pts[0])
     return pts
 }
-const circleSource = (r) => enc(`0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n5\nC1\n8\n0\n10\n${r}\n20\n${r}\n40\n${r}\n0\nENDSEC\n0\nEOF\n`)
-const RECT_SOURCE = enc('0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n5\nR1\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n30\n20\n0\n10\n30\n20\n20\n10\n0\n20\n20\n0\nENDSEC\n0\nEOF\n')
+const entitiesHeader = '0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n'
+const circleSource = (r) => enc(`${entitiesHeader}0\nCIRCLE\n5\nC1\n8\n0\n10\n${r}\n20\n${r}\n40\n${r}\n0\nENDSEC\n0\nEOF\n`)
+const RECT_SOURCE = enc(entitiesHeader + '0\nLWPOLYLINE\n5\nA1\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n30\n20\n0\n10\n30\n20\n20\n10\n0\n20\n20\n0\nENDSEC\n0\nEOF\n')
 
 // Disque importé de 153 mm (polygone à 72 côtés) et quatre pièces : trois vrais cercles
 // (17 ; 22,5 ; 35,3 mm) et un rectangle 30 x 20.
@@ -50,7 +51,7 @@ const parts = [
     { id: 0, file_slug: 'c17', handles: ['C1'], coords: ringOf(8.5, 8.5, 8.5), holes: [], count: 1, color: '#2563EB', ringHull: ringOf(8.5, 8.5, 8.5) },
     { id: 1, file_slug: 'c225', handles: ['C1'], coords: ringOf(11.25, 11.25, 11.25), holes: [], count: 1, color: '#2563EB', ringHull: ringOf(11.25, 11.25, 11.25) },
     { id: 2, file_slug: 'c353', handles: ['C1'], coords: ringOf(17.65, 17.65, 17.65), holes: [], count: 1, color: '#2563EB', ringHull: ringOf(17.65, 17.65, 17.65) },
-    { id: 3, file_slug: 'rect', handles: ['R1'], coords: [[0, 0], [30, 0], [30, 20], [0, 20], [0, 0]], holes: [], count: 1, color: '#2563EB', ringHull: [[0, 0], [30, 0], [30, 20], [0, 20], [0, 0]] },
+    { id: 3, file_slug: 'rect', handles: ['A1'], coords: [[0, 0], [30, 0], [30, 20], [0, 20], [0, 0]], holes: [], count: 1, color: '#2563EB', ringHull: [[0, 0], [30, 0], [30, 20], [0, 20], [0, 0]] },
 ]
 const sources = { c17: circleSource(8.5), c225: circleSource(11.25), c353: circleSource(17.65), rect: RECT_SOURCE }
 const names = { c17: 'Rond 17.dxf', c225: 'Rond 22,5.dxf', c353: 'Rond 35.3.dxf', rect: 'plaque.dxf' }

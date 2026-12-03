@@ -26,6 +26,9 @@ export default defineEventHandler(async (event) => {
             statusMessage: "Nesting result not found",
         });
     }
+    if (nestResult.errorCode === "cut_geometry_unverified") {
+        throw createError({ statusCode: 409, statusMessage: "cut_geometry_unverified" });
+    }
 
     // O2 (02/11) : un Free reçoit les seules tôles 1..cap (numéro lu dans le
     // nom, d4) ; démo (d3), flag K (d2) et payant (reprise Stripe comprise)
@@ -36,6 +39,9 @@ export default defineEventHandler(async (event) => {
         : await downloadSheetCapForUser(userId, { paidPlansDisabled: paidPlansDisabledFlag(event) });
     const names = filterDownloadableNames(allNames, cap);
     const partial = names.length < allNames.length;
+    if (!names.length) {
+        throw createError({ statusCode: 404, statusMessage: "Result files not found" });
+    }
 
     await trackEvent(event, "download_nested_result_zip_file", {
         nestSlug: nestSlug,
@@ -45,13 +51,14 @@ export default defineEventHandler(async (event) => {
 
     // D6 : les entrées suivent l'ordre de dxf_files (ordre des tôles), pas
     // celui de find.
-    const dxfFiles = (await nestDxfBucket.find({ filename: { $in: names } }).toArray())
-        .sort((a, b) => names.indexOf(a.filename) - names.indexOf(b.filename));
+    const revisions = await nestDxfBucket.find({ filename: { $in: names }, "metadata.ownerId": userId })
+        .sort({ uploadDate: 1, _id: 1 }).toArray();
+    const latestByName = new Map(revisions.map((file) => [file.filename, file]));
+    const dxfFiles = [...new Set(names)].map((name) => latestByName.get(name));
 
     // Sources validées AVANT les en-têtes : un fichier manquant donne une
     // erreur HTTP propre, jamais un ZIP « valide » auquel il manque une tôle.
-    const expectedNames = new Set(names);
-    if (dxfFiles.length < expectedNames.size) {
+    if (dxfFiles.some((file) => !file)) {
         throw createError({
             statusCode: 404,
             statusMessage: "Result files not found",
@@ -101,7 +108,7 @@ export default defineEventHandler(async (event) => {
     archive.pipe(res);
 
     for (const file of dxfFiles) {
-        let stream = nestDxfBucket.openDownloadStreamByName(file.filename);
+        let stream = nestDxfBucket.openDownloadStream(file._id);
         stream.on("error", abort);
         if (file.metadata?.enc) {
             stream = stream.pipe(createDecryptStream(dek, file.filename, userId));

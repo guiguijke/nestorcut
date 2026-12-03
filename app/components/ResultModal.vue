@@ -145,6 +145,7 @@ const runDownload = (run, label = 'local download failed') => runLockedDownload(
     warn: (e) => {
         console.warn(label, e)
         if (e?.message === DXF_ORIGIN_UNSUPPORTED) showToast(t('results.origin.error'), 'alert')
+        if (e?.message === 'cut_geometry_unverified') showToast(t('results.cutGeometryUnverified'), 'alert')
     },
     guard: downloadGuard,
     isCurrent: stillCurrent(),
@@ -982,10 +983,8 @@ const strategyLabel = (strategy) => {
     // Directional alternatives are tagged by the engine (left/bottom/
     // balanced); legacy names (max offcut, compact) pass through translated
     // when known, raw otherwise.
-    // Sens pur (–X / –Y) : dit en mots vers quel côté les pièces sont
-    // poussées, pas par un jargon d'axes.
-    const dirKey = directionWordKey(strategy, previewSheet.value.w, previewSheet.value.h)
-    const key = dirKey || `alts.strategy.${strategy}`
+    // The label follows the drawing axes; only the arrow rotates with the preview.
+    const key = `alts.strategy.${strategy}`
     const translated = t(key)
     const name = translated === key ? strategy : translated
     const arrow = displayDirectionArrow(strategy, previewSheet.value.w, previewSheet.value.h)
@@ -993,7 +992,11 @@ const strategyLabel = (strategy) => {
 }
 const altTitle = (alt) => {
     const parts = []
-    if (alt.strategy) parts.push(strategyLabel(alt.strategy))
+    if (alt.strategy) {
+        parts.push(strategyLabel(alt.strategy))
+        const screenEdge = directionWordKey(alt.strategy, previewSheet.value.w, previewSheet.value.h)
+        if (screenEdge) parts.push(t(screenEdge))
+    }
     if (alt.offcut && alt.offcut.area > 1) {
         parts.push(t('result.cleanOffcut', {
             w: fmtLength(alt.offcut.width),

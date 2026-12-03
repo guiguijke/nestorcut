@@ -95,7 +95,8 @@ function centeredContent(alt, dxf) {
 export function downloadLocalDxf(record, altId = 0, sheetIndex = 0, { maxSheet = Infinity, origin = 'corner' } = {}) {
     const alt = (record?.alternatives || [])[altId]
     const dxf = alt?.dxfs?.[sheetIndex]
-    if (!dxf?.content) throw new Error('dxf_unavailable')
+    if (capFor(record, maxSheet) <= 0) throw new Error('sheet_locked')
+    if (!dxf?.content?.trim()) throw new Error('cut_geometry_unverified')
     if (!isSheetFileAllowed(dxf.fileName, capFor(record, maxSheet))) throw new Error('sheet_locked')
     const name = dxf.fileName || `${record.slug}.dxf`
     if (isCenter(origin)) {
@@ -117,25 +118,41 @@ export function downloadLocalZip(record, filename = null, { maxSheet = Infinity,
     const center = isCenter(origin)
     const files = {}
     let skipped = 0
+    const sheets = new Set()
+    let lastSheet = 0
     for (const dxf of best?.dxfs || []) {
-        if (!dxf?.content) continue
-        if (!isSheetFileAllowed(dxf.fileName, cap)) {
+        const number = sheetNumberFromFileName(dxf?.fileName)
+        if (number) lastSheet = Math.max(lastSheet, number)
+        if (!isSheetFileAllowed(dxf?.fileName, cap)) {
             skipped++
             continue
         }
+        if (!dxf?.fileName || !dxf.content?.trim() || (number && sheets.has(number))) {
+            throw new Error('cut_geometry_unverified')
+        }
+        if (number) sheets.add(number)
         // Centre demandé : TOUS les fichiers de l'archive sont recentrés avant
         // qu'elle parte (un seul qui échoue, et rien n'est livré).
         if (center) files[centerName(dxf.fileName)] = centeredContent(best, dxf)
         else files[dxf.fileName] = dxf.content
     }
-    if (!Object.keys(files).length) throw new Error('zip_empty')
+    if (!Object.keys(files).length) {
+        throw new Error(best?.layoutCount > 0 ? 'cut_geometry_unverified' : 'zip_empty')
+    }
+    // Older records could omit a failed sheet. Verify all authorized sheet
+    // numbers before constructing the ZIP; higher locked sheets stay excluded.
+    const expected = Math.min(cap, best.layoutCount ?? lastSheet)
+    if (Object.keys(files).length < expected ||
+        (sheets.size && (sheets.size !== expected || [...sheets].some(n => n > expected)))) {
+        throw new Error('cut_geometry_unverified')
+    }
     const data = {}
     for (const [name, content] of Object.entries(files)) {
         data[name] = strToU8(content)
     }
     const zipped = zipSync(data, { level: 6 })
     const suffix = center ? '-center' : ''
-    const defaultName = skipped > 0
+    const defaultName = skipped > 0 || best.layoutCount > cap
         ? `nesting-${record.slug}-sheets-1-${cap}${suffix}.zip`
         : `nesting-${record.slug}${suffix}.zip`
     download(new Blob([zipped], { type: 'application/zip' }), filename || defaultName)

@@ -46,6 +46,12 @@ export function compute_report(json: string): string;
 export function cut_sheet(json: string): string;
 
 /**
+ * A separate name lets a newer app detect a cached module that predates
+ * cut verification. The existing sheet API above remains checked as well.
+ */
+export function export_checked_dxf_sheet(slugs: string[], sources: Uint8Array[], json: string): string;
+
+/**
  * export_dxf(dxf_bytes_source, json {transforms, space, add_out_shape,
  * bin_width, bin_height, output_unit}) -> DXF texte (une source).
  */
@@ -137,8 +143,8 @@ export interface InitOutput {
     readonly canonical_dxf_scaled: (a: number, b: number, c: number) => [number, number, number, number];
     readonly compute_report: (a: number, b: number) => [number, number, number, number];
     readonly cut_sheet: (a: number, b: number) => [number, number, number, number];
+    readonly export_checked_dxf_sheet: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly export_dxf: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly export_dxf_sheet: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly export_svg_sheet: (a: number, b: number) => [number, number, number, number];
     readonly extract_dxf_parts: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly import_file: (a: number, b: number, c: number) => [number, number, number, number];
@@ -149,6 +155,7 @@ export interface InitOutput {
     readonly open_holes: (a: number, b: number) => [number, number, number, number];
     readonly pinwheel_capacity: (a: number, b: number) => [number, number, number, number];
     readonly wasm_memory_pages: () => number;
+    readonly export_dxf_sheet: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

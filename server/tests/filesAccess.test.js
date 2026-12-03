@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import './helpers/h3Shims'
 import { openOwnedFileStream } from '~~/server/utils/vault'
 import { makeOpaqueFileSlug, FILE_SLUG_RANDOM_LEN, titleFromFileName } from '~~/server/utils/strings'
@@ -7,8 +7,8 @@ import { DOMAINS } from '~~/server/core/domains'
 
 function bucketWith(docs) {
     return {
-        find: () => ({ toArray: async () => docs }),
-        openDownloadStreamByName: () => Readable.from([Buffer.from('dxf-bytes')]),
+        find: () => ({ sort: () => ({ toArray: async () => docs }) }),
+        openDownloadStream: vi.fn(() => Readable.from([Buffer.from('dxf-bytes')])),
     }
 }
 
@@ -40,10 +40,15 @@ describe('openOwnedFileStream (pentest C-1)', () => {
     })
 
     it('returns the stream for the owner of a plaintext file', async () => {
-        const bucket = bucketWith([{ filename: 'mine.dxf', metadata: { ownerId: 'u1' } }])
+        const bucket = bucketWith([
+            { _id: 3, filename: 'mine.dxf', metadata: { ownerId: 'demo' } },
+            { _id: 2, filename: 'mine.dxf', metadata: { ownerId: 'u1' } },
+            { _id: 1, filename: 'mine.dxf', metadata: { ownerId: 'u1' } },
+        ])
         const out = await openOwnedFileStream({ context: { auth: { userId: 'u1' } } }, bucket, 'mine.dxf')
         expect(out.encrypted).toBe(false)
         expect(out.stream).toBeTruthy()
+        expect(bucket.openDownloadStream).toHaveBeenCalledWith(2)
     })
 })
 

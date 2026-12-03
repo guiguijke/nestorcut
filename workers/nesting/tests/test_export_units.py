@@ -22,7 +22,6 @@ os.environ.setdefault("MONGO_URI", "mongodb://localhost:27017/nest2d")
 
 from core.main import build_part
 from core.placement import Transform
-import core.main as core_main
 
 IN = 25.4
 
@@ -38,15 +37,10 @@ def _source_doc():
     )
 
 
-def _patched_entities(monkeypatch):
+def _prepared_rectangle():
     doc, rect = _source_doc()
     handle = rect.dxf.handle
-    monkeypatch.setattr(
-        core_main,
-        "get_entities_from_dxf_file",
-        lambda file_slug, handles, owner_id=None, dek=None: (doc, [rect]),
-    )
-    return handle
+    return handle, {("file.dxf", (handle,)): (doc, [rect])}
 
 
 def _find_boundary(doc):
@@ -63,11 +57,11 @@ def _find_part(doc):
     )
 
 
-def test_export_mm_keeps_geometry_and_headers(monkeypatch):
-    handle = _patched_entities(monkeypatch)
+def test_export_mm_keeps_geometry_and_headers():
+    handle, cut = _prepared_rectangle()
     t = Transform("file.dxf", [handle], x=10.0, y=20.0, angle=0.0)
 
-    doc = build_part([t], bin_width=1000, bin_height=2000, output_unit="mm")
+    doc = build_part([t], cut_drawings=cut, bin_width=1000, bin_height=2000, output_unit="mm")
 
     part = _find_part(doc)
     xs = [p[0] for p in part.get_points()]
@@ -81,11 +75,11 @@ def test_export_mm_keeps_geometry_and_headers(monkeypatch):
     assert doc.header["$MEASUREMENT"] == 1
 
 
-def test_export_inch_scales_geometry_and_headers(monkeypatch):
-    handle = _patched_entities(monkeypatch)
+def test_export_inch_scales_geometry_and_headers():
+    handle, cut = _prepared_rectangle()
     t = Transform("file.dxf", [handle], x=10.0, y=20.0, angle=0.0)
 
-    doc = build_part([t], bin_width=1000, bin_height=2000, output_unit="inch")
+    doc = build_part([t], cut_drawings=cut, bin_width=1000, bin_height=2000, output_unit="inch")
 
     part = _find_part(doc)
     xs = [p[0] for p in part.get_points()]
@@ -105,12 +99,12 @@ def test_export_inch_scales_geometry_and_headers(monkeypatch):
     assert doc.header["$MEASUREMENT"] == 0
 
 
-def test_export_default_unit_is_mm(monkeypatch):
+def test_export_default_unit_is_mm():
     # Legacy jobs (no outputUnit persisted) must keep exporting mm.
-    handle = _patched_entities(monkeypatch)
+    handle, cut = _prepared_rectangle()
     t = Transform("file.dxf", [handle], x=0.0, y=0.0, angle=0.0)
 
-    doc = build_part([t])
+    doc = build_part([t], cut_drawings=cut)
 
     part = _find_part(doc)
     xs = [p[0] for p in part.get_points()]

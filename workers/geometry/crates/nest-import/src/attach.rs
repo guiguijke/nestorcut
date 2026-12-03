@@ -167,7 +167,7 @@ impl<'a> PreparedBody<'a> {
 /// p dans la matière du corps (bord INCLUS — GEOS ensembles fermés) :
 /// dans/sur l'externe ET pas strictement dans un trou (le bord d'un trou
 /// fait partie du corps : l'encre du trou « touche » la pièce hôte).
-fn point_in_body(p: Pt, pb: &PreparedBody) -> bool {
+pub(crate) fn point_in_body(p: Pt, pb: &PreparedBody) -> bool {
     let body = pb.body;
     let in_outer = ga::point_in_ring(p, body.outer)
         || pb.outer.iter().any(|&(a, b)| on_edge_band(p, a, b));

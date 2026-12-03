@@ -338,8 +338,14 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
     // qui manquent.
     let maxFillStats = null
     let allAlternativesInvalid = false
+    let cutExportError = null
     // Tôles du `.job` de chaque alternative AFFICHÉE (même rang qu'`alternatives`).
     let jobSheets = []
+    // Older single-layout results can carry the solution directly. Subject
+    // them to exactly the same geometry checks and export as alternatives.
+    if (result && result.alternatives == null && normalizeLayouts(result.solution).length) {
+        result.alternatives = [{ solution: result.solution }]
+    }
     const rawAlts = result?.alternatives || []
     try {
         const { perClassCountsMatch, enginePlacedById } = await import('./localBridge')
@@ -564,18 +570,20 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         for (let rank = 0; rank < alternatives.length; rank++) {
             const containers = containersOrdered[rank]
             const dxfs = []
-            for (let li = 0; li < containers.length; li++) {
+            for (let li = 0; li < containers.length && !cutExportError; li++) {
                 const d = await buildSheetDxf(
                     `${jobSlug}_alt${rank}`, li + 1, containers[li], payload, sources,
                 )
-                if (d) {
-                    // Boîte et centre (mm) de la tôle ENTIÈRE : le recentrage du fichier
-                    // et le CSV en ont besoin, et un record plus ancien ne la
-                    // porte pas (il la relit du rapport).
-                    d.box = [containers[li].bin_width, containers[li].bin_height]
-                    d.center = containerCentre(containers[li], payload)
-                    dxfs.push(d)
+                if (!d) {
+                    cutExportError = 'cut_geometry_unverified'
+                    break
                 }
+                // Boîte et centre (mm) de la tôle ENTIÈRE : le recentrage du fichier
+                // et le CSV en ont besoin, et un record plus ancien ne la
+                // porte pas (il la relit du rapport).
+                d.box = [containers[li].bin_width, containers[li].bin_height]
+                d.center = containerCentre(containers[li], payload)
+                dxfs.push(d)
             }
             alternatives[rank].dxfs = dxfs
             alternatives[rank].altId = rank
@@ -593,12 +601,20 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             allAlternativesInvalid = true
         }
     }
+    if (!allAlternativesInvalid && (!alternatives.length ||
+        alternatives.some(a => !a.dxfs?.length || a.dxfs.length !== a.layoutCount))) {
+        cutExportError = 'cut_geometry_unverified'
+    }
+    if (cutExportError) {
+        for (const alternative of alternatives) alternative.dxfs = []
+    }
     return {
         alternatives,
         liveLayout,
         placed,
         maxFillStats,
         allAlternativesInvalid,
+        cutExportError,
         localDiscarded,
         // `result.alternatives` dans l'ordre d'`alternatives` (alternatives rendues).
         result,

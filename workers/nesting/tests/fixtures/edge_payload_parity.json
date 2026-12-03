@@ -178,6 +178,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": 10.0,
     "edgeShift": 8.0,
     "sheetFrames": [
@@ -380,6 +415,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": -5.0,
     "edgeShift": -7.0,
     "sheetFrames": [
@@ -645,6 +715,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "plaque-c3d4.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          120,
+          0
+         ],
+         [
+          120,
+          60
+         ],
+         [
+          0,
+          60
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": 7.3,
     "edgeShift": 5.3,
     "sheetFrames": [
@@ -919,6 +1024,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": -2.0,
     "edgeShift": -4.0,
     "sheetFrames": [
@@ -1135,6 +1275,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "hasHoles": false,
     "fillHoles": true,
     "outputUnit": "mm",
@@ -1715,9 +1890,6 @@
         ],
         "holes": [],
         "color": "#3F6212",
-        "handles": [
-         "A"
-        ],
         "ringHull": [
          [
           0.0,
@@ -1739,6 +1911,9 @@
           0.0,
           0.0
          ]
+        ],
+        "handles": [
+         "A"
         ]
        },
        {
@@ -1766,9 +1941,6 @@
         ],
         "holes": [],
         "color": "#CA8A04",
-        "handles": [
-         "B"
-        ],
         "ringHull": [
          [
           120.0,
@@ -1790,11 +1962,77 @@
           120.0,
           0.0
          ]
+        ],
+        "handles": [
+         "B"
         ]
        }
       ]
      }
     ],
+    "cutSources": {
+     "bloc-e5f6.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          20,
+          0
+         ],
+         [
+          20,
+          100
+         ],
+         [
+          0,
+          100
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A"
+        ]
+       },
+       {
+        "coordinates": [
+         [
+          120,
+          0
+         ],
+         [
+          140,
+          0
+         ],
+         [
+          140,
+          100
+         ],
+         [
+          120,
+          100
+         ],
+         [
+          120,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "B"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": 10.0,
     "edgeShift": 8.0,
     "sheetFrames": [
@@ -2061,6 +2299,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": 12.0,
     "edgeShift": 10.0,
     "sheetFrames": [
@@ -2330,6 +2603,41 @@
       ]
      }
     ],
+    "cutSources": {
+     "sq-a1b2.dxf": {
+      "tol": 0.01,
+      "parts": [
+       {
+        "coordinates": [
+         [
+          0,
+          0
+         ],
+         [
+          80,
+          0
+         ],
+         [
+          80,
+          80
+         ],
+         [
+          0,
+          80
+         ],
+         [
+          0,
+          0
+         ]
+        ],
+        "holes": [],
+        "handles": [
+         "A1"
+        ]
+       }
+      ]
+     }
+    },
     "requestedEdge": 9.3,
     "edgeShift": 7.300000000000001,
     "sheetFrames": [

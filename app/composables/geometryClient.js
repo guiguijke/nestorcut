@@ -202,7 +202,8 @@ export async function geoComputeReport(spec) {
 }
 /** J-082 : DXF combiné d'une tôle (multi-sources, jumeau de build_part). */
 export async function geoExportDxfSheet(slugs, sourcesBytes, spec) {
-    const r = await call('export_dxf_sheet', {
+    // Older cached workers ignored cut_sources and copied unchecked entities.
+    const r = await call('export_checked_dxf_sheet', {
         slugs,
         sources: sourcesBytes.map((b) => Array.from(b)),
         json: JSON.stringify(spec),

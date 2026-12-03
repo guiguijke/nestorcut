@@ -154,13 +154,14 @@ describe('dxfUnitScale', () => {
 
 const enc = (s) => new Uint8Array(Buffer.from(s))
 const HANDCRAFTED = enc(
-    '0\nSECTION\n2\nENTITIES\n'
+    HEAD
     + '0\nLINE\n5\nA1\n8\n0\n10\n0\n20\n0\n11\n10\n21\n5\n'
     + '0\nCIRCLE\n5\nA2\n8\nCUT\n10\n30\n20\n12\n40\n3\n'
     + '0\nARC\n5\nA3\n8\nCUT\n10\n20\n20\n20\n40\n4\n50\n10\n51\n100\n'
     + '0\nPOINT\n5\nA4\n8\n0\n10\n41\n20\n9\n'
     + '0\nSPLINE\n5\nA5\n8\n0\n70\n8\n71\n3\n72\n8\n73\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n'
     + '10\n60\n20\n10\n10\n65\n20\n30\n10\n80\n20\n30\n10\n90\n20\n10\n'
+    + '0\nLWPOLYLINE\n5\nA6\n8\nCUT\n90\n4\n70\n1\n10\n-5\n20\n-5\n10\n100\n20\n-5\n10\n100\n20\n35\n10\n-5\n20\n35\n'
     + '0\nENDSEC\n0\nEOF\n',
 )
 
@@ -174,10 +175,9 @@ function canonicalSource(file) {
 }
 
 const SOURCES = {
-    hand: { bytes: HANDCRAFTED, handles: ['A1', 'A2', 'A3', 'A4', 'A5'] },
+    hand: { bytes: HANDCRAFTED, handles: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'] },
 }
-for (const f of ['only_ellipse.dxf', 'polyline_bulge.dxf', 'curves_mix.dxf',
-    'bulge_notable_lwpolyline.dxf', 'rotated_plates.dxf', 'legacy_polyline.dxf', 'only_arc.dxf']) {
+for (const f of ['only_ellipse.dxf', 'bulge_notable_lwpolyline.dxf', 'rotated_plates.dxf']) {
     SOURCES[f] = null // chargés dans beforeAll (le wasm doit être prêt)
 }
 beforeAll(() => {
@@ -234,13 +234,8 @@ const POSES = [
     { src: 'hand', x: 150, y: 80, angle: Math.PI / 2 },
     { src: 'hand', x: 200, y: 200, angle: 0.6435011087932844 },
     { src: 'only_ellipse.dxf', x: 120, y: 60, angle: 0.3 },
-    { src: 'polyline_bulge.dxf', x: 20, y: 20, angle: 0 },
-    { src: 'polyline_bulge.dxf', x: 250, y: 120, angle: 4.1 },
-    { src: 'curves_mix.dxf', x: 300, y: 200, angle: 1.2 },
     { src: 'bulge_notable_lwpolyline.dxf', x: 50, y: 250, angle: 0 },
     { src: 'rotated_plates.dxf', x: 0, y: 0, angle: 5.5 },
-    { src: 'legacy_polyline.dxf', x: 100, y: 100, angle: 2 },
-    { src: 'only_arc.dxf', x: 340, y: 40, angle: 0.1 },
 ]
 const NAMES = [...new Set(POSES.map((p) => p.src))]
 

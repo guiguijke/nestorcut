@@ -242,10 +242,12 @@
                                 { 'compute__option--active': option.active },
                             ]"
                             :title="option.hint"
+                            :aria-label="option.label"
+                            :aria-pressed="option.active"
                             @click="toggleDirection(option.value)"
                         >
-                            <UiIcon :name="option.icon" :size="14" class="compute__arrow" />
-                            {{ option.label }}
+                            <span class="compute__arrow" aria-hidden="true">{{ option.arrow }}</span>
+                            <span>{{ option.label }}</span>
                         </button>
                     </div>
                     <p class="compute__hint">{{ directionsHint }}</p>
@@ -568,11 +570,9 @@
             height: Number(String(s.height).replace(',', '.')) || 0,
         }
     })
-    const DIRECTION_ICONS = { left: 'arrowLeft', bottom: 'arrowDown', balanced: 'layers' }
     const directionOptions = computed(() =>
         DIRECTION_ORDER.map((value) => ({
             value,
-            icon: DIRECTION_ICONS[value] || 'arrowLeft',
             arrow: displayDirectionArrow(value, firstSheet.value.width, firstSheet.value.height),
             label: t(`settings.directions.${value}`),
             hint: t(`settings.directions.${value}Hint`),
@@ -1000,7 +1000,7 @@ const spacingBelowKerf = computed(() => {
 
         &__options {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 6px;
             padding: 4px;
             border-radius: var(--radius-l);
@@ -1008,6 +1008,8 @@ const spacingBelowKerf = computed(() => {
         }
 
         &__option {
+            min-width: 0;
+            line-height: 1.25;
             padding: 8px 4px;
             border: none;
             border-radius: var(--radius-l);
