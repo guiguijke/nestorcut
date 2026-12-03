@@ -4,6 +4,38 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.35
+
+*FR*
+
+- Sur une tôle ronde sans défaut, le calcul sur votre appareil peut réorganiser des disques de trois diamètres en respectant les quantités et les priorités. Dans le cas testé, le placement passe de 24 à 29 disques sur la même tôle, avec 0,5 mm demandés entre pièces et 0 mm au bord.
+- Le rapport vérifie séparément le jeu entre les disques et le jeu au bord de la tôle sur les contours de coupe du DXF.
+
+*EN*
+
+- On a round sheet without defects, nesting on your device can rearrange disks of three diameters while respecting quantities and priorities. The tested layout improved from 24 to 29 disks on the same sheet with clearances set to 0.5 mm between parts and 0 mm at the sheet edge.
+- The report checks disk-to-disk clearance and sheet-edge clearance separately using the DXF cut contours.
+
+*PT*
+
+- Em uma chapa redonda sem defeitos, o cálculo no seu dispositivo pode reorganizar discos de três diâmetros respeitando as quantidades e prioridades. No caso testado, passaram a caber 29 discos na mesma chapa, antes eram 24, com folgas definidas de 0,5 mm entre peças e 0 mm na borda.
+- O relatório verifica separadamente a folga entre os discos e a folga até a borda da chapa usando os contornos de corte do DXF.
+
+*IT*
+
+- Su una lamiera rotonda senza difetti, il calcolo sul dispositivo può ridisporre dischi di tre diametri rispettando quantità e priorità. Nel caso provato si passa da 24 a 29 dischi sulla stessa lamiera, con distanze impostate a 0,5 mm tra i pezzi e 0 mm dal bordo.
+- Il rapporto verifica separatamente la distanza tra i dischi e quella dal bordo della lamiera usando i contorni di taglio del DXF.
+
+*DE*
+
+- Auf einem runden Blech ohne Fehlstellen kann die Berechnung auf Ihrem Gerät Scheiben mit drei Durchmessern neu anordnen und dabei Stückzahlen und Prioritäten berücksichtigen. Im getesteten Fall passen jetzt 29 Scheiben statt 24 auf dasselbe Blech. Eingestellt waren 0,5 mm Abstand zwischen den Teilen und 0 mm zum Blechrand.
+- Der Bericht prüft den Abstand zwischen den Scheiben und den Abstand zum Blechrand getrennt anhand der DXF-Schnittkonturen.
+
+*ES*
+
+- En una chapa redonda sin defectos, el cálculo en tu dispositivo puede reorganizar discos de tres diámetros respetando las cantidades y las prioridades. En el caso probado caben 29 discos en la misma chapa frente a los 24 anteriores, con una separación configurada de 0,5 mm entre piezas y 0 mm en el borde.
+- El informe comprueba por separado la separación entre los discos y la distancia al borde de la chapa a partir de los contornos de corte del DXF.
+
 ## V0.9.34
 
 *FR*
