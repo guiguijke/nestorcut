@@ -21,7 +21,7 @@ import change from '../api/payment/subscription/change.post'
 
 const price = (tier, interval, amount) => ({
     id: `price_${tier}_${interval}`, currency: 'eur', product: `prod_${tier}`,
-    tax_behavior: 'exclusive', lookup_key: interval === 'year' ? annualLookupKeys[tier] : null,
+    tax_behavior: 'inclusive', lookup_key: interval === 'year' ? annualLookupKeys[tier] : null,
     recurring: { interval, interval_count: 1 }, active: true, unit_amount: amount,
 })
 const monthly = [price('standard', 'month', 1900), price('privacy', 'month', 3900)]
@@ -79,7 +79,7 @@ describe('synced Stripe catalog and local subscription contracts', () => {
         expect(createSubscriptionCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ priceId: monthly[0].id }))
     })
 
-    it.each([{ active: false }, { product: 'prod_standard' }, { currency: 'usd' }, { unit_amount: 3900 }, { tax_behavior: 'inclusive' },
+    it.each([{ active: false }, { product: 'prod_standard' }, { currency: 'usd' }, { unit_amount: 3900 }, { tax_behavior: 'exclusive' },
         { recurring: { interval: 'month', interval_count: 12 } }, { recurring: { interval: 'year', interval_count: 2 } }])(
         'withholds an incorrect annual offer %j without falling through to a monthly charge', async (invalid) => {
             Object.assign(annualResponse[1], invalid)

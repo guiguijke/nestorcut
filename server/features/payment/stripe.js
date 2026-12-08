@@ -62,14 +62,13 @@ export async function createSubscriptionCheckout({
     const params = new URLSearchParams()
     params.append('mode', 'subscription')
     params.append('customer', customerId)
-    // Every Checkout receives a Customer ID, including first-time subscribers.
-    params.append('billing_address_collection', 'required')
-    params.append('customer_update[address]', 'auto')
-    params.append('customer_update[name]', 'auto')
-    params.append('name_collection[business][enabled]', 'true')
-    params.append('name_collection[business][optional]', 'true')
-    params.append('tax_id_collection[enabled]', 'true')
-    params.append('tax_id_collection[required]', 'never')
+    // Stripe Managed Payments (Merchant of Record): Stripe invoices the end
+    // customer, collects/remits indirect taxes globally, enables Adaptive
+    // Pricing and dynamic payment methods, and always collects & syncs the
+    // customer's name, billing address and tax ID. Parameters controlled by
+    // Managed Payments (customer_update, tax_id_collection, automatic_tax,
+    // adaptive_pricing, payment_method_types, invoice_creation) must be omitted.
+    params.append('managed_payments[enabled]', 'true')
     params.append('success_url', successUrl)
     params.append('cancel_url', cancelUrl)
     params.append('line_items[0][price]', priceId)

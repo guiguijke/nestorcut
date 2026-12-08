@@ -117,6 +117,11 @@ describe('livre des recettes', () => {
             expect(await row()).toMatchObject({ status: 'manual_review' })
             expect(posts).toHaveLength(0)
         })
+    it('place une facture Managed Payments (MoR) en vérification manuelle même sans taxe', async () => {
+        await forward({ managed_payments: { enabled: true }, total_taxes: [] })
+        expect(await row()).toMatchObject({ status: 'manual_review', error: 'managed_payments_mor' })
+        expect(posts).toHaveLength(0)
+    })
     it('ignore les factures à zéro', async () => {
         await forward({ amount_paid: 0 })
         expect(await row()).toBeNull()

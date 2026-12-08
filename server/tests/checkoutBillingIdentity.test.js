@@ -50,7 +50,7 @@ beforeEach(() => {
 
 it.each([
     ['month', false], ['year', false], ['month', true], ['year', true],
-])('collects billing details on hosted Checkout (%s, returning customer %s)', async (interval, returning) => {
+])('enables Managed Payments and omits forbidden MoR params on hosted Checkout (%s, returning customer %s)', async (interval, returning) => {
     const user = { id: 'u', email: 'buyer@example.test' }
     if (returning) Object.assign(user, { stripeCustomerId: 'cus_saved', subscription: {
         stripeSubscriptionId: 'sub_old', status: 'canceled',
@@ -69,12 +69,17 @@ it.each([
     expect(session.headers['stripe-version']).toBe('2025-10-29.clover')
     expect(session.body).toMatchObject({
         customer: returning ? 'cus_saved' : 'cus_created', mode: 'subscription',
-        billing_address_collection: 'required', 'customer_update[address]': 'auto', 'customer_update[name]': 'auto',
-        'name_collection[business][enabled]': 'true', 'name_collection[business][optional]': 'true',
-        'tax_id_collection[enabled]': 'true', 'tax_id_collection[required]': 'never',
+        'managed_payments[enabled]': 'true',
         'line_items[0][price]': `price_${interval}`, currency: 'eur',
     })
-    expect(Object.keys(session.body).some(k => k.startsWith('automatic_tax') || k.includes('tax_rates'))).toBe(false)
+    const forbiddenPrefixes = [
+        'automatic_tax', 'tax_id_collection', 'customer_update', 'adaptive_pricing',
+        'payment_method_types', 'payment_method_configuration', 'invoice_creation',
+        'billing_address_collection', 'name_collection',
+    ]
+    expect(Object.keys(session.body).some(k =>
+        forbiddenPrefixes.some(p => k.startsWith(p)) || k.includes('tax_rates') || k.includes('invoice_settings'),
+    )).toBe(false)
     expect(Boolean(session.body['subscription_data[trial_period_days]'])).toBe(!returning)
 })
 

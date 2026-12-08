@@ -62,6 +62,13 @@ export async function recordPaidInvoice(db, invoice, eventCreated) {
     const ready = { stripeInvoiceId, protocol, status: 'ready' }
     if (!await entries.findOne(ready)) return
     const update = (filter, fields) => entries.updateOne(filter, { $set: { ...fields, updatedAt: new Date() } }, durable)
+    // Under Stripe Managed Payments (Merchant of Record), Stripe invoices the
+    // end customer and withholds indirect taxes; never book individual
+    // end-customer invoices directly into Abby (reconcile against MoR payouts).
+    if (invoice.managed_payments?.enabled === true) {
+        await update(ready, { status: 'manual_review', error: 'managed_payments_mor' })
+        return
+    }
     const paidTimestamp = invoice.status_transitions?.paid_at || eventCreated
     const paidAt = new Date(paidTimestamp * 1000)
     if (!Number.isSafeInteger(invoice.amount_paid) || invoice.amount_paid <= 0 ||

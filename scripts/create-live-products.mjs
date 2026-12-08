@@ -44,9 +44,10 @@
  * créé et passé en défaut (les prix Stripe sont immuables) ; l'ancien prix
  * est désactivé — les abonnés existants restent sur leur prix d'origine.
  *
- * TVA : aucune tax_behavior / automatic_tax n'est configuré — APlasma est en
- * franchise en base (TVA non applicable, art. 293 B du CGI). Si ça change
- * un jour, configurer Stripe Tax AVANT de toucher aux prix.
+ * TVA / Merchant of Record : Stripe Managed Payments (MoR) est activé sur le
+ * compte live. Les produits portent le code taxe SaaS éligible
+ * (`txcd_10103001`) et les prix sont en `tax_behavior: 'inclusive'` (TTC,
+ * conversion de devise gérée automatiquement par Adaptive Pricing).
  */
 
 const STRIPE_BASE = 'https://api.stripe.com/v1'
@@ -66,13 +67,14 @@ const PLANS = [
             name: 'NestorCut Unlimited',
             description:
                 'Nesting illimité : multi-tôles, pièces hétérogènes, 3 layouts alternatifs, 4 vCores de calcul.',
+            tax_code: 'txcd_10103001',
             metadata: { type: 'subscription', tier: 'standard' },
         },
         price: {
             currency: 'eur',
             unit_amount: 1900,
+            tax_behavior: 'inclusive',
             recurring: { interval: 'month' },
-            currency_options: { usd: { unit_amount: 1900 } },
         },
     },
     {
@@ -81,13 +83,14 @@ const PLANS = [
             name: 'NestorCut Pro',
             description:
                 'Tout Unlimited, plus 8 vCores de calcul et la file de calcul prioritaire.',
+            tax_code: 'txcd_10103001',
             metadata: { type: 'subscription', tier: 'privacy' },
         },
         price: {
             currency: 'eur',
             unit_amount: 3900,
+            tax_behavior: 'inclusive',
             recurring: { interval: 'month' },
-            currency_options: { usd: { unit_amount: 3900 } },
         },
     },
 ]
@@ -152,7 +155,7 @@ function priceMatches(price, spec) {
         price.recurring?.interval === spec.recurring.interval &&
         price.currency === spec.currency &&
         price.unit_amount === spec.unit_amount &&
-        price.currency_options?.usd?.unit_amount === spec.price_usd
+        price.tax_behavior === spec.tax_behavior
     )
 }
 
@@ -190,25 +193,19 @@ async function ensurePlan(plan, key) {
     }
 
     // 3. Vérifier le prix par défaut ; en créer un nouveau s'il dévie.
-    const spec = {
-        ...plan.price,
-        price_usd: plan.price.currency_options.usd.unit_amount,
-    }
+    const spec = { ...plan.price }
     let defaultPrice = typeof product.default_price === 'object' ? product.default_price : null
     if (product.default_price && !defaultPrice) {
         defaultPrice = await stripe(
             'GET',
-            `/prices/${product.default_price}?expand[]=currency_options`,
+            `/prices/${product.default_price}`,
             null,
             key,
         )
     }
-    if (defaultPrice && !defaultPrice.currency_options) {
-        defaultPrice = await stripe('GET', `/prices/${defaultPrice.id}?expand[]=currency_options`, null, key)
-    }
 
     if (priceMatches(defaultPrice, spec)) {
-        console.log(`= Prix déjà conforme : ${defaultPrice.id} (${plan.price.unit_amount / 100} ${plan.price.currency.toUpperCase()}/mois + USD)`)
+        console.log(`= Prix déjà conforme : ${defaultPrice.id} (${plan.price.unit_amount / 100} ${plan.price.currency.toUpperCase()}/mois TTC)`)
         return { productId: product.id, priceId: defaultPrice.id }
     }
 
@@ -226,7 +223,7 @@ async function ensurePlan(plan, key) {
     }
     console.log(
         `✓ Prix créé et passé en défaut : ${newPrice.id} — ` +
-            `${plan.price.unit_amount / 100} EUR/mois, ${plan.price.currency_options.usd.unit_amount / 100} USD/mois`,
+            `${plan.price.unit_amount / 100} EUR/mois TTC`,
     )
     return { productId: product.id, priceId: newPrice.id }
 }

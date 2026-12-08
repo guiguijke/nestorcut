@@ -5,14 +5,14 @@ export const annualLookupKeys = {
     privacy: 'nestorcut_pro_year_eur',
 }
 
-// The advertised EUR prices are ten months for a year, excluding tax.
+// The advertised EUR prices are ten months for a year, tax included (Stripe Managed Payments).
 const annualAmount = { standard: 19_000, privacy: 39_000 }
 
 export function annualOffer(prices, productId, tier) {
     const price = prices.find(p => p.lookup_key === annualLookupKeys[tier]
         && p.product === productId && p.active && p.currency === 'eur'
         && p.recurring?.interval === 'year' && p.recurring.interval_count === 1
-        && p.unit_amount === annualAmount[tier] && p.tax_behavior === 'exclusive')
+        && p.unit_amount === annualAmount[tier] && p.tax_behavior === 'inclusive')
     if (!price) return null
     return { priceId: price.id, interval: 'year', prices: { eur: price.unit_amount } }
 }
