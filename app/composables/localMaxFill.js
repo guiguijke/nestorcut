@@ -51,7 +51,7 @@
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { directionClearance, packBlockRows } from './blockRowPacking.js'
-import { addCircleSurplus, roundSheetCandidate } from './circleTopUp.js'
+import { addCircleSurplus, addMissingFixedCircle, canRepairFixedCircles, MAX_REPAIR_DISKS, roundSheetCandidate } from './circleTopUp.js'
 import { comparePriorityScores, completeCardCopies, priorityScore } from '../utils/maxFillReport.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
@@ -71,6 +71,9 @@ export const MAX_FILL_TOTAL_CEILING = 10000
 /** Base des graines de sens : graine(sens d, sous-calcul s) = derive(derive(maître, base + d), s). */
 const SEED_BASE = 2000
 const DIR_ORDER = ['left', 'bottom', 'balanced']
+const FIXED_REPAIR = Object.freeze({ candidates: 4, probes: 8, probeSec: 2, windowMs: 16_000 })
+// Supplemental layouts are reproducible even when the ordinary search seed changes.
+const FIXED_REPAIR_SEED = 1n
 
 /**
  * Budgets des sous-calculs, en secondes (entiers : `time_budget_sec` est un u64).
@@ -431,6 +434,28 @@ export function lotsOf(counts, plan) {
 function fixedPlaced(counts, plan) {
     for (const [id, d] of plan.fixed) if (d > 0 && (counts.get(id) || 0) < d) return false
     return true
+}
+
+function missingFixedCopy(counts, plan) {
+    let missing = null
+    for (const [id, demand] of plan.fixed) {
+        const deficit = demand - (counts.get(id) || 0)
+        if (deficit === 0) continue
+        if (deficit !== 1 || missing != null) return null
+        missing = id
+    }
+    return missing
+}
+
+function rememberFixedRepairCandidate(st, alt, plan) {
+    if (!st.fixedRepairCandidates || placedTotal(alt) >= MAX_REPAIR_DISKS) return
+    const counts = placedCounts(alt)
+    if (missingFixedCopy(counts, plan) == null) return
+    const lots = lotsOf(counts, plan)
+    if (lots <= st.bestLots) return
+    st.fixedRepairCandidates.push({ alt, lots })
+    st.fixedRepairCandidates.sort((a, b) => b.lots - a.lots)
+    if (st.fixedRepairCandidates.length > FIXED_REPAIR.candidates) st.fixedRepairCandidates.pop()
 }
 
 /**
@@ -806,7 +831,12 @@ export function mergeTopUp(baseAlt, topAlt, binMap) {
 /** Propositions des sens dans l'ordre canonique left, bottom, balanced (piège 12). */
 export function assembleDirections(byBias, maxFill) {
     const alts = DIR_ORDER.filter(b => byBias.has(b)).map(b => byBias.get(b))
-    const scores = new Map(alts.map(alt => [alt, priorityScore(maxFill, alt.maxFill)]))
+    const fixedRepair = alts.some(alt => alt.maxFill?.fixedRepair)
+    const scores = new Map(alts.map(alt => {
+        const mf = alt.maxFill
+        return [alt, fixedRepair ? [mf?.fixedIncomplete ? -1 : 0, mf?.lots ?? 0, mf?.fiches?.[0]?.posees ?? 0]
+            : priorityScore(maxFill, mf)]
+    }))
     return alts.sort((a, b) => comparePriorityScores(scores.get(a), scores.get(b))).map((alt, rank) => ({ ...alt, rank }))
 }
 
@@ -976,7 +1006,7 @@ async function runSub(ctx, st, stage, prepared) {
     const budget = Math.min(nominal, Math.floor(Math.min(remainingMs(ctx), prepared.maxMs ?? Infinity) / 1000))
     if (!(budget >= 1)) return { stop: 'time' }
     const index = st.sub++
-    const seed = deriveSeed(st.dirSeed, index).toString()
+    const seed = (prepared.seed ?? deriveSeed(st.dirSeed, index)).toString()
     const live = stage === 'step1' && Boolean(ctx.onLive) && !st.rowsShown
     const engineConfig = {
         ...(prepared.base.engineConfig || {}),
@@ -1022,8 +1052,12 @@ async function runSub(ctx, st, stage, prepared) {
     // Graine 63 bits en STRING (piège 16b) : celle de la recherche interne du walk.
     raw.seed = deriveSeed(seed, 0).toString()
     raw.bias = st.bias
-    for (const id of mapIdsBack(out.result?.thin_items, prepared.renum.toResolved)) ctx.thin.add(id)
-    return { ok: true, alt: prepared.onlyRequested ? raw : expandBlocks(raw, ctx.plan), raw }
+    if (stage !== 'fixedRepairProbe') {
+        for (const id of mapIdsBack(out.result?.thin_items, prepared.renum.toResolved)) ctx.thin.add(id)
+    }
+    const alt = prepared.onlyRequested ? raw : expandBlocks(raw, ctx.plan)
+    if (stage === 'step1' || stage === 'trial') rememberFixedRepairCandidate(st, alt, ctx.plan)
+    return { ok: true, alt, raw }
 }
 
 /**
@@ -1204,6 +1238,21 @@ function deliverOf(st, alt, topUpStatus, extra = {}) {
     return { alt, topUp: topUpStatus, log: st.log, nStar: Math.max(0, st.bestLots), ...extra }
 }
 
+function addCircularSurplus(ctx, outcome) {
+    const { payload, plan } = ctx
+    if (!outcome || outcome.fixedIncomplete || plan.exact || plan.ranked
+        || outcome.topUp?.status === 'skipped' || !payload.maxFill?.circles) return outcome
+    const { alt, topUp, log } = outcome
+    const extra = addCircleSurplus(payload, alt, plan, MAX_FILL_TOTAL_CEILING - placedTotal(alt))
+    if (!extra) return outcome
+    return {
+        ...outcome,
+        alt: extra.alt,
+        topUp: { ...topUp, status: 'done', added: (topUp?.added || 0) + extra.added },
+        log: [...log, { stage: 'circleTopUp', added: extra.added }],
+    }
+}
+
 function materialArea(part) {
     return ringArea(part.coords) - (part.holes || []).reduce((a, h) => a + ringArea(h), 0)
 }
@@ -1297,15 +1346,79 @@ function preferRows(ctx, rows, other) {
     return rows.remnant > Math.max(Math.max(left, right) * rows.height, Math.max(bottom, top) * rows.width)
 }
 
+async function repairDirectionOutcome(ctx, st, ordinary, deadline) {
+    const { payload, plan } = ctx
+    const bestLots = ordinary.fixedIncomplete ? 0 : lotsOf(placedCounts(ordinary.alt), plan)
+    const target = bestLots + 1
+    const maxLots = Math.min(plan.maxLots, Math.floor((MAX_REPAIR_DISKS - plan.fixedTotal) / plan.ratioSum))
+    if (target > maxLots || stopped(ctx)) return ordinary
+    const repairRemainingMs = () => Math.min(remainingMs(ctx), deadline - capClock(ctx))
+    const shouldStop = () => stopped(ctx) || repairRemainingMs() <= 0
+    const tryRepair = (alt) => {
+        if (shouldStop()) return null
+        const counts = placedCounts(alt)
+        const lots = lotsOf(counts, plan)
+        if (lots <= bestLots || missingFixedCopy(counts, plan) == null) return null
+        const repaired = addMissingFixedCircle(payload, alt, plan, { shouldStop })
+        if (!repaired || shouldStop() || !fixedPlaced(placedCounts(repaired.alt), plan)) return null
+        // The probe may have requested more variable copies than are delivered.
+        // This proposal fully meets its own lot and fixed-piece counts.
+        const complete = {
+            ...repaired.alt,
+            ...(repaired.alt.cost_detail ? { cost_detail: { ...repaired.alt.cost_detail, unplaced: 0 } } : {}),
+        }
+        noteBest(ctx, st, complete, lots)
+        st.log.push({ stage: 'fixedRepair', lots, added: repaired.added })
+        return addCircularSurplus(ctx, deliverOf(st, complete, { status: 'none' }, { fixedRepair: true }))
+    }
+
+    for (const { alt } of st.fixedRepairCandidates) {
+        const repaired = tryRepair(alt)
+        if (repaired) return repaired
+    }
+
+    // Let the solver build a dense near-miss. The smallest required disk is
+    // the easiest to reinsert, so probe that deficit before trying other sizes.
+    const fixedIds = [...plan.fixed].filter(([, demand]) => demand > 0).map(([id]) => id)
+        .sort((a, b) => payload.maxFill.circles[a].r - payload.maxFill.circles[b].r || a - b)
+    if (!fixedIds.length) return ordinary
+    const n = Math.min(maxLots, Math.max(target, plan.nUb))
+    const dirSeed = deriveSeed(FIXED_REPAIR_SEED, SEED_BASE + st.index)
+    for (let i = 0; i < FIXED_REPAIR.probes && !shouldStop(); i++) {
+        const id = i === FIXED_REPAIR.probes - 1 && fixedIds.length > 1 ? fixedIds[1] : fixedIds[0]
+        const demands = trialDemands(plan, n)
+        demands.set(id, demands.get(id) - 1)
+        const probe = prepare(ctx, demands, n)
+        // Every item here is a certified disk. Keep one angle from the input
+        // so equivalent rotations of its tessellation do not split the search.
+        for (const item of probe.renum.items) {
+            if (item.allowed_orientations?.length) item.allowed_orientations = item.allowed_orientations.slice(0, 1)
+        }
+        const r = await runSub(ctx, st, 'fixedRepairProbe', {
+            ...probe, seed: deriveSeed(dirSeed, i),
+            maxMs: Math.min(FIXED_REPAIR.probeSec * 1000, repairRemainingMs()),
+        })
+        if (r.stop) break
+        if (!r.ok) continue
+        const repaired = tryRepair(r.alt)
+        if (repaired) return repaired
+    }
+    return ordinary
+}
+
 /** Un parcours 3i pour un sens. Rend la proposition du sens, ou null (échec, annulation, temps). */
 async function runDirection(ctx, bias) {
     const index = DIR_ORDER.indexOf(bias)
     const st = {
         bias, index, sub: 0, trials: 0, best: null, bestLots: -1, step1Full: null, lb1: null, log: [],
         dirSeed: deriveSeed(ctx.masterSeed, SEED_BASE + index),
+        fixedRepairCandidates: ctx.fixedRepair ? [] : null,
     }
     const base = await chooseDirectionBase(ctx, st)
-    if (!ctx.plan.ranked) return base
+    if (!ctx.plan.ranked) {
+        if (base && st.fixedRepairCandidates) ctx.fixedRepair.set(bias, st)
+        return base
+    }
     const ordinary = base && await rankedTopUp(ctx, st, base)
     if (!ctx.roundLayout || stopped(ctx)) return ordinary
     const alt = { bias, seed: st.dirSeed.toString(), layout_count: 1, solution: { layouts: [ctx.roundLayout] } }
@@ -1592,13 +1705,23 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         active: 0, zeroGate: null, drainWaiters: [],
         evalsBanked: 0, evalsLive: new Map(), evalsSent: 0,
         displayedLots: -Infinity, bestLots: new Map(), zero: null,
+        fixedRepair: !plan.ranked && canRepairFixedCircles(payload, plan) ? new Map() : null,
     }
     // Keep an ordinary first search available even if the optional geometry
     // search spends its allowance and produces no feasible alternative.
     const firstSearchMs = 1000 * Math.max(2, budgets.step1 ?? MAX_FILL_BUDGETS.step1)
     ctx.roundLayout = await roundSheetCandidate(payload, plan, () => stopped(ctx) || remainingMs(ctx) <= firstSearchMs)
     ctx.constructiveFeasible = Boolean(ctx.roundLayout)
-    const outcomes = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
+    const bases = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
+    const outcomes = stopped(ctx) ? bases : bases.map(outcome => addCircularSurplus(ctx, outcome))
+    // Supplemental probes get only the time left by the ordinary directions.
+    if (ctx.fixedRepair?.size && !stopped(ctx)) {
+        const deadline = capClock(ctx) + FIXED_REPAIR.windowMs
+        await runLimited(ctx, directions.map((bias, i) => async () => {
+            const st = ctx.fixedRepair.get(bias)
+            if (st) outcomes[i] = await repairDirectionOutcome(ctx, st, outcomes[i], deadline)
+        }), dirConc)
+    }
     // Annulation : lue avant la finalisation ; jamais de local-fail ensuite (le serveur a remboursé).
     if (ctx.cancelled || isCancelled()) return { ok: false, error: 'cancelled' }
     const memory = ctx.memory ? { memory: ctx.memory } : {}
@@ -1610,14 +1733,6 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         const o = outcomes[i]
         if (!o) return
         completed = true
-        if (!o.fixedIncomplete && !plan.exact && !plan.ranked && o.topUp?.status !== 'skipped' && payload.maxFill?.circles) {
-            const extra = addCircleSurplus(payload, o.alt, plan, MAX_FILL_TOTAL_CEILING - placedTotal(o.alt))
-            if (extra) {
-                o.alt = extra.alt
-                o.topUp = { ...o.topUp, status: 'done', added: (o.topUp?.added || 0) + extra.added }
-                o.log.push({ stage: 'circleTopUp', added: extra.added })
-            }
-        }
         const counts = perCardCounts(o.alt, plan)
         summary.push({ bias, lots: counts.lots, nStar: o.nStar, topUp: o.topUp, search: o.log })
         if (!placedTotal(o.alt)) return
@@ -1631,6 +1746,7 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
                 fiches: counts.fiches,
                 topUp: o.topUp,
                 search: o.log,
+                ...(o.fixedRepair ? { fixedRepair: true } : {}),
                 ...(o.fixedIncomplete ? { fixedIncomplete: true } : {}),
             },
         })

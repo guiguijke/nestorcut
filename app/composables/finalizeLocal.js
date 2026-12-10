@@ -528,7 +528,13 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
             a, deliveredScore(a.report, result.alternatives[sourceIndex[i] ?? i]?.solution, payload),
         ]))
         const byStock = scores !== null && [...scores.values()].every(Boolean)
-        const priorities = new Map(alternatives.map(a => [a, priorityScore(payload.maxFill, a.report?.maxFill)]))
+        const fixedRepair = result.alternatives.some(alt => alt.maxFill?.fixedRepair)
+        const priorities = new Map(alternatives.map(a => {
+            const mf = a.report?.maxFill
+            const score = fixedRepair && mf ? [-mf.unplaced, mf.lots, mf.fiches[0]?.posees ?? 0]
+                : priorityScore(payload.maxFill, mf)
+            return [a, score]
+        }))
         const cmp = (x, y) => {
             const byPriority = comparePriorityScores(priorities.get(x), priorities.get(y))
             if (byPriority) return byPriority

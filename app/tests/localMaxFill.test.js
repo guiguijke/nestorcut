@@ -52,6 +52,84 @@ const A = (extra) => file('a', 1, box(200, 100), { ratio: 1, ...extra })
 const B = (extra) => file('b', 2, ell, { ratio: 2, ...extra })
 const C = () => file('c', 3, box(150, 150))
 
+describe('rattrapage d’une pièce fixe dans le remplissage de disques', () => {
+    const outer = Array.from({ length: 96 }, (_, i) => {
+        const angle = 2 * Math.PI * i / 96
+        return [20 * Math.cos(angle), 20 * Math.sin(angle)]
+    })
+    const payload = {
+        instance: {
+            bins: [{ id: 0, stock: 1, shape: { type: 'polygon', data: { outer } } }],
+            items: [0, 1, 2].map(id => ({ id, demand: 1, allowed_orientations: [0, 90, 180, 270] })),
+        },
+        engineConfig: { biases: ['left'], min_item_separation: 0.1 },
+        maxFill: {
+            nUb: 3,
+            fiches: [{ slug: 'disk', itemIds: [0], proportion: 1 }],
+            circles: [9.5, 2, 1.5].map((r, id) => ({ id, r, x: 0, y: 0, rotation: 0 })),
+        },
+    }
+    const result = (positions, unplaced) => ({ ok: true, result: { alternatives: [{
+        cost_detail: { unplaced },
+        solution: { layouts: [{ container_id: 0, placed_items: positions.map(([item_id, x, y]) => ({
+            item_id, transformation: { rotation: 0, translation: [x, y] },
+        })) }] },
+    }] } })
+    const ordinary = result([[0, 0, 0], [1, 0, 12], [2, 0, -12]], 2)
+    const partial = result([[0, -10, 0], [0, 10, 0], [1, 0, 12]], 2)
+    const opts = { now: () => 0, budgets: { ...MAX_FILL_BUDGETS, step1SingleAttempts: 1 } }
+
+    it.each(['trial', 'fixedRepairProbe'])('améliore le résultat complet à partir de %s', async (source) => {
+        const runPool = vi.fn(async (_slug, sub) => sub.maxFillRun.stage === source ? partial : ordinary)
+        const out = await runMaxFill('round-repair', payload, { ...opts, runPool })
+        const [alt] = out.result.alternatives
+        expect(placedCounts(alt)).toEqual(new Map([[0, 2], [1, 1], [2, 1]]))
+        expect(alt.cost_detail.unplaced).toBe(0)
+        expect(alt.maxFill).toMatchObject({ lots: 2, nStar: 2, topUp: { status: 'none' } })
+        expect(alt.maxFill.search.at(-1)).toEqual({ stage: 'fixedRepair', lots: 2, added: 1 })
+        const probes = runPool.mock.calls.map(([, sub]) => sub).filter(sub => sub.maxFillRun.stage === 'fixedRepairProbe')
+        expect(probes.map(sub => sub.instance.items.map(it => [it.id, it.demand, it.allowed_orientations]))).toEqual(
+            source === 'trial' ? [] : [[[0, 3, [0]], [1, 1, [0]]]],
+        )
+        expect(runPool.mock.calls[0][1].instance.items[0].allowed_orientations).toEqual([0, 90, 180, 270])
+    })
+
+    it('livre la base ordinaire si les sondes ne réussissent pas et propage leur annulation', async () => {
+        const noImprovement = await runMaxFill('round-no-repair', payload, { ...opts, runPool: async () => ordinary })
+        expect(placedCounts(noImprovement.result.alternatives[0])).toEqual(new Map([[0, 1], [1, 1], [2, 1]]))
+        expect(noImprovement.result.alternatives[0].maxFill).toMatchObject({ lots: 1, nStar: 1 })
+
+        let cancelled = false
+        const runPool = vi.fn(async (_slug, sub) => {
+            if (sub.maxFillRun.stage !== 'fixedRepairProbe') return ordinary
+            cancelled = true
+            return partial
+        })
+        const aborted = await runMaxFill('round-cancel-repair', payload, { ...opts, runPool, isCancelled: () => cancelled })
+        expect(aborted).toEqual({ ok: false, error: 'cancelled' })
+        expect(runPool.mock.calls.at(-1)[1].maxFillRun.stage).toBe('fixedRepairProbe')
+    })
+
+    it('livre le sens réparé en premier et conserve l’autre proposition', async () => {
+        const runPool = async (_slug, sub) => sub.maxFillRun.bias === 'bottom' && sub.maxFillRun.stage === 'trial' ? partial : ordinary
+        const mixed = { ...payload, engineConfig: { ...payload.engineConfig, biases: ['left', 'bottom'] } }
+        const frames = []
+        const out = await runMaxFill('round-order', mixed, { ...opts, runPool, onLive: event => frames.push(event) })
+        expect(out.result.alternatives.map(a => [a.bias, a.maxFill.lots, Boolean(a.maxFill.fixedRepair)]))
+            .toEqual([['bottom', 2, true], ['left', 1, false]])
+        expect(frames.filter(e => e.stage === 'final').at(-1)).toMatchObject({ bias: 'bottom', lots: 2 })
+    })
+
+    it('conserve l’implantation ordinaire lorsque sa recharge atteint déjà le même nombre de lots', async () => {
+        const withRoom = result([[0, -10, 0], [1, 0, 12], [2, 0, -12]], 2)
+        const runPool = async (_slug, sub) => sub.maxFillRun.stage === 'step1' ? withRoom : partial
+        const out = await runMaxFill('round-tie', payload, { ...opts, runPool })
+        const [alt] = out.result.alternatives
+        expect(alt.maxFill).toMatchObject({ lots: 2, nStar: 1, topUp: { status: 'done', added: 1 } })
+        expect(alt.maxFill.fixedRepair).toBeUndefined()
+    })
+})
+
 async function s1Payload({ exact = false, directions = ['left'], files = null } = {}) {
     const { payload } = await buildLocalPayload({
         files: files || [A(), B(), C()],
