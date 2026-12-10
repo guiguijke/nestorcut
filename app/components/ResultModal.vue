@@ -82,7 +82,8 @@ import {
 } from '~/utils/sheetDownloadGate'
 import { isOnJobProject } from '~/utils/resultNav'
 import { csvCell } from '~/utils/partPositions'
-import { maxFillLines } from '~/utils/maxFillReport'
+import { cardLabel, maxFillLines } from '~/utils/maxFillReport'
+import { previewPartColors } from '~/utils/sheetSvgReport'
 import { DXF_ORIGIN_UNSUPPORTED } from '~/utils/dxfOrigin'
 import { effectiveOrigin, originChoiceOffered } from '~/utils/originChoice'
 import { createLockedClickGuard, guardedLockedClick, resolveLockedClick, runLockedDownload } from '~/utils/userRefresh'
@@ -706,7 +707,7 @@ const reportPdfInput = () => {
         totals: unref(reportTotals),
         materialFormats: unref(materialFormats),
         // Remplissage maximum : les lots passent en remarque, pas en coche.
-        badges: unref(reportBadges).filter((b) => !b.maxFill && !b.quantityCheck),
+        badges: unref(reportBadges).filter((b) => !b.quantityCheck),
         maxFillLines: unref(maxFillSentences),
         unfit: unref(isUnfit),
         edgeMm,
@@ -815,9 +816,38 @@ const cardNameOf = (slug) => {
     const projectFiles = unref(onJobProject) ? (filesStore.getters.projectFiles || []) : []
     return names[slug] || projectFiles.find((f) => f.slug === slug)?.name || slug
 }
-// Remplissage maximum : les phrases du résultat (lots, pièces en plus, pièces fixes, plafond),
-// lues de report.maxFill — jamais des quantités actuelles des fiches. [] sans fiche cochée.
-const maxFillSentences = computed(() => maxFillLines(unref(activeReport)?.maxFill, { t, tp, nameOf: cardNameOf }))
+// Les quantités et priorités viennent du calcul enregistré, même si les fiches
+// du projet ont changé depuis. Les phrases restent disponibles pour les exports.
+const recordedMaxFill = computed(() => unref(activeReport)?.maxFill)
+const maxFillSentences = computed(() => maxFillLines(unref(recordedMaxFill), { t, tp, nameOf: cardNameOf }))
+const placementRows = computed(() => {
+    const fill = unref(recordedMaxFill)
+    if (!fill?.fiches?.length) return []
+    const alt = unref(localRecord)?.alternatives?.[unref(activeAlt)]
+    const colors = previewPartColors(alt?.svgs, alt?.svgSlugs)
+    const identity = (f) => ({ slug: f.slug, name: cardLabel(cardNameOf(f.slug)), color: colors.get(f.slug) })
+    return [
+        ...fill.fiches.map((f) => ({
+            ...identity(f), mode: 'maximum', placed: f.posees, ratio: f.proportion, extra: f.enPlus,
+            priority: !fill.exact && fill.fiches.length > 1 ? f.priority : undefined,
+        })),
+        ...(fill.fixes || []).map((f) => ({
+            ...identity(f), mode: 'fixed', placed: f.posees, requested: f.demandees, missing: f.manquantes > 0,
+        })),
+    ]
+})
+const placementBatches = computed(() => {
+    const fill = unref(recordedMaxFill)
+    return fill?.fiches?.length > 1 ? tp('live.maxFillLots', Number(fill.lots) || 0) : ''
+})
+const placementPriorityNote = computed(() => {
+    const fill = unref(recordedMaxFill)
+    if (!fill?.fiches?.length) return ''
+    if (fill.fiches.length === 1) return t('report.placement.single')
+    if (fill.exact) return t('report.placement.exact')
+    if (fill.fiches.some((f) => f.priority === undefined)) return t('report.placement.oldPriority')
+    return ''
+})
 
 const reportBadges = computed(() => {
     const r = unref(activeReport)
@@ -884,14 +914,8 @@ const reportBadges = computed(() => {
     // « Post-pass … rollback ».
     // §1.2c : « All parts placed » n'est JAMAIS vert quand le verdict est
     // unfit (pièces posées mais hors tôle = pas découpables).
-    // Remplissage maximum : « 60 lots : 60 A, 120 B, + 11 B » remplace « Les {n} pièces sont
-    // placées », suivi des quantités fixes ; le plafond se dit en note (pas un verdict).
-    const sentences = unref(maxFillSentences).filter((s) => s.kind !== 'ceiling')
-    if (sentences.length) {
-        for (const s of sentences) {
-            badges.push({ ok: !(r.unplaced > 0) && !unref(isUnfit), label: s.text, maxFill: true })
-        }
-    } else {
+    // Le remplissage maximum détaille déjà ses quantités par fiche dans le rapport.
+    if (!unref(placementRows).length) {
         const allPlaced = unref(resultModalData).requested === unref(resultModalData).placed
         badges.push({
             ok: allPlaced && !unref(isUnfit),
@@ -1274,6 +1298,7 @@ const onUnfitOpenProject = () => {
 const bundle = computed(() => ({
     t,
     fmtPercent,
+    fmtNumber,
     fmtArea,
     fmtLength,
     fmtLengthValue,
@@ -1333,7 +1358,10 @@ const bundle = computed(() => ({
     reportTotals: unref(reportTotals),
     reportSheets: unref(reportSheets),
     reportBadges: unref(reportBadges),
-    maxFillLines: unref(maxFillSentences),
+    placementRows: unref(placementRows),
+    placementBatches: unref(placementBatches),
+    placementPriorityNote: unref(placementPriorityNote),
+    placementCeiling: unref(recordedMaxFill)?.ceilingHit === true,
     // Lot E2 : « pièces plus fines que l'espacement » — le job les nomme
     // (champ additif `thinParts`), la ligne est composée ici.
     thinPartsLine: unref(thinPartsLine),

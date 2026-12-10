@@ -72,8 +72,8 @@ describe('comptes par fiche (maxFillCounts)', () => {
         expect(mf.lots).toBe(60)
         expect(mf.exact).toBe(false)
         expect(mf.fiches).toEqual([
-            { slug: 'A', proportion: 1, posees: 60, enPlus: 0 },
-            { slug: 'B', proportion: 2, posees: 131, enPlus: 11 },
+            { slug: 'A', proportion: 1, posees: 60, enPlus: 0, priority: null },
+            { slug: 'B', proportion: 2, posees: 131, enPlus: 11, priority: null },
         ])
         expect(mf.fixes).toEqual([{ slug: 'C', demandees: 3, posees: 3, manquantes: 0 }])
         expect(mf.unplaced).toBe(0)
@@ -114,6 +114,7 @@ describe('comptes par fiche (maxFillCounts)', () => {
         const mf = maxFillCounts({ layouts: layoutsOf(payload, { A: 60, B: 120, C: 3 }), parts: payload.parts, maxFill: payload.maxFill })
         expect(mf.exact).toBe(true)
         expect(mf.fiches.map((f) => f.enPlus)).toEqual([0, 0])
+        expect(mf.fiches.every((f) => !Object.hasOwn(f, 'priority'))).toBe(true)
     })
 })
 
@@ -246,6 +247,14 @@ describe('report.maxFill par la chaîne de finalisation', () => {
             fiches: [{ slug: 'A', proportion: 1, posees: 60, enPlus: 0 }, { slug: 'B', proportion: 2, posees: 131, enPlus: 11 }],
             fixes: [{ slug: 'C', demandees: 3, posees: 3, manquantes: 0 }],
         })
+    })
+
+    it('enregistre les rangs du calcul dans le résultat et distingue une fiche sans rang', async () => {
+        const payload = await payloadOf({ files: [A({ maxFillPriority: 1 }), B(), C()] })
+        const { alts } = await finalized(payload, { A: 61, B: 120, C: 3 })
+        const savedReport = JSON.parse(JSON.stringify(alts[0].report))
+        expect(savedReport.maxFill.fiches.map(({ slug, priority }) => [slug, priority])).toEqual([['A', 1], ['B', null]])
+        expect(savedReport.maxFill.fixes[0]).not.toHaveProperty('priority')
     })
 
     it('mesuré sur les poses FINALES : une pièce cochée de moins après les passes se lit', async () => {

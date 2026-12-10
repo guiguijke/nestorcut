@@ -147,6 +147,34 @@ function attr(tag, name) {
     return m ? m[1] : null
 }
 
+function* placedPathTags(svgText) {
+    for (const [, tag] of svgText.matchAll(/<path\b([^>]*)>/gi)) {
+        const transform = attr(tag, 'transform')
+        if (transform && /translate\s*\(/.test(transform)) yield { tag, transform }
+    }
+}
+
+function pathColor(tag) {
+    const fill = attr(tag, 'fill')
+    return /^#[0-9a-f]{6}$/i.test(fill) ? fill.toUpperCase() : null
+}
+
+/** Un seul échantillon par fiche si toutes ses formes visibles ont la même couleur. */
+export function previewPartColors(svgs, slugsBySheet) {
+    const colors = new Map()
+    if (!Array.isArray(svgs) || !Array.isArray(slugsBySheet)) return colors
+    for (const [i, slugs] of slugsBySheet.entries()) {
+        if (!Array.isArray(slugs) || !slugs.length || typeof svgs[i] !== 'string') continue
+        const fills = Array.from(placedPathTags(svgs[i]), ({ tag }) => pathColor(tag))
+        if (fills.length !== slugs.length) continue
+        slugs.forEach((slug, index) => {
+            if (!colors.has(slug)) colors.set(slug, fills[index])
+            else if (colors.get(slug) !== fills[index]) colors.set(slug, null)
+        })
+    }
+    return colors
+}
+
 /**
  * Lit un SVG couleur de tôle.
  * @param {string} svgText
@@ -176,14 +204,9 @@ export function parseSheetSvg(svgText) {
         // Chemins de pièces vus (`translate(`) mais illisibles : écartés ; leur compte permet de
         // ne jamais présenter un total de coupe sous-estimé comme complet.
         let ignored = 0
-        const re = /<path\b([^>]*)>/gi
-        let m
-        while ((m = re.exec(svgText))) {
-            const tag = m[1]
-            const tr = attr(tag, 'transform')
-            if (!tr || !/translate\s*\(/.test(tr)) continue // contour de tôle ou zone interdite
+        for (const { tag, transform } of placedPathTags(svgText)) {
             const d = attr(tag, 'd')
-            const mat = parseTransform(tr)
+            const mat = parseTransform(transform)
             if (!d || !mat) {
                 ignored += 1
                 continue
@@ -202,8 +225,7 @@ export function parseSheetSvg(svgText) {
                 ignored += 1
                 continue
             }
-            const fill = attr(tag, 'fill')
-            parts.push({ rings, color: fill && /^#[0-9a-fA-F]{6}$/.test(fill) ? fill.toUpperCase() : FALLBACK_COLOR })
+            parts.push({ rings, color: pathColor(tag) || FALLBACK_COLOR })
         }
         return { widthMm, heightMm, parts, ignored }
     } catch {

@@ -45,45 +45,22 @@
             <!-- U3 passe 3 : l'etat de placement etait une phrase centree
                  orpheline entre l'en-tete et la carte. C'est un badge
                  d'etat, aligne a gauche, sous la densite. -->
-            <div class="result-report__state" data-testid="result-state">
+            <div
+                v-if="!placementRows.length || isPartial || blocksInfo"
+                class="result-report__state"
+                data-testid="result-state"
+            >
                 <!-- E4-a : le badge compte les BLOCS demandés ; le décompte
                      des pièces du dessin voyage en annotation (§8.1.3). -->
-                <!-- Remplissage maximum : les lots, les pièces en plus et les pièces fixes
-                     (lus de report.maxFill) remplacent « Toutes les pièces sont placées ». -->
-                <template v-if="maxFillLines.length">
-                    <UiBadge
-                        :tone="isPartial ? 'warn' : 'ok'"
-                        dot
-                        data-testid="badge-max-fill"
-                    >
-                        {{ maxFillLines[0].text }}
-                    </UiBadge>
-                    <span
-                        v-for="line in maxFillLines.slice(1)"
-                        :key="line.kind"
-                        class="result-report__state-note"
-                        :data-testid="`max-fill-${line.kind}`"
-                    >
-                        {{ line.text }}
-                    </span>
-                    <template v-if="isPartial">
-                        <UiBadge tone="warn" dot data-testid="badge-partial-placed">
-                            {{ t('result.placed', { n: resultModalData.placed }) }}
-                        </UiBadge>
-                        <span class="result-report__state-note">
-                            {{ t('result.neededToPlace', { n: resultModalData.requested }) }}
-                        </span>
-                    </template>
-                </template>
                 <UiBadge
-                    v-else-if="resultModalData.requested === resultModalData.placed"
+                    v-if="!placementRows.length && resultModalData.requested === resultModalData.placed"
                     tone="ok"
                     dot
                     data-testid="badge-all-placed"
                 >
                     {{ blocksInfo ? t('result.allPlacedBlocks', { m: blocksInfo.pieces, n: blocksInfo.placed }) : t('result.allPlaced') }}
                 </UiBadge>
-                <template v-else>
+                <template v-else-if="!placementRows.length || isPartial">
                     <UiBadge tone="warn" dot data-testid="badge-partial-placed">
                         {{ t('result.placed', { n: resultModalData.placed }) }}
                     </UiBadge>
@@ -135,6 +112,63 @@
                 ref="reportEl"
                 class="modal__report report"
             >
+                <section
+                    v-if="placementRows.length"
+                    class="placement"
+                    data-testid="report-placement"
+                    :aria-label="t('report.placement.title')"
+                >
+                    <div class="placement__heading">
+                        <h3>{{ t('report.placement.title') }}</h3>
+                        <span v-if="placementBatches">{{ placementBatches }}</span>
+                    </div>
+                    <table class="placement__table">
+                        <thead>
+                            <tr>
+                                <th scope="col">{{ t('report.placement.part') }}</th>
+                                <th scope="col">{{ t('report.placement.mode') }}</th>
+                                <th scope="col">{{ t('report.placement.placed') }}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in placementRows" :key="row.slug" data-testid="report-placement-row">
+                                <th scope="row">
+                                    <span class="placement__identity">
+                                        <span
+                                            v-if="row.color"
+                                            class="placement__swatch"
+                                            :style="{ '--placement-color': row.color }"
+                                            aria-hidden="true"
+                                        />
+                                        {{ row.name }}
+                                    </span>
+                                </th>
+                                <td>
+                                    {{ t(row.mode === 'fixed' ? 'report.placement.fixed' : 'report.maxFillTitle') }}
+                                    <small v-if="row.mode === 'maximum' && placementBatches" class="placement__detail">
+                                        {{ t('file.ratioLabel') }} {{ fmtNumber(row.ratio) }}
+                                    </small>
+                                    <small v-if="row.priority > 0" class="placement__detail" data-testid="report-placement-priority">
+                                        {{ t('report.placement.ranked', { n: fmtNumber(row.priority) }) }}
+                                    </small>
+                                    <small v-else-if="row.priority === null" class="placement__detail">
+                                        {{ t('file.priorityDefault') }}
+                                    </small>
+                                </td>
+                                <td :class="{ 'placement__missing': row.missing }">
+                                    <strong>{{ row.mode === 'fixed'
+                                        ? t('report.placement.placedOf', { placed: fmtNumber(row.placed), requested: fmtNumber(row.requested) })
+                                        : fmtNumber(row.placed) }}</strong>
+                                    <small v-if="row.extra > 0" class="placement__detail">
+                                        {{ t('report.placement.extra', { n: fmtNumber(row.extra) }) }}
+                                    </small>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <p v-if="placementPriorityNote" class="placement__note">{{ placementPriorityNote }}</p>
+                    <p v-if="placementCeiling" class="placement__note" data-testid="max-fill-ceiling">{{ t('report.maxFillCeiling') }}</p>
+                </section>
                 <!-- Bloc de tête « quoi commander » : le format et le nombre de
                      tôles en gros, les aires dans UNE seule unité, la chute
                      une seule fois (la densité vit dans l'en-tête du volet). -->
@@ -537,6 +571,7 @@ const emit = defineEmits([
 
 const t = (...a) => props.d.t(...a)
 const fmtPercent = (...a) => props.d.fmtPercent(...a)
+const fmtNumber = (...a) => props.d.fmtNumber(...a)
 const fmtArea = (...a) => props.d.fmtArea(...a)
 const fmtLength = (...a) => props.d.fmtLength(...a)
 const fmtLengthValue = (...a) => props.d.fmtLengthValue(...a)
@@ -559,8 +594,10 @@ const activeReport = computed(() => props.d.activeReport)
 const activeReportOffcut = computed(() => props.d.activeReportOffcut)
 // E4-a : décompte blocs/pièces du rapport (« N blocs (M pièces) »).
 const blocksInfo = computed(() => props.d.activeReport?.blocks ?? null)
-// Remplissage maximum : phrases du résultat ([] sans fiche cochée).
-const maxFillLines = computed(() => props.d.maxFillLines || [])
+const placementRows = computed(() => props.d.placementRows || [])
+const placementBatches = computed(() => props.d.placementBatches)
+const placementPriorityNote = computed(() => props.d.placementPriorityNote)
+const placementCeiling = computed(() => props.d.placementCeiling)
 const activeOffcut = computed(() => props.d.activeOffcut)
 const activeAltSeed = computed(() => props.d.activeAltSeed)
 const densityPct = computed(() => props.d.densityPct)
@@ -1134,6 +1171,101 @@ defineExpose({ reportEl })
         font-size: var(--fs-12);
         color: var(--label-tertiary);
         font-variant-numeric: tabular-nums;
+    }
+}
+
+.placement {
+    margin-bottom: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--separator-secondary);
+
+    &__heading {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 2px var(--sp-2);
+        margin-bottom: var(--sp-1);
+        font-size: var(--fs-12);
+
+        h3 {
+            margin: 0;
+            font-size: var(--fs-14);
+            color: var(--label-primary);
+        }
+    }
+
+    &__table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: var(--fs-13);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+
+        th,
+        td {
+            padding: var(--sp-1) var(--sp-2) var(--sp-1) 0;
+            text-align: start;
+            vertical-align: top;
+        }
+
+        th:last-child,
+        td:last-child {
+            padding-inline-end: 0;
+            text-align: end;
+        }
+
+        th:last-child,
+        td:last-child strong {
+            white-space: nowrap;
+        }
+
+        thead th {
+            font-size: var(--fs-12);
+            font-weight: 600;
+            border-bottom: 1px solid var(--separator-secondary);
+        }
+
+        tbody tr + tr > * {
+            border-top: 1px solid var(--fill-tertiary);
+        }
+
+        tbody th,
+        strong {
+            color: var(--label-primary);
+        }
+    }
+
+    &__identity {
+        display: flex;
+        align-items: baseline;
+        gap: var(--sp-1);
+    }
+
+    &__swatch {
+        flex: 0 0 0.75em;
+        height: 0.75em;
+        border: 1px solid var(--placement-color);
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--placement-color) 35%, var(--background-primary));
+    }
+
+    &__detail,
+    &__note {
+        font-size: var(--fs-12);
+        color: var(--label-secondary);
+    }
+
+    &__detail {
+        display: block;
+    }
+
+    &__note {
+        margin: var(--sp-1) 0 0;
+    }
+
+    &__missing strong {
+        color: var(--warn);
     }
 }
 

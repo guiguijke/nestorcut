@@ -3,7 +3,7 @@
  * disent. Module PUR, sans import : il sert au navigateur (finalisation, dans un worker),
  * à l'écran du résultat, au rapport, au texte copié, au CSV et au PDF.
  *
- * `report.maxFill` = { exact, lots, fiches: [{ slug, proportion, posees, enPlus }],
+ * `report.maxFill` = { exact, lots, fiches: [{ slug, proportion, posees, enPlus, priority? }],
  *   fixes: [{ slug, demandees, posees, manquantes }], unplaced, ceilingHit?, fixedIncomplete?, topUp? }.
  *  - lots : le plus petit des « posées ÷ proportion » des pièces cochées, arrondi par défaut ;
  *  - enPlus : pièces posées au-delà des lots (hors proportion) ;
@@ -65,6 +65,8 @@ export function maxFillCounts({ layouts, parts, maxFill, fixedIncomplete = false
     if (!ticked.length) return null
     const counts = placedById(layouts)
     const tickedIds = new Set(ticked.flatMap((f) => (f.partIds || []).map(String)))
+    const recordsPriority = ticked.length > 1 && !maxFill.exact
+    const tracksCompleteCopies = !maxFill.exact && ticked.some((card) => card.priority > 0)
 
     let lots = Infinity
     const fiches = ticked.map((f) => {
@@ -76,8 +78,11 @@ export function maxFillCounts({ layouts, parts, maxFill, fixedIncomplete = false
             posees += n
             lots = Math.min(lots, Math.floor(n / proportion))
         }
-        return { slug: f.slug, proportion, posees, enPlus: 0, _ids: ids.length,
-            ...(!maxFill.exact && ticked.some(card => card.priority > 0) ? { completeCopies: completeCardCopies(counts, ids) } : {}) }
+        return {
+            slug: f.slug, proportion, posees, enPlus: 0, _ids: ids.length,
+            ...(recordsPriority ? { priority: Number.isSafeInteger(f.priority) && f.priority > 0 ? f.priority : null } : {}),
+            ...(tracksCompleteCopies ? { completeCopies: completeCardCopies(counts, ids) } : {}),
+        }
     })
     if (!Number.isFinite(lots)) lots = 0
     for (const f of fiches) {

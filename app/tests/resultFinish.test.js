@@ -109,6 +109,8 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
     const KEYS = [
         'live.maxFillSearch', 'live.maxFillTopUp', 'report.maxFillTitle', 'report.lots.one', 'report.lots.other',
         'report.lotsExtra', 'report.maxFillSingle', 'report.fixedPlaced', 'report.maxFillCeiling', 'report.text.maxFill', 'reportPdf.fig.lots',
+        ...['title', 'part', 'mode', 'placed', 'fixed', 'placedOf', 'ranked', 'extra', 'single', 'exact', 'oldPriority']
+            .map((key) => `report.placement.${key}`),
     ]
     it.each(LOCALES.map((l) => l.code || l))('les clés existent dans %s', (code) => {
         for (const k of KEYS) expect(DICTS[code][k], `${code}:${k}`).toBeTruthy()
@@ -150,8 +152,8 @@ describe('remplissage maximum : textes et branchements du lot 4', () => {
         expect(modal).toContain('maxFillLines')
         expect(modal).toContain("t('report.text.maxFill'")
         const report = read('../components/ResultReport.vue')
-        expect(report).toContain('maxFillLines')
-        expect(report).toContain('data-testid="badge-max-fill"')
+        expect(report).toContain('placementRows')
+        expect(report).toContain('data-testid="report-placement"')
         const live = read('../components/LiveNestingView.vue')
         expect(live).toContain('livePartialText')
         expect(live).toContain('liveMaxFillText')

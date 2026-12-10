@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPartRefs, cutStats, labelPoint, parseSheetSvg, ringsBox, svgTextFromDataUri } from '~~/app/utils/sheetSvgReport'
+import { buildPartRefs, cutStats, labelPoint, parseSheetSvg, previewPartColors, ringsBox, svgTextFromDataUri } from '~~/app/utils/sheetSvgReport'
 
 // SVG au format de svg.rs (build_colored_sheet_svg) + éléments ajoutés par
 // withSheetShapeSvg pour une tôle importée (contour, zone interdite : sans transform).
@@ -65,6 +65,17 @@ describe('parseSheetSvg', () => {
     it('chemin avec commande non gérée : pièce ignorée, le reste lu', () => {
         const s = '<svg width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0 C1 1 2 2 3 3Z" transform="translate(0 0)"/><path d="M0 0 1 0 1 1Z" transform="translate(0 10) scale(1 -1) rotate(0)"/></svg>'
         expect(parseSheetSvg(s).parts).toHaveLength(1)
+    })
+})
+
+describe('previewPartColors', () => {
+    it('associe les couleurs aux fiches dans l’ordre des pièces, hors contour et zones interdites', () => {
+        expect(previewPartColors([SVG], [['A', 'B']])).toEqual(new Map([['A', '#2563EB'], ['B', '#16A34A']]))
+    })
+
+    it('écarte les listes non alignées et les fiches multicolores même sur plusieurs tôles', () => {
+        expect(previewPartColors([SVG], [['A']])).toEqual(new Map())
+        expect(previewPartColors([SVG, SVG], [['A', 'B'], ['C', 'A']]).get('A')).toBeNull()
     })
 })
 
