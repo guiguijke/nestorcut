@@ -1,4 +1,6 @@
 <script setup lang="ts">
+    import { stripeWebhookStatus } from '../utils/stripeWebhookStatus'
+
     definePageMeta({ middleware: ['admin-auth'] })
 
     const { data, pending } = await useFetch('/api/payments', {
@@ -31,15 +33,18 @@
         return tier === 'privacy' ? 'bg-blue/15 text-blue' : 'bg-marine-700 text-ink-300'
     }
 
-    // Webhook health: green < 1h, amber < 24h, red beyond (or never received).
-    const webhookBadge = computed(() => {
-        const d = health.value?.lastWebhook?.receivedAt
-        if (!d) return { text: 'Aucun webhook reçu', cls: 'bg-err/15 text-err' }
-        const h = (Date.now() - new Date(d).getTime()) / 3600000
-        if (h < 1) return { text: 'Webhooks OK', cls: 'bg-ok/15 text-ok' }
-        if (h < 24) return { text: 'Webhook ancien', cls: 'bg-warn/15 text-warn' }
-        return { text: 'Webhooks arrêtés ?', cls: 'bg-err/15 text-err' }
-    })
+    const webhookBadges = {
+        unconfigured: { text: 'Stripe non configuré', cls: 'bg-warn/15 text-warn' },
+        unavailable: { text: 'Vérification indisponible', cls: 'bg-warn/15 text-warn' },
+        quiet: { text: 'Aucun événement Stripe plus récent', cls: 'bg-marine-700 text-ink-300' },
+        'no-event': { text: 'Aucun événement à comparer', cls: 'bg-marine-700 text-ink-300' },
+        received: { text: 'Dernier événement Stripe reçu', cls: 'bg-ok/15 text-ok' },
+        waiting: { text: 'Événement Stripe en attente de confirmation', cls: 'bg-marine-700 text-ink-300' },
+        review: { text: 'Événement Stripe à vérifier', cls: 'bg-warn/15 text-warn' },
+    }
+    const webhookBadge = computed(() =>
+        health.value ? webhookBadges[stripeWebhookStatus(health.value)] : webhookBadges.unavailable
+    )
     const balances = computed(() => {
         const list = health.value?.stripe?.balance
         if (!Array.isArray(list)) return []
@@ -87,13 +92,13 @@
                             <template v-if="health.lastWebhook">
                                 {{ health.lastWebhook.type }} · {{ fmtAge(health.lastWebhook.receivedAt) }}
                             </template>
-                            <template v-else>jamais (endpoint config ?)</template>
+                            <template v-else>Aucune réception enregistrée</template>
                         </div>
                     </div>
                     <div>
                         <div class="text-ink-400">Dernier événement côté Stripe</div>
                         <div class="text-ink-200">
-                            <template v-if="health.stripe?.error"><span class="text-err">Stripe injoignable : {{ health.stripe.error }}</span></template>
+                            <template v-if="health.stripe?.error"><span class="text-warn">{{ health.stripe.error }}</span></template>
                             <template v-else-if="health.stripe?.lastEvent">
                                 {{ health.stripe.lastEvent.type }} · {{ fmtAge(health.stripe.lastEvent.created) }}
                             </template>
@@ -103,7 +108,8 @@
                     <div>
                         <div class="text-ink-400">Solde du compte</div>
                         <div class="text-ink-200">
-                            <template v-if="balances.length">
+                            <template v-if="health.stripe?.balanceUnavailable">Solde Stripe indisponible</template>
+                            <template v-else-if="balances.length">
                                 <span
                                     v-for="b in balances"
                                     :key="b.label"

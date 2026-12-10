@@ -5,9 +5,7 @@ import { STRIPE_API_VERSION } from '../../utils/stripe'
 // Stripe health panel data.
 //
 //   1. LOCAL heartbeat: the main app's webhook upserts stripe_status
-//      .last_webhook on every VERIFIED event — this is the "are webhooks
-//      actually reaching us" signal (the endpoint being configured in Stripe
-//      is not enough).
+//      .last_webhook on every verified request, before processing.
 //   2. LIVE Stripe views: last events seen by Stripe and the account balance,
 //      for cross-checking when the heartbeat looks stale.
 //
@@ -19,9 +17,8 @@ import { STRIPE_API_VERSION } from '../../utils/stripe'
 // Failures against the Stripe API degrade gracefully (error string) so the
 // page still renders with the local heartbeat.
 
-// Event types the main app's webhook handles. The heartbeat only moves for
-// these, so the « last Stripe event » must be compared among them only
-// (otherwise e.g. customer.created, never sent to us, looks like a stopped feed).
+// Compare Stripe activity only for events handled by the app. A successful
+// signature alone does not establish that the business handler completed.
 const WEBHOOK_EVENT_TYPES = [
     'checkout.session.completed',
     'checkout.session.expired',
@@ -81,31 +78,30 @@ export default defineEventHandler(async (event) => {
     const key = useRuntimeConfig().stripeSecretKey as string
     let stripe: any = null
     if (key) {
-        try {
-            const auth = { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_API_VERSION } as Record<string, string>
-            // Stripe list filter: types[]=… (repeated key, not a comma list).
-            const eventsQuery = new URLSearchParams({ limit: '8' })
-            for (const t of WEBHOOK_EVENT_TYPES) eventsQuery.append('types[]', t)
-            const [events, balance] = await Promise.all([
-                $fetch(`https://api.stripe.com/v1/events?${eventsQuery}`, { headers: auth }),
-                $fetch('https://api.stripe.com/v1/balance', { headers: auth }),
-            ])
-            // Defensive: keep only handled types even if the server-side filter is ignored.
-            const lastEvent = (events?.data || []).find((e: any) => WEBHOOK_EVENT_TYPES.includes(e.type))
-            stripe = {
-                lastEvent: lastEvent
-                    ? {
-                          type: lastEvent.type,
-                          created: new Date(lastEvent.created * 1000),
-                      }
-                    : null,
-                balance: [
-                    ...(balance?.available || []).map((b: any) => ({ ...b, pending: false })),
-                    ...(balance?.pending || []).map((b: any) => ({ ...b, pending: true })),
-                ],
-            }
-        } catch (err: any) {
-            stripe = { error: String(err?.message || err) }
+        const headers = { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_API_VERSION }
+        // Stripe list filter: types[]=… (repeated key, not a comma list).
+        const eventsQuery = new URLSearchParams({ limit: '8' })
+        for (const t of WEBHOOK_EVENT_TYPES) eventsQuery.append('types[]', t)
+        type Balance = { currency: string; amount: number }
+        const [events, balance] = await Promise.allSettled([
+            $fetch<{ data: Array<{ id: string; type: string; created: number }> }>(
+                `https://api.stripe.com/v1/events?${eventsQuery}`, { headers },
+            ),
+            $fetch<{ available: Balance[]; pending: Balance[] }>('https://api.stripe.com/v1/balance', { headers }),
+        ])
+        const lastEvent = events.status === 'fulfilled'
+            ? events.value.data.find((event) => WEBHOOK_EVENT_TYPES.includes(event.type))
+            : null
+        stripe = {
+            lastEvent: lastEvent
+                ? { id: lastEvent.id, type: lastEvent.type, created: new Date(lastEvent.created * 1000) }
+                : null,
+            error: events.status === 'rejected' ? 'Événements Stripe indisponibles' : null,
+            balanceUnavailable: balance.status === 'rejected',
+            balance: balance.status === 'fulfilled' ? [
+                ...balance.value.available.map((entry) => ({ ...entry, pending: false })),
+                ...balance.value.pending.map((entry) => ({ ...entry, pending: true })),
+            ] : [],
         }
     }
 
