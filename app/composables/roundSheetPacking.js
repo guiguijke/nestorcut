@@ -44,6 +44,8 @@ function relax(disks, radius, gap, edge, steps = 650) {
     return false
 }
 
+export { relax as relaxDiskCentres }
+
 function largestPocket(disks, radius) {
     let best = -Infinity, bx = 0, by = 0
     function sample(x, y) {

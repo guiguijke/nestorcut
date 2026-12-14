@@ -51,7 +51,8 @@
  */
 import { deriveSeed, dirBiases, effectiveWalks, liveSheets } from './localPool.js'
 import { directionClearance, packBlockRows } from './blockRowPacking.js'
-import { addCircleSurplus, addMissingFixedCircle, canRepairFixedCircles, MAX_REPAIR_DISKS, roundSheetCandidate } from './circleTopUp.js'
+import { addCircleSurplus, addMissingFixedCircle, canRepairFixedCircles, MAX_REPAIR_DISKS, relaxedDiskLayout, roundSheetCandidate } from './circleTopUp.js'
+import { MAX_RELAXATION_DISKS } from './diskRelaxation.js'
 import { comparePriorityScores, completeCardCopies, priorityScore } from '../utils/maxFillReport.js'
 import { adaptivePlateauPatienceSec } from '../utils/plateauPatience.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
@@ -1348,6 +1349,17 @@ function preferRows(ctx, rows, other) {
 
 async function repairDirectionOutcome(ctx, st, ordinary, deadline) {
     const { payload, plan } = ctx
+    // Compare after the ordinary surplus pass, keeping that placement on a tie.
+    // The complete candidate is already available even if the probe budget ran out.
+    if (ctx.relaxedLayout) {
+        const alt = { bias: st.bias, seed: st.dirSeed.toString(), layout_count: 1, solution: { layouts: [ctx.relaxedLayout] } }
+        const lots = lotsOf(placedCounts(alt), plan)
+        if (ordinary.fixedIncomplete || lots > lotsOf(placedCounts(ordinary.alt), plan)) {
+            noteBest(ctx, st, alt, lots)
+            st.log.push({ stage: 'roundSheet', lots, pieces: placedTotal(alt) })
+            ordinary = addCircularSurplus(ctx, deliverOf(st, alt, { status: 'none' }))
+        }
+    }
     const bestLots = ordinary.fixedIncomplete ? 0 : lotsOf(placedCounts(ordinary.alt), plan)
     const target = bestLots + 1
     const maxLots = Math.min(plan.maxLots, Math.floor((MAX_REPAIR_DISKS - plan.fixedTotal) / plan.ratioSum))
@@ -1404,6 +1416,19 @@ async function repairDirectionOutcome(ctx, st, ordinary, deadline) {
         if (repaired) return repaired
     }
     return ordinary
+}
+
+// Try a bounded number of complete lots before the ordinary search can spend
+// the whole budget. A miss at one size does not rule out a smaller layout.
+async function relaxedFillCandidate(ctx, shouldStop) {
+    const { plan, payload } = ctx
+    if (!ctx.fixedRepair || plan.directions.length !== 1 || !(payload.requestedSpace > 0)) return null
+    const upper = Math.min(plan.nUb, plan.maxLots, Math.floor((MAX_RELAXATION_DISKS - plan.fixedTotal) / plan.ratioSum))
+    for (let n = upper; n > 0 && upper - n < MAX_FILL_MAX_TRIALS && !shouldStop(); n--) {
+        const layout = await relaxedDiskLayout(payload, trialDemands(plan, n), shouldStop)
+        if (layout) return layout
+    }
+    return null
 }
 
 /** Un parcours 3i pour un sens. Rend la proposition du sens, ou null (échec, annulation, temps). */
@@ -1710,7 +1735,9 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
     // Keep an ordinary first search available even if the optional geometry
     // search spends its allowance and produces no feasible alternative.
     const firstSearchMs = 1000 * Math.max(2, budgets.step1 ?? MAX_FILL_BUDGETS.step1)
-    ctx.roundLayout = await roundSheetCandidate(payload, plan, () => stopped(ctx) || remainingMs(ctx) <= firstSearchMs)
+    const endGeometrySearch = () => stopped(ctx) || remainingMs(ctx) <= firstSearchMs
+    if (plan.ranked) ctx.roundLayout = await roundSheetCandidate(payload, plan, endGeometrySearch)
+    else ctx.relaxedLayout = await relaxedFillCandidate(ctx, endGeometrySearch)
     ctx.constructiveFeasible = Boolean(ctx.roundLayout)
     const bases = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
     const outcomes = stopped(ctx) ? bases : bases.map(outcome => addCircularSurplus(ctx, outcome))

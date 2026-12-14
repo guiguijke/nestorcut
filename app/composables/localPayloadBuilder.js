@@ -97,6 +97,7 @@ import { edgeShiftMm } from '~~/app/utils/spacingParams.js'
 // Remplissage maximum : proportion valable, borne d'aire (modules purs).
 import { isValidRatio } from '~~/app/utils/maxFill.js'
 import { maxFillAreaBound, netInflatedArea } from '~~/app/utils/maxFillBound.js'
+import { MAX_RELAXATION_DISKS } from './diskRelaxation.js'
 // Patience du plateau : fichier sans dépendance, lu aussi par les sous-calculs
 // du remplissage maximum. Réexportée ici (les tests et les appelants d'avant).
 import { adaptivePlateauPatienceSec } from '~~/app/utils/plateauPatience.js'
@@ -2176,6 +2177,21 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         ...(it.block ? { block: it.block, blockParts: it.blockParts } : {}),
     }))
 
+    // Both disk searches need the DXF circle, not a radius inferred from the polygon.
+    const fixedDiskJob = !maxFillOn && hasShaped && !hasUnlimited && totalStock === 1
+        && requestedSpace > 0 && totalRequestedCount <= MAX_RELAXATION_DISKS
+        && directions?.length === 1 && nAlternatives === 1 && inputItems.length > 1
+    let circles = null
+    if ((fixedDiskJob || maxFillOn) && spacingGeometry && !maxFillExact && !meta && !blocks.length) {
+        const fileBySlug = new Map(activeFiles.map(f => [f.slug, f]))
+        const active = inputItems.filter(it => it.count > 0)
+        const entries = active.map(it => {
+            const c = solidSourceCircle(it, fileBySlug.get(it.file_slug), spacingGeometry.entityIndex)
+            return c && [it.id, { id: it.id, x: c.c[0], y: c.c[1], r: c.r, rotation: it.rotations?.[0] ?? 0 }]
+        })
+        if (entries.length && entries.every(Boolean)) circles = Object.fromEntries(entries)
+    }
+
     // Remplissage maximum : borne d'aire N_ub et ce dont l'orchestrateur a besoin.
     let maxFill = null
     if (maxFillOn) {
@@ -2231,16 +2247,6 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             const it = inputItems.find((x) => x.id === oldId)
             if (it) closedOuterById[String(newId)] = it.coords.map((p) => [p[0], p[1]])
         }
-        let circles = null
-        if (spacingGeometry && !maxFillExact && !meta && !blocks.length) {
-            const fileBySlug = new Map(activeFiles.map(f => [f.slug, f]))
-            const active = inputItems.filter(it => it.count > 0)
-            const entries = active.map(it => {
-                const c = solidSourceCircle(it, fileBySlug.get(it.file_slug), spacingGeometry.entityIndex)
-                return c && [it.id, { id: it.id, x: c.c[0], y: c.c[1], r: c.r, rotation: it.rotations?.[0] ?? 0 }]
-            })
-            if (entries.length && entries.every(Boolean)) circles = Object.fromEntries(entries)
-        }
         maxFill = {
             exact: maxFillExact,
             nUb,
@@ -2275,6 +2281,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         // Réserve encore nécessaire à 0 mm, pour le levier d'un résultat partiel.
         ...(zeroSpacingMargin > 0 ? { zeroSpacingMargin } : {}),
         ...(touchingCircleLayouts ? { touchingCircleLayouts } : {}),
+        ...(fixedDiskJob && circles ? { fixedCircles: circles } : {}),
         parts,
         // V15 (vérif 2026-09-04) : containerMapBack à la RACINE du payload
         // (dans `instance` il était hashé dans le seed ET envoyé au wasm).

@@ -1,5 +1,6 @@
 import { diskBoundary, sheetClearance } from '../utils/diskBoundary.js'
 import { packCircleGridAndRing } from './roundSheetPacking.js'
+import { MAX_RELAXATION_DISKS, packDisks } from './diskRelaxation.js'
 
 // Find empty disks on already opened sheets. At a sampled point the signed
 // clearance is 1-Lipschitz. Adding the half-diagonal bounds every centre in
@@ -81,7 +82,7 @@ export async function roundSheetCandidate(payload, plan, shouldStop = () => fals
         || plan.fiches.some(f => f.itemIds.length !== 1) || plan.blocks?.length || shouldStop()) return null
     const stock = roundStock(payload)
     if (!stock) return null
-    const { bin, shift, gap, edge, sheet, cx, cy, radius } = stock
+    const { gap, edge, radius } = stock
     const [[coreId, count]] = plan.fixed
     const [rim, filler] = plan.fiches.map(f => shapes[f.itemIds[0]]).sort((a, b) => b?.r - a?.r)
     const core = shapes[coreId]
@@ -92,18 +93,46 @@ export async function roundSheetCandidate(payload, plan, shouldStop = () => fals
         minRim: plan.propById.get(rim.id), minFiller: plan.propById.get(filler.id), shouldStop })
     if (!disks) return null
     for (const [id, ratio] of plan.propById) if (disks.filter(d => d.id === id).length < ratio) return null
-    const placed = []
-    for (const [i, d] of disks.entries()) {
-        const x = cx + d.x, y = cy + d.y
-        if (sheetClearance(sheet, x, y) - d.r < edge + EXPORT_ALLOWANCE_MM) return null
-        for (let j = 0; j < i; j++) {
-            const p = disks[j]
-            if (Math.hypot(d.x - p.x, d.y - p.y) - p.r - d.r < gap + EXPORT_ALLOWANCE_MM) return null
-        }
+    return diskLayout(stock, shapes, disks)
+}
+
+function diskLayout(stock, shapes, disks) {
+    const { bin, shift, cx, cy } = stock
+    const absolute = disks.map(d => ({ id: d.id, x: cx + d.x, y: cy + d.y, r: shapes[d.id].r }))
+    if (!validDisks(stock, absolute, EXPORT_ALLOWANCE_MM)) return null
+    const placed = absolute.map(d => {
         const c = shapes[d.id], [dx, dy] = rotatedCentre(c, c.rotation)
-        placed.push({ item_id: c.id, transformation: { rotation: c.rotation, translation: [x - dx - shift, y - dy - shift] } })
-    }
+        return { item_id: c.id, transformation: { rotation: c.rotation, translation: [d.x - dx - shift, d.y - dy - shift] } }
+    })
     return { container_id: bin.id, placed_items: placed }
+}
+
+// Solve a complete demand in the real sheet frame. A failed search is never a
+// proof of infeasibility: the ordinary engine remains available to both modes.
+export async function relaxedDiskLayout(payload, demands, shouldStop) {
+    const shapes = payload.fixedCircles ?? payload.maxFill?.circles
+    if (!shapes || !(payload.requestedSpace > 0) || payload.engineConfig?.biases?.length !== 1) return null
+    const stock = roundStock(payload)
+    if (!stock || !circularOutline(stock.sheet)) return null
+    const copies = []
+    for (const [id, count] of demands) {
+        if (!Number.isSafeInteger(count) || count < 0 || count > MAX_RELAXATION_DISKS - copies.length) return null
+        if (!count) continue
+        const c = shapes[id]
+        if (!c || c.id !== id || ![c.x, c.y, c.r, c.rotation].every(Number.isFinite) || c.r <= 0) return null
+        for (let j = 0; j < count; j++) copies.push(c)
+    }
+    if (!copies.some(c => c.r !== copies[0].r)) return null
+    // The polygon report deducts the curve reserve both between pieces and
+    // at the sheet edge. Keep it even though the disks themselves are exact.
+    const gap = Math.max(stock.gap, payload.engineConfig.min_item_separation ?? 0)
+    const edge = stock.edge + (gap - stock.gap)
+    const points = await packDisks({
+        radii: copies.map(c => c.r), radius: stock.radius - edge - 2 * EXPORT_ALLOWANCE_MM,
+        gap: gap + 2 * EXPORT_ALLOWANCE_MM, shouldStop,
+    })
+    if (!points || points.length !== copies.length || shouldStop()) return null
+    return diskLayout({ ...stock, gap, edge }, shapes, points.map((p, i) => ({ id: copies[i].id, x: p.x, y: p.y })))
 }
 
 // This repair is quadratic per projection sweep. Larger layouts keep their

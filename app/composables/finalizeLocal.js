@@ -371,7 +371,7 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
                 const physicalFrameKnown = !payload.edgeShift || (Number.isFinite(requestedEdge) && requestedEdge >= 0
                     && Array.isArray(frame?.outer) && Array.isArray(frame.inner))
                 const certified = art.containers.length === 1 && physicalFrameKnown && !reserves.size
-                    && hasOnlyCertifiedDisks(container, payload.maxFill?.circles, partsById, entityIndex)
+                    && hasOnlyCertifiedDisks(container, payload.maxFill?.circles ?? payload.fixedCircles, partsById, entityIndex)
                 const circles = art.containers.map((c) => placedCircularParts(c, partsById, entityIndex, circleShapes, reserves,
                     exactLayout || certified))
                 art.report.verify = applyCircleVerification(art.report.verify, circles, requestedSpace)

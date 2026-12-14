@@ -124,12 +124,13 @@ describe('écart physique d’une tôle de disques pleins', () => {
         expect(artifacts.alternatives[0].report).toMatchObject({ spacingOk: true, smallestGapMm: 0.102, minDistToOutlineMm: 10 })
     })
 
-    it('mesure les positions finales dans le repère du DXF et conserve le repli sans contour physique', async () => {
+    it.each(['maxFill', 'fixed'])('mesure les positions finales du DXF en mode %s et garde le repli sans contour physique', async mode => {
         const { geoComputeReport } = await import('../composables/geometryClient')
         async function finalize(sheetFrames) {
             geoComputeReport.mockResolvedValueOnce({ per_sheet: [], totals: null,
                 verify: { ...conservative, smallestGapMm: 0.503, edgeOk: true, edgeGapMm: 0.002 } })
             const engineOuter = [[0, 0], [101, 0], [101, 101], [0, 101], [0, 0]]
+            const circles = { 0: { id: 0, x: 0, y: 0, r: 10, rotation: 0 } }
             const payload = {
                 problem: 'bpp', requestedSpace: 0.5, requestedEdge: 0, edgeShift: -0.5, sheetFrames,
                 engineConfig: { min_item_separation: 0.605 },
@@ -137,7 +138,7 @@ describe('écart physique d’une tôle de disques pleins', () => {
                     items: [{ id: 0, demand: 2 }] },
                 parts: [{ id: 0, file_slug: 'r', handles: ['A'], coords: ring(0, 0, 10), count: 2 }],
                 shapedSheets: [{ id: 0, usableAreaMm2: 10000 }],
-                maxFill: { circles: { 0: { id: 0, x: 0, y: 0, r: 10, rotation: 0 } } },
+                ...(mode === 'maxFill' ? { maxFill: { circles } } : { fixedCircles: circles }),
             }
             const placed = [10.502, 31.005].map(x => ({ item_id: 0, transformation: { rotation: 0, translation: [x, 20.5] } }))
             const artifacts = await assembleBrowserArtifacts({ result: { problem: 'bpp',

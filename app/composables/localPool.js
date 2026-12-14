@@ -43,6 +43,7 @@ import { prepareOfflineReport } from './reportTemplate'
 
 import { engineSendOf, withSwappedCutoff } from '../utils/sheetHull'
 import { compareStockScores, mergeRuns, preferStockRuns, runScorer, walkInstance } from '../utils/sheetStock'
+import { relaxedDiskLayout } from './circleTopUp.js'
 
 // ---------------------------------------------------------------------------
 // derive_seed — miroir BigInt EXACT de spp.rs (splitmix64-style, wrapping
@@ -405,6 +406,23 @@ export function resolvePoolShape({ localConfig, payload, walks, concurrency } = 
     return { walks: n, concurrency: Math.min(conc, n) }
 }
 
+// Keep the ordinary directional search whenever it completes the order.
+// Only replace a partial result with a verified placement of every copy.
+async function completeFixedDisks(jobSlug, payload, outcome, demand) {
+    const alts = outcome.result?.alternatives
+    if (!outcome.ok || alts?.length !== 1 || !placedInAlt(alts[0]) || placedInAlt(alts[0]) >= demand) return outcome
+    const demands = new Map(payload.instance.items.map(it => [it.id, it.demand]))
+    const deadline = performance.now() + 1000
+    const layout = await relaxedDiskLayout(payload, demands, () => isPoolCancelled(jobSlug) || performance.now() >= deadline)
+    if (isPoolCancelled(jobSlug)) return { ok: false, error: 'cancelled' }
+    if (!layout) return outcome
+    const alt = {
+        bias: payload.engineConfig.biases[0], structural: true, selfContained: true,
+        solution: { layouts: [layout] },
+    }
+    return { ...outcome, result: { ...outcome.result, alternatives: [alt] } }
+}
+
 export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
     // Job déjà annulé (marque de cancelPool) : aucun worker ne démarre.
     if (isPoolCancelled(jobSlug)) return Promise.resolve({ ok: false, error: 'cancelled' })
@@ -431,8 +449,8 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
     // (budget + plateau), puis le merge groupe par classe.
     const multiBias = classesInPlay.length > 1 && Math.min(n, classesInPlay.length) > 1
 
-    return new Promise((resolve) => {
-        const demand = (payload?.instance?.items || []).reduce((n, it) => n + (Number(it.demand) || 0), 0)
+    const demand = (payload?.instance?.items || []).reduce((n, it) => n + (Number(it.demand) || 0), 0)
+    const result = new Promise((resolve) => {
         const pool = {
             slots: [],
             settled: false,
@@ -498,6 +516,9 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
         // Tous les spawns ont pu échouer synchronement.
         checkAllSettled(jobSlug, pool, payload)
     })
+    return payload.fixedCircles && !payload.maxFill && !payload.maxFillRun
+        ? result.then(outcome => completeFixedDisks(jobSlug, payload, outcome, demand))
+        : result
 }
 
 function pumpQueue(jobSlug, pool, payload, masterSeed) {
