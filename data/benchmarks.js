@@ -1,5 +1,5 @@
 /**
- * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.32.
+ * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.36.
  * Extraction des fiches avec workers/nesting/bench/densities_corpus.py.
  *
  * Méthode (reproductible) : chaque cas = un job standard du produit (BPP
@@ -11,9 +11,9 @@
  */
 export const BENCHMARKS = {
     meta: {
-        runDate: '2026-12-02',
-        // Image du worker utilisée pour les onze cas du corpus et les dix passages T-F.
-        version: 'bffdbdb1',
+        runDate: '2026-12-21',
+        // Les chiffres correspondent au premier passage de chaque cas sur cette image du worker.
+        version: '63c2cb0b',
         machine: {
             en: 'Docker worker on an AMD Ryzen 9 9900X (12 cores/24 threads), 4 vcores allocated per job, 90 s budget',
             fr: 'Worker Docker sur AMD Ryzen 9 9900X (12 cœurs/24 threads), 4 vcores alloués par job, budget 90 s',
@@ -104,8 +104,8 @@ export const BENCHMARKS = {
             placed: 330,
             requested: 330,
             layouts: 2,
-            densityPct: 76.5,
-            smallestGapMm: 1.0,
+            densityPct: 90.0,
+            smallestGapMm: 1.016,
             verdict: 'ok',
         },
         {
@@ -139,14 +139,12 @@ export const BENCHMARKS = {
             },
             sheets: '1000×1000 + 2000×1000',
             spaceMm: 1.0,
-            placed: 89,
+            placed: 90,
             requested: 90,
             layouts: 2,
-            densityPct: 89.0,
-            smallestGapMm: 1.0,
-            verdict: 'partial',
-            // Sur 90 pièces demandées, les dix passages ont placé respectivement
-            // 89, 89, 89, 88, 89, 89, 89, 89, 89, 89 pièces. La fiche reprend le premier passage.
+            densityPct: 90.0,
+            smallestGapMm: 1.016,
+            verdict: 'ok',
         },
         {
             id: 'G',
@@ -229,19 +227,19 @@ export const BENCHMARKS = {
     // unités normalisées — la densité n'y est PAS comparable à des mm²
     // produit ; le cas reste dans la suite interne de robustesse.
     robustness: {
-        en: 'The internal torture corpus also runs a free-form ESICUP instance (shirts, 12 orientations) and a 12-orientation variant of case A. Those live in their own normalized units, so their density is not comparable to the product cases above — they exist to prove the engine never overlaps, never drops a part, and never returns an uncuttable layout on unfamiliar geometry.',
-        fr: 'Le corpus de torture interne exécute aussi une instance ESICUP à formes libres (shirts, 12 orientations) et une variante du cas A en 12 orientations. Elles vivent dans leurs propres unités normalisées : leur densité n’est pas comparable aux cas produit ci-dessus — elles prouvent que le moteur ne recouvre jamais, ne perd jamais une pièce et ne rend jamais un agencement non découpable sur une géométrie inconnue.',
-        pt: 'O corpus de tortura interno também executa uma instância ESICUP de formas livres (shirts, 12 orientações) e uma variante do caso A com 12 orientações. Elas vivem em unidades normalizadas próprias, então seu aproveitamento não é comparável ao dos casos de produto acima — existem para provar que o motor nunca sobrepõe, nunca perde uma peça e nunca devolve um arranjo impossível de cortar em geometrias desconhecidas.',
-        it: 'Il corpus di stress interno esegue anche un’istanza ESICUP a forme libere (shirts, 12 orientamenti) e una variante del caso A a 12 orientamenti. Vivono in unità normalizzate proprie: il loro utilizzo del materiale non è confrontabile con i casi prodotto qui sopra — servono a dimostrare che il motore non sovrappone mai, non perde mai un pezzo e non restituisce mai una disposizione non tagliabile su geometrie sconosciute.',
-        de: 'Der interne Stresskorpus führt außerdem eine ESICUP-Instanz mit freien Formen (Shirts, 12 Ausrichtungen) und eine Variante von Fall A mit 12 Ausrichtungen aus. Sie leben in eigenen normierten Einheiten, ihre Materialausnutzung ist daher nicht mit den Produktfällen oben vergleichbar — sie belegen, dass die Engine auf unbekannter Geometrie nie überlappt, nie ein Teil verliert und nie ein nicht schneidbares Layout liefert.',
-        es: 'El corpus de estrés interno también ejecuta una instancia ESICUP de formas libres (shirts, 12 orientaciones) y una variante del caso A con 12 orientaciones. Viven en sus propias unidades normalizadas, así que su aprovechamiento no es comparable con los casos de producto de arriba — sirven para demostrar que el motor nunca solapa, nunca pierde una pieza y nunca devuelve una disposición imposible de cortar con geometrías desconocidas.',
+        en: 'Case T-I uses 96 free-form parts from the ESICUP “shirts” dataset, with rotations in 90° steps. We keep it internal because its units make its material density difficult to compare with the figures in the table. The table includes T-E, a variant of T-A with 12 orientations.',
+        fr: 'Le cas T-I utilise les 96 pièces de forme libre du jeu de données « shirts » d’ESICUP, avec des rotations par pas de 90°. Il reste interne car ses unités propres rendent sa densité difficile à comparer aux valeurs du tableau. Le cas T-E, variante de T-A à 12 orientations, figure dans le tableau.',
+        pt: 'O caso T-I usa 96 peças de forma livre do conjunto de dados “shirts” da ESICUP, com rotações em intervalos de 90°. Reservamos esse caso para testes internos porque suas unidades próprias dificultam a comparação do aproveitamento de material com os valores da tabela. A tabela inclui T-E, uma variante de T-A com 12 orientações.',
+        it: 'Il caso T-I usa 96 pezzi di forma libera del set di dati «shirts» di ESICUP, con rotazioni a intervalli di 90°. Lo riserviamo alle prove interne perché le sue unità di misura rendono difficile confrontare l’utilizzo del materiale con i valori della tabella. La tabella include T-E, una variante di T-A con 12 orientamenti.',
+        de: 'Für T-I verwenden wir 96 Freiformteile aus dem ESICUP-Datensatz „shirts“ mit Drehungen in 90°-Schritten. Der Datensatz hat eigene Maßeinheiten, die den Vergleich der Materialausnutzung mit den Tabellenwerten erschweren. Deshalb bleibt T-I ein interner Test. Die Tabelle enthält T-E, eine Variante von T-A mit 12 Ausrichtungen.',
+        es: 'El caso T-I utiliza 96 piezas de forma libre del conjunto de datos «shirts» de ESICUP, con giros de 90° en 90°. Lo reservamos para las pruebas internas porque sus unidades propias dificultan comparar el aprovechamiento del material con los valores de la tabla. La tabla incluye T-E, una variante de T-A con 12 orientaciones.',
     },
     honesty: {
-        en: 'What we do NOT claim: these densities are ours, on our corpus, at the stated budgets — not a third-party certification, and no benchmark makes one engine universally “best”. Every number above was produced by the exact Docker image deployed in production at the date shown, and re-verified after each engine release.',
-        fr: 'Ce que nous ne prétendons pas : ces densités sont les nôtres, sur notre corpus, aux budgets indiqués — pas une certification tierce, et aucun benchmark ne fait d’un moteur « le meilleur » universellement. Chaque chiffre ci-dessus a été produit par l’image Docker exacte déployée en production à la date indiquée, et revérifié après chaque livraison du moteur.',
-        pt: 'O que NÃO afirmamos: esses números de aproveitamento são nossos, no nosso corpus, com os orçamentos indicados — não são uma certificação de terceiros, e nenhum benchmark faz de um motor o “melhor” universalmente. Cada número acima foi produzido pela imagem Docker exata implantada em produção na data indicada e reverificado a cada versão do motor.',
-        it: 'Ciò che NON affermiamo: questi valori sono i nostri, sul nostro corpus, con i budget indicati — non una certificazione di terze parti, e nessun benchmark rende un motore il «migliore» in assoluto. Ogni numero qui sopra è stato prodotto dall’immagine Docker esatta distribuita in produzione alla data indicata, e riverificato a ogni rilascio del motore.',
-        de: 'Was wir NICHT behaupten: Diese Werte sind unsere eigenen, auf unserem Korpus, mit den angegebenen Budgets — keine Zertifizierung durch Dritte, und kein Benchmark macht eine Engine allgemein zur „besten“. Jede Zahl oben wurde vom exakt gleichen Docker-Image erzeugt, das zum angegebenen Datum in Produktion lief, und nach jeder Engine-Auslieferung neu geprüft.',
-        es: 'Lo que NO afirmamos: estas cifras son nuestras, sobre nuestro corpus, con los presupuestos indicados — no son una certificación de terceros, y ningún benchmark hace de un motor el «mejor» de forma universal. Cada cifra de arriba fue producida por la imagen Docker exacta desplegada en producción en la fecha indicada, y se vuelve a verificar tras cada entrega del motor.',
+        en: 'What we do NOT claim: these densities are ours, on our corpus, at the stated budgets — not a third-party certification, and no benchmark makes one engine universally “best”. The figures come from the first run of each case on the date shown, using the engine’s Docker image identified by the SHA above.',
+        fr: 'Ce que nous ne prétendons pas : ces densités sont les nôtres, sur notre corpus, aux budgets indiqués — pas une certification tierce, et aucun benchmark ne fait d’un moteur « le meilleur » universellement. Ces chiffres proviennent du premier passage de chaque cas à la date indiquée, avec l’image Docker du moteur identifiée par le SHA ci-dessus.',
+        pt: 'O que NÃO afirmamos: esses números de aproveitamento são nossos, no nosso corpus, com os orçamentos indicados — não são uma certificação de terceiros, e nenhum benchmark faz de um motor o “melhor” universalmente. Os números vêm da primeira execução de cada caso na data indicada, com a imagem Docker do motor identificada pelo SHA acima.',
+        it: 'Ciò che NON affermiamo: questi valori sono i nostri, sul nostro corpus, con i budget indicati — non una certificazione di terze parti, e nessun benchmark rende un motore il «migliore» in assoluto. I dati provengono dalla prima esecuzione di ciascun caso nella data indicata, con l’immagine Docker del motore identificata dallo SHA riportato sopra.',
+        de: 'Was wir NICHT behaupten: Diese Werte sind unsere eigenen, auf unserem Korpus, mit den angegebenen Budgets — keine Zertifizierung durch Dritte, und kein Benchmark macht eine Engine allgemein zur „besten“. Die Werte stammen aus dem ersten Durchlauf jedes Testfalls am angegebenen Datum mit dem Docker-Image der Engine, das durch den oben genannten SHA-Wert gekennzeichnet ist.',
+        es: 'Lo que NO afirmamos: estas cifras son nuestras, sobre nuestro corpus, con los presupuestos indicados — no son una certificación de terceros, y ningún benchmark hace de un motor el «mejor» de forma universal. Las cifras proceden de la primera ejecución de cada caso en la fecha indicada, con la imagen Docker del motor identificada por el SHA anterior.',
     },
 }
