@@ -1,0 +1,29 @@
+{
+  "name": "T-F",
+  "items": [{
+    "id": 0,
+    "demand": 90,
+    "allowed_orientations": [0, 90, 180, 270],
+    "shape": {
+      "type": "simple_polygon",
+      "data": [[0, 0], [200, 0], [200, 150], [0, 150], [0, 0]]
+    }
+  }],
+  "bins": [{
+    "id": 0,
+    "cost": 1,
+    "stock": 1,
+    "shape": {
+      "type": "polygon",
+      "data": {"outer": [[0, 0], [1000, 0], [1000, 1000], [0, 1000], [0, 0]]}
+    }
+  }, {
+    "id": 1,
+    "cost": 2,
+    "stock": 1,
+    "shape": {
+      "type": "polygon",
+      "data": {"outer": [[0, 0], [2000, 0], [2000, 1000], [0, 1000], [0, 0]]}
+    }
+  }]
+}

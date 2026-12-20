@@ -3,6 +3,7 @@
 //! Replaces the lbf subprocess + Python racing + hole-relocation post-passes.
 
 pub mod constructive;
+mod rectangles;
 pub mod sa;
 
 use crate::config::EngineConfig;
@@ -279,6 +280,10 @@ pub fn run_bpp_mem(
             finish: None,
         })
         .collect();
+
+    // Compléter les commandes de rectangles avant la finition, comme dans
+    // le pool navigateur où cette dernière est différée jusqu'à la fusion.
+    rectangles::complete(&ext_instance, &mut exported, config, &started, sink);
 
     // Plan « dernière tôle » §3.1 / §8.3 : la tôle partielle des runs qui
     // seront EXPORTÉS est refaite en SPP de la même direction, avant la
@@ -1008,6 +1013,12 @@ fn plan_finish(
             })),
             min_pair_mm: Some(min_pair),
         });
+    }
+
+    // Pour les rectangles compatibles avec les rangées, la finition doit
+    // aussi respecter le jeu et le bord exacts après retour au repère BPP.
+    if rectangles::finish_loses_clearance(ext_instance, config, &placed) {
+        return keep("infeasible: rectangle clearance");
     }
 
     // 6. Le plan : poses re-mappées, à appliquer par `apply_finish`.

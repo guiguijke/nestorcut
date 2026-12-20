@@ -10,7 +10,7 @@ Z5 (vérif 2026-09-05) : verdicts ATTENDUS distincts —
   T-J (semé)  → « REFUS (attendu) » : le worker refuse en < 1 s
                (statut error + unfit.reason=capacity, Z2) ; via l'API le
                job n'existe même pas (422) ;
-  T-K, T-F    → « PARTIEL (attendu) » : stock serré, une solution
+  T-K         → « PARTIEL (attendu) » : stock serré, une solution
                partielle PROPRE (physique valide, unplaced explicite,
                leviers unfit.partial) est le comportement produit, pas
                un échec.
@@ -29,7 +29,7 @@ db = MongoClient(os.environ["MONGO_URI"]).get_default_database()
 
 # Z5 : outcome attendu par cas (défaut = complet).
 EXPECTED_REFUSED = {"J"}   # refus worker (semé) — jamais le moteur
-EXPECTED_PARTIAL = {"K", "F"}  # partiel propre attendu (stock serré)
+EXPECTED_PARTIAL = {"K"}  # partiel propre attendu (stock serré)
 
 
 def fiche(slug_prefix="bench-corpus-", since=None):
@@ -115,7 +115,7 @@ def fiche(slug_prefix="bench-corpus-", since=None):
             errors = pp.get("errors") or []
             # Plan 2026-09-05 + Z5 : une solution PARTIELLE propre (physique
             # valide, unplaced explicite) est un verdict OK — attendu sur
-            # stock serré (T-F, T-K à 2,4 mm) ; elle porte ses leviers
+            # stock serré (T-K à 2,4 mm) ; elle porte ses leviers
             # (unfit.partial) depuis Z3.
             unplaced = r.get("unplaced") or 0
             verdict_ok = (

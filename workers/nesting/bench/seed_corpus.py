@@ -115,7 +115,7 @@ def case_files(case):
         return ([
             {"slug": "longthin", "count": 30, "rotations": [0, 90],
              "parts": [{"coordinates": long_thin(), "holes": []}]},
-            {"slug": "small", "count": 300, "rotations": QUARTERS,
+            {"slug": "rect60x40", "count": 300, "rotations": QUARTERS,
              "parts": [{"coordinates": rect(60, 40), "holes": []}]},
         ], [{"width": 1000.0, "height": 1000.0, "count": 2}], (_all_space if _all_space is not None else 1.0),
         "pièces longues et fines 900×40 — une orientation dominante")

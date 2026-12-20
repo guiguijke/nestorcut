@@ -4,6 +4,38 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.36
+
+*FR*
+
+- Pour deux formats de rectangles de même hauteur, NestorCut peut placer les petites pièces en bout de rangée et dans les rangées libres. Une commande de 30 pièces de 900 × 40 mm et de 300 pièces de 60 × 40 mm, auparavant refusée, tient sur deux tôles de 1 000 × 1 000 mm avec 1 mm de jeu entre les pièces et au bord.
+- Pour une commande de rectangles tous identiques, si le premier placement est incomplet, NestorCut essaie de combiner les orientations autorisées sur les tôles déjà utilisées. Dans notre essai, les 90 pièces de 200 × 150 mm tiennent sur deux tôles avec 1 mm de jeu demandé.
+
+*EN*
+
+- For two sizes of rectangle with the same height, NestorCut can place smaller parts at the ends of rows and in empty rows. A previously rejected order of 30 parts measuring 900 × 40 mm and 300 measuring 60 × 40 mm fits on two 1,000 × 1,000 mm sheets with 1 mm clearance between parts and at the edges.
+- For orders consisting entirely of identical rectangles, if the first layout is incomplete, NestorCut tries mixing allowed orientations on the sheets already in use. In our test, all 90 pieces measuring 200 × 150 mm fit on two sheets with a requested clearance of 1 mm.
+
+*PT*
+
+- Para dois tamanhos de retângulo com a mesma altura, o NestorCut pode colocar as peças menores no fim das fileiras e nas fileiras livres. Um pedido antes recusado, com 30 peças de 900 × 40 mm e 300 de 60 × 40 mm, cabe em duas chapas de 1 000 × 1 000 mm com 1 mm de folga entre as peças e nas bordas.
+- Se um pedido só de retângulos idênticos ficar incompleto, o NestorCut tenta combinar as orientações permitidas nas chapas já usadas. No nosso teste, as 90 peças de 200 × 150 mm couberam em duas chapas com uma folga solicitada de 1 mm.
+
+*IT*
+
+- Per due formati di rettangoli della stessa altezza, NestorCut può disporre i pezzi più piccoli alla fine delle file e nelle file libere. Un ordine prima rifiutato, con 30 pezzi da 900 × 40 mm e 300 da 60 × 40 mm, entra in due lamiere da 1 000 × 1 000 mm con 1 mm di distanza tra i pezzi e dai bordi.
+- Se un ordine di soli rettangoli identici rimane incompleto, NestorCut prova a combinare gli orientamenti consentiti sulle lamiere già in uso. Nel nostro test, tutti i 90 pezzi da 200 × 150 mm sono entrati su due lamiere con una distanza richiesta di 1 mm.
+
+*DE*
+
+- Bei zwei Rechteckformaten gleicher Höhe kann NestorCut die kleineren Teile am Reihenende und in freien Reihen anordnen. Ein zuvor abgelehnter Auftrag mit 30 Teilen von 900 × 40 mm und 300 Teilen von 60 × 40 mm passt auf zwei Bleche von 1 000 × 1 000 mm mit 1 mm Abstand zwischen den Teilen und zum Rand.
+- Besteht ein Auftrag nur aus identischen Rechtecken und bleiben Teile übrig, versucht NestorCut, die zulässigen Ausrichtungen auf den bereits verwendeten Blechen zu kombinieren. Im Test passten alle 90 Teile mit den Maßen 200 × 150 mm bei einem vorgegebenen Abstand von 1 mm auf zwei Bleche.
+
+*ES*
+
+- Para dos tamaños de rectángulo de la misma altura, NestorCut puede colocar las piezas pequeñas al final de las filas y en las filas libres. Un pedido antes rechazado, con 30 piezas de 900 × 40 mm y 300 de 60 × 40 mm, cabe en dos chapas de 1 000 × 1 000 mm con 1 mm de separación entre piezas y respecto a los bordes.
+- Si un pedido compuesto solo por rectángulos idénticos queda incompleto, NestorCut intenta combinar las orientaciones permitidas en las chapas que ya se están usando. En nuestra prueba, las 90 piezas de 200 × 150 mm cupieron en dos chapas con una separación solicitada de 1 mm.
+
 ## V0.9.35
 
 *FR*

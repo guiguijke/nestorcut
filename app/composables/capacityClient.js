@@ -156,6 +156,14 @@ function bboxGridCapacity(part, width, height, space, edge = null) {
     return best
 }
 
+function orthogonalSizes(part, size) {
+    const angles = part.rotations?.length ? part.rotations : [0]
+    const sizes = []
+    if (angles.some(angle => angle % 180 === 0)) sizes.push(size)
+    if (angles.some(angle => Math.abs(angle % 180) === 90)) sizes.push([size[1], size[0]])
+    return sizes
+}
+
 // For a given row height, each part can independently take the shortest
 // permitted width that fits. The same proof applies to a column.
 function fitsOneLine(parts, sheets, space, edge) {
@@ -166,10 +174,7 @@ function fitsOneLine(parts, sheets, space, edge) {
         if (count <= 0) continue
         const size = boundsSize(part)
         if (!size || !size.every(v => Number.isFinite(v) && v > 0)) return false
-        const angles = part.rotations?.length ? part.rotations : [0]
-        const sizes = []
-        if (angles.some(angle => angle % 180 === 0)) sizes.push(size)
-        if (angles.some(angle => Math.abs(angle % 180) === 90)) sizes.push([size[1], size[0]])
+        const sizes = orthogonalSizes(part, size)
         if (!sizes.length) return false
         classes.push({ count, sizes })
         pieces += count
@@ -193,6 +198,59 @@ function fitsOneLine(parts, sheets, space, edge) {
         const w = sh.width - margins, h = sh.height - margins
         return fits(0, w, h) || fits(1, h, w)
     })
+}
+
+function rectangleSizes(part) {
+    const coords = part.coords ?? []
+    const last = coords.at(-1)
+    const closed = coords[0]?.[0] === last?.[0] && coords[0]?.[1] === last?.[1]
+    const corners = closed ? coords.slice(0, -1) : coords
+    if (corners.length !== 4 || new Set(corners.map(point => point.join(','))).size !== 4) return []
+    if (!corners.every(([x, y], i) => {
+        const [nx, ny] = corners[(i + 1) % 4]
+        return (x === nx) !== (y === ny)
+    })) return []
+    const size = boundsSize(part)
+    return size.every(v => Number.isFinite(v) && v > 0) ? orthogonalSizes(part, size) : []
+}
+
+// Mixed rows on identical stock. Fill the long rows first, then use their
+// tails and the free rows for the short pieces. Work only with row counts.
+function fitsMixedRows(parts, sheets, space, edge) {
+    if (sheets.length !== 1) return false
+    const classes = parts.filter(part => Math.trunc(Number(part.count) || 0) > 0)
+    if (classes.length !== 2) return false
+    const counts = classes.map(part => Math.trunc(Number(part.count) || 0))
+    const [first, second] = classes.map(rectangleSizes)
+    const [sheet] = sheets
+    const stock = Math.trunc(Number(sheet.count ?? 1))
+    const inset = 2 * (edge ?? space) - space
+    const width = Number(sheet.width) - inset
+    const height = Number(sheet.height) - inset
+    if (!(stock > 0 && width > 0 && height > 0) || ![stock, width, height].every(Number.isFinite)) return false
+
+    for (const [axis, length, breadth] of [[0, width, height], [1, height, width]]) {
+        for (const a of first) {
+            for (const b of second) {
+                if (a[1 - axis] !== b[1 - axis] || a[axis] === b[axis]) continue
+                const long = a[axis] > b[axis] ? 0 : 1
+                const longPitch = Math.max(a[axis], b[axis]) + space
+                const shortPitch = Math.min(a[axis], b[axis]) + space
+                const rows = stock * Math.floor(breadth / (a[1 - axis] + space))
+                const perRow = Math.floor(length / longPitch)
+                if (perRow < 1) continue
+                const full = Math.floor(counts[long] / perRow)
+                const remaining = counts[long] % perRow
+                const free = rows - full - Number(remaining > 0)
+                if (free < 0) continue
+                const capacity = full * Math.floor((length - perRow * longPitch) / shortPitch)
+                    + (remaining > 0 ? Math.floor((length - remaining * longPitch) / shortPitch) : 0)
+                    + free * Math.floor(length / shortPitch)
+                if (capacity >= counts[1 - long]) return true
+            }
+        }
+    }
+    return false
 }
 
 // Miroit _constructive_fit : une instance qui tient par construction en
@@ -337,7 +395,8 @@ export function capacityReport(parts, sheets, space, opts = {}) {
     const hasShaped = (sheets || []).some(isShapedFormat)
     const refused = hasShaped
         ? ratio > SHAPED_REFUSE_RATIO
-        : ratio > REFUSE_RATIO && !constructiveFit(parts, sheets, s, edge) && !fitsOneLine(parts, sheets, s, edge)
+        : ratio > REFUSE_RATIO && !constructiveFit(parts, sheets, s, edge)
+            && !fitsOneLine(parts, sheets, s, edge) && !fitsMixedRows(parts, sheets, s, edge)
     return {
         ratio: Math.round(ratio * 10000) / 10000,
         totalInflatedMm2: Math.round(totalInflated * 10) / 10,

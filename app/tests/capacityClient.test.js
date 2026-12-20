@@ -191,3 +191,37 @@ describe('capacityClient — tôle importée : le moteur tranche sous l\'aire to
         expect(ok.refused).toBe(false)
     })
 })
+
+describe('capacityClient — rangées mixtes sur deux tôles identiques', () => {
+    const rect = (w, h) => [[0, 0], [w, 0], [w, h], [0, h], [0, 0]]
+    const parts = [
+        { coords: rect(900, 40), count: 30, rotations: [0, 90] },
+        { coords: rect(60, 40), count: 300, rotations: [0, 90, 180, 270] },
+    ]
+    const sheet = { width: 1000, height: 1000, count: 2 }
+
+    it('admet T-D au-dessus du seuil lorsque les rangées mixtes tiennent', () => {
+        const result = capacityReport(parts, [sheet], 1, { edge: 1 })
+        expect(result.ratio).toBeGreaterThan(REFUSE_RATIO)
+        expect(result.refused).toBe(false)
+        expect(capacityReport([...parts].reverse(), [sheet], 1).refused).toBe(false)
+    })
+
+    it('rejette T-D si les rotations compatibles sont interdites', () => {
+        const turned = [parts[0], { ...parts[1], coords: rect(40, 60), rotations: [-90] }]
+        expect(capacityReport(turned, [sheet], 1).refused).toBe(false)
+        const locked = [{ ...parts[0], rotations: [90] }, { ...parts[1], rotations: [0, 180] }]
+        expect(capacityReport(locked, [sheet], 1).refused).toBe(true)
+    })
+
+    it('respecte le stock, le bord et l’espacement interne', () => {
+        expect(capacityReport(parts, [{ ...sheet, count: 1 }], 1).refused).toBe(true)
+        expect(capacityReport(parts, [sheet], 1, { edge: 10 }).refused).toBe(true)
+        expect(capacityReport(parts, [sheet], 2).refused).toBe(true)
+    })
+
+    it('ne traite pas une tôle importée comme un rectangle', () => {
+        const shaped = { ...sheet, usableAreaMm2: 850000, perimeterMm: 4000 }
+        expect(capacityReport(parts, [shaped], 1).refused).toBe(true)
+    })
+})

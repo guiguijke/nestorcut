@@ -188,3 +188,32 @@ class TestBboxGridCapacity:
         rect = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
         from core.capacity import _bbox_grid_capacity
         assert _bbox_grid_capacity({"coords": rect}, 25.0, 25.0, 0.0) == 4
+
+
+class TestMixedRows:
+    parts = [
+        {"coords": [[0, 0], [900, 0], [900, 40], [0, 40], [0, 0]],
+         "count": 30, "rotations": [0, 90]},
+        {"coords": [[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]],
+         "count": 300, "rotations": [0, 90, 180, 270]},
+    ]
+    sheet = {"width": 1000, "height": 1000, "count": 2}
+
+    def test_t_d_fits_above_refusal_ratio(self):
+        report = capacity_report(self.parts, [self.sheet], 1)
+        assert report["ratio"] > REFUSE_RATIO
+        assert not report["refused"]
+        assert not capacity_report(self.parts[::-1], [self.sheet], 1)["refused"]
+
+    def test_t_d_requires_compatible_orientations(self):
+        turned = [self.parts[0], dict(self.parts[1], rotations=[-90],
+                                      coords=[[0, 0], [40, 0], [40, 60], [0, 60]])]
+        assert not capacity_report(turned, [self.sheet], 1)["refused"]
+        locked = [dict(self.parts[0], rotations=[90]), dict(self.parts[1], rotations=[0, 180])]
+        assert capacity_report(locked, [self.sheet], 1)["refused"]
+
+    def test_stock_edge_and_internal_spacing(self):
+        assert capacity_report(self.parts, [dict(self.sheet, count=1)], 1)["refused"]
+        # A requested 10 mm edge with a 1 mm gap shrinks the engine sheet by 18 mm.
+        assert capacity_report(self.parts, [dict(self.sheet, width=982, height=982)], 1)["refused"]
+        assert capacity_report(self.parts, [self.sheet], 2)["refused"]

@@ -1,10 +1,10 @@
 // Runs the browser-target wasm artifact on a fixture and prints the canonical
 // SHA-256 of the alternatives (cross-target determinism lock).
-//   node workers/nesting/bench/wasm_canon_hash.mjs [fixture]
+//   node workers/nesting/bench/wasm_canon_hash.mjs [fixture] [--alternatives]
 // Fixture par défaut : b_demo. Les autres : e0_volute (SPP, repli du
 // gonflement robuste du lot E0), j7a_defaut (chemin par défaut d'un petit job,
 // par `merge_alternatives` — lot A) et j7a_limite (job à la limite de la bascule
-// J7-a, largeur initiale dans la fenêtre sans conteneur).
+// J7-a, largeur initiale dans la fenêtre sans conteneur), et t_f / t_d (BPP).
 import { existsSync, readFileSync } from 'node:fs';
 import init, { run_nesting, merge_alternatives } from '../../../public/engine/nest_wasm.js';
 
@@ -43,4 +43,7 @@ const altStr = out.alternatives.map((alt) => {
 }).join('\n');
 
 const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(altStr));
+if (process.argv.includes('--alternatives')) {
+  console.log(JSON.stringify(out.alternatives));
+}
 console.log([...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join(''));

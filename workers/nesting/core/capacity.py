@@ -144,6 +144,16 @@ def sheet_usable_area(width, height, space):
     return max(0.0, (float(width) - s) * (float(height) - s))
 
 
+def _orthogonal_sizes(part, size):
+    angles = part.get("rotations") or [0]
+    sizes = []
+    if any(angle % 180 == 0 for angle in angles):
+        sizes.append(size)
+    if any(angle % 180 == 90 for angle in angles):
+        sizes.append(size[::-1])
+    return sizes
+
+
 def _fits_one_line(parts, sheets, space):
     """Witness: one row or column of bounding boxes at allowed orientations."""
     classes = []
@@ -155,12 +165,7 @@ def _fits_one_line(parts, sheets, space):
         size = _bounds_size(part)
         if not size or not all(math.isfinite(v) and v > 0 for v in size):
             return False
-        angles = part.get("rotations") or [0]
-        sizes = []
-        if any(angle % 180 == 0 for angle in angles):
-            sizes.append(size)
-        if any(angle % 180 == 90 for angle in angles):
-            sizes.append((size[1], size[0]))
+        sizes = _orthogonal_sizes(part, size)
         if not sizes:
             return False
         classes.append((count, sizes))
@@ -183,6 +188,61 @@ def _fits_one_line(parts, sheets, space):
         height = float(sheet["height"]) - 2 * space
         if fits(0, width, height) or fits(1, height, width):
             return True
+    return False
+
+
+def _rectangle_sizes(part):
+    coords = part.get("coords") or []
+    corners = coords[:-1] if coords and coords[0] == coords[-1] else coords
+    if len(corners) != 4 or len({tuple(point) for point in corners}) != 4:
+        return []
+    for (x, y), (nx, ny) in zip(corners, corners[1:] + corners[:1]):
+        if (x == nx) == (y == ny):
+            return []
+    size = _bounds_size(part)
+    return _orthogonal_sizes(part, size) if all(math.isfinite(v) and v > 0 for v in size) else []
+
+
+def _fits_mixed_rows(parts, sheets, space):
+    """Witness on identical stock, by filling long rows, their tails and free rows."""
+    if len(sheets) != 1 or sheets[0].get("usableAreaMm2") is not None:
+        return False
+    classes = [part for part in parts if int(part.get("count") or 0) > 0]
+    if len(classes) != 2:
+        return False
+    counts = [int(part["count"]) for part in classes]
+    first, second = map(_rectangle_sizes, classes)
+    sheet = sheets[0]
+    stock = int(sheet.get("count") or 1)
+    # The worker already shifts sheet dimensions for an explicit edge distance.
+    width = float(sheet["width"]) - space
+    height = float(sheet["height"]) - space
+    if not all(math.isfinite(v) and v > 0 for v in (stock, width, height)):
+        return False
+
+    for axis, length, breadth in ((0, width, height), (1, height, width)):
+        for a in first:
+            for b in second:
+                if a[1 - axis] != b[1 - axis] or a[axis] == b[axis]:
+                    continue
+                long = 0 if a[axis] > b[axis] else 1
+                long_pitch = max(a[axis], b[axis]) + space
+                short_pitch = min(a[axis], b[axis]) + space
+                rows = stock * math.floor(breadth / (a[1 - axis] + space))
+                per_row = math.floor(length / long_pitch)
+                if per_row < 1:
+                    continue
+                full, remaining = divmod(counts[long], per_row)
+                free = rows - full - int(remaining > 0)
+                if free < 0:
+                    continue
+                capacity = (
+                    full * math.floor((length - per_row * long_pitch) / short_pitch)
+                    + (math.floor((length - remaining * long_pitch) / short_pitch) if remaining else 0)
+                    + free * math.floor(length / short_pitch)
+                )
+                if capacity >= counts[1 - long]:
+                    return True
     return False
 
 
@@ -257,7 +317,8 @@ def capacity_report(parts, sheets, space):
     # la refuse pas (carré 8×8 / tôle 12×12 / space 2 : ratio 0,99 mais
     # exactement une case).
     refused = (ratio > REFUSE_RATIO and not _constructive_fit(parts, sheets, s)
-               and not _fits_one_line(parts, sheets, s))
+               and not _fits_one_line(parts, sheets, s)
+               and not _fits_mixed_rows(parts, sheets, s))
 
     return {
         "ratio": round(ratio, 4),
