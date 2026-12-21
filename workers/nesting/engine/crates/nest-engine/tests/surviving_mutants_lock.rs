@@ -44,7 +44,6 @@ fn exige_livre(issue: Issue, attendu: usize) -> Option<f64> {
             largeur
         }
         Issue::Refuse(message) => panic!("livraison attendue, refus : {message}"),
-        autre => panic!("attendu : livré, obtenu {autre:?}"),
     }
 }
 
