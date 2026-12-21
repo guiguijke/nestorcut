@@ -355,8 +355,24 @@ mod tests {
 
     #[test]
     fn serial_candidates_keep_one_physical_worker_in_both_phases() {
-        for (qty, expected, samples) in [(63, 2, (20, 12, 2)), (64, 3, (16, 10, 1))] {
-            let instance = mixed_instance(qty);
+        let items: Vec<_> = (0..32).map(|id| {
+            let w = 10 + id;
+            serde_json::json!({
+                "id": id, "demand": 2,
+                "orientation": {"rotation":{"mode":"discrete","angles":[0,90]}},
+                "shape": {"type":"simple_polygon","data":[[0,0],[w,0],[w,20],[0,20]]}
+            })
+        }).collect();
+        let ext: ExtSPInstance = serde_json::from_value(serde_json::json!({
+            "name": "diverse", "strip_height": 100, "items": items
+        })).unwrap();
+        let importer = Importer::new(crate::config::DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let diverse = import_instance(&importer, &ext).unwrap();
+        for (instance, expected, samples) in [
+            (mixed_instance(63), 2, (20, 12, 2)),
+            (mixed_instance(64), 2, (20, 12, 2)),
+            (diverse, 3, (16, 10, 1)),
+        ] {
             let mut cfg = crate::config::DEFAULT_SPARROW_CONFIG;
             cfg.expl_cfg.separator_config.n_workers = 1;
             cfg.cmpr_cfg.separator_config.n_workers = 1;

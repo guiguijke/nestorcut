@@ -4,7 +4,7 @@ use crate::sample::search::SampleConfig;
 use crate::optimizer::compress::compression_phase;
 use crate::optimizer::explore::exploration_phase;
 use crate::optimizer::lbf::LBFBuilder;
-use crate::optimizer::separator::Separator;
+use crate::optimizer::separator::{Separator, SeparatorConfig};
 use crate::util::listener::{OptimizationPhase, ReportType, SolutionListener};
 use crate::util::terminator::Terminator;
 use jagua_rs::geometry::geo_enums::RotationRange;
@@ -42,6 +42,14 @@ fn item_count(instance: &SPInstance) -> usize {
     instance.items.iter().fold(0usize, |n, (_, qty)| n.saturating_add(*qty))
 }
 
+// On series, many permutations move interchangeable copies. Give both the
+// parallel and serial searches a chance to restart from a different layout
+// before one stagnant attempt consumes the remaining time.
+fn limit_stagnation(sep: &mut SeparatorConfig) {
+    sep.iter_no_imprv_limit = sep.iter_no_imprv_limit.min(50);
+    sep.strike_limit = sep.strike_limit.min(2);
+}
+
 fn configure_candidates(
     instance: &SPInstance,
     exploration: &mut ExplorationConfig,
@@ -65,8 +73,7 @@ fn configure_candidates(
                 n_focussed_samples: 12,
                 n_coord_descents: 2,
             };
-            sep.iter_no_imprv_limit = sep.iter_no_imprv_limit.min(50);
-            sep.strike_limit = 2;
+            limit_stagnation(sep);
         }
     }
     1
@@ -86,7 +93,7 @@ fn serial_candidates(
         return 1;
     }
     let n = item_count(instance);
-    let large = n >= 64;
+    let large = n >= 64 && n < 4 * instance.items.len();
     // Each extra candidate owns a triangular PairMatrix of CTEntry values.
     // Cap their combined footprint even on wasm32, before any allocation.
     const EXTRA_MATRIX_BYTES: usize = 32 * 1024 * 1024;
@@ -102,8 +109,12 @@ fn serial_candidates(
         n_coord_descents: if large { 1 } else { 2 },
     };
     exploration.shrink_step = 0.003;
-    exploration.separator_config.sample_config = samples;
-    compression.separator_config.sample_config = samples;
+    for sep in [&mut exploration.separator_config, &mut compression.separator_config] {
+        sep.sample_config = samples;
+        if n > instance.items.len() {
+            limit_stagnation(sep);
+        }
+    }
     if large && affordable >= 2 { 3 } else { 2 }
 }
 
@@ -242,7 +253,11 @@ mod tests {
     fn extra_pair_matrices_fit_the_shared_memory_budget() {
         let mut instance = series();
         for (qty, expected) in [(64, 3), (2047, 3), (2048, 2), (2895, 2), (2896, 1), (usize::MAX, 1)] {
-            instance.items[0].1 = qty - 1;
+            // Exercise the three-candidate policy up to its allocation cap.
+            // Only orientation and demand are consulted during configuration.
+            let types = qty.min(2896).div_ceil(2);
+            instance.items.resize(types, instance.items[1].clone());
+            instance.items[0].1 = qty - (types - 1);
             let mut cfg = DEFAULT_SPARROW_CONFIG;
             cfg.expl_cfg.separator_config.n_workers = 1;
             cfg.cmpr_cfg.separator_config.n_workers = 1;
@@ -254,6 +269,52 @@ mod tests {
         }
         instance.items[0].1 = usize::MAX;
         assert_eq!(item_count(&instance), usize::MAX);
+    }
+
+    #[test]
+    fn serial_series_balance_candidate_count_and_local_search() {
+        for (qty, types, candidates, descents) in [
+            (63, 20, 2, 2),
+            (64, 20, 3, 1),
+            (79, 20, 3, 1),
+            (80, 20, 2, 2),
+            (80, 5, 2, 2),
+        ] {
+            let mut instance = series();
+            instance.items.resize(types, instance.items[1].clone());
+            instance.items[0].1 = qty - (types - 1);
+            for workers in [1, 3] {
+                let mut cfg = DEFAULT_SPARROW_CONFIG;
+                cfg.expl_cfg.separator_config.n_workers = workers;
+                cfg.cmpr_cfg.separator_config.n_workers = workers;
+                let count = configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+                assert_eq!(count, if workers == 1 { candidates } else { 1 });
+                for sep in [cfg.expl_cfg.separator_config, cfg.cmpr_cfg.separator_config] {
+                    assert_eq!(sep.n_workers, workers);
+                    assert_eq!(sep.sample_config.n_coord_descents, if workers == 1 { descents } else { 2 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serial_series_caps_stagnation_but_not_single_copy_orders() {
+        let mut instance = series();
+        let mut cfg = DEFAULT_SPARROW_CONFIG;
+        cfg.expl_cfg.separator_config.n_workers = 1;
+        cfg.cmpr_cfg.separator_config.n_workers = 1;
+        cfg.cmpr_cfg.separator_config.iter_no_imprv_limit = 17;
+        cfg.cmpr_cfg.separator_config.strike_limit = 1;
+        let mut single = cfg;
+        assert_eq!(configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), 2);
+        let limits = |sep: SeparatorConfig| (sep.iter_no_imprv_limit, sep.strike_limit);
+        assert_eq!(limits(cfg.expl_cfg.separator_config), (50, 2));
+        assert_eq!(limits(cfg.cmpr_cfg.separator_config), (17, 1));
+
+        instance.items[0].1 = 1;
+        let before = limits(single.expl_cfg.separator_config);
+        configure_candidates(&instance, &mut single.expl_cfg, &mut single.cmpr_cfg);
+        assert_eq!(limits(single.expl_cfg.separator_config), before);
     }
 
     #[test]

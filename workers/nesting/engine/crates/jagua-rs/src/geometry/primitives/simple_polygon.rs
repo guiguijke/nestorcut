@@ -251,12 +251,19 @@ impl SPolygon {
             start: points[i],
             end: points[(i + 1) % points.len()],
         };
-        let are_neighboring_edges = |i, j| i + 1 == j || (i == 0 && j == points.len() - 1);
-
-        (0..points.len()).combinations(2).find_map(|pair| {
-            let (i, j) = (pair[0], pair[1]);
-            (!are_neighboring_edges(i, j) && edge(i).collides_with(&edge(j))).then_some((i, j))
-        })
+        // Same lexicographic order (and first reported pair) as combinations(2),
+        // without allocating a fresh Vec for every pair of edges. The closing
+        // edge is adjacent to edge 0 as well as to its predecessor.
+        for i in 0..points.len() {
+            let first = edge(i);
+            let end = if i == 0 { points.len() - 1 } else { points.len() };
+            for j in i + 2..end {
+                if first.collides_with(&edge(j)) {
+                    return Some((i, j));
+                }
+            }
+        }
+        None
     }
 
     /// Vertices in counterclockwise order, including after reflection.
@@ -478,5 +485,25 @@ impl TryFrom<Rect> for SPolygon {
     /// See [`SPolygon::try_from(&Rect)`](#impl-TryFrom%3C%26Rect%3E-for-SPolygon).
     fn try_from(r: Rect) -> Result<Self> {
         SPolygon::try_from(&r)
+    }
+}
+
+#[test]
+fn self_intersection_preserves_first_pair_for_every_point_order() {
+    let points = [
+        Point(0., 0.),
+        Point(4., 0.),
+        Point(5., 3.),
+        Point(2., 4.),
+        Point(0., 2.),
+    ];
+    let n = points.len();
+    for ring in points.into_iter().permutations(n) {
+        let edge = |i: usize| Edge { start: ring[i], end: ring[(i + 1) % n] };
+        let reference = (0..n).array_combinations().find_map(|[i, j]| {
+            (i + 1 != j && !(i == 0 && j == n - 1) && edge(i).collides_with(&edge(j)))
+                .then_some((i, j))
+        });
+        assert_eq!(SPolygon::find_self_intersection(&ring), reference);
     }
 }

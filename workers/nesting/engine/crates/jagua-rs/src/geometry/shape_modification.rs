@@ -119,7 +119,7 @@ pub fn simplify_shape(
             })
             .filter(|c| candidate_is_valid(&ref_points, c, &shape.bbox))
             .map(|c| (c, execute_candidate(&ref_points, c)))
-            .find(|(_, new_shape)| !has_short_edges(new_shape));
+            .find(|(_, new_shape)| !has_short_edges(new_shape, &shape.bbox));
 
         //if it is within the area change constraints, execute the candidate
         if let Some((best_candidate, new_shape)) = best_candidate {

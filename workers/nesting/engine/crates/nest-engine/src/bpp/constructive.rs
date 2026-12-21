@@ -4,11 +4,12 @@
 //! evaluation function of the simulated annealing loop (sa.rs) — it replaces
 //! both the lbf CLI subprocess and the Python racing tournament.
 
-use jagua_rs::collision_detection::hazards::filter::NoFilter;
+use jagua_rs::collision_detection::hazards::filter::HazardFilter;
+use jagua_rs::collision_detection::hazards::{BasicHazardEntity, HazKey};
 use jagua_rs::entities::Layout;
 use jagua_rs::geometry::DTransformation;
-use jagua_rs::geometry::geo_traits::TransformableFrom;
-use jagua_rs::geometry::primitives::{Rect, SPolygon};
+use jagua_rs::geometry::geo_traits::{Transformable, TransformableFrom};
+use jagua_rs::geometry::primitives::{Point, Rect, SPolygon};
 use jagua_rs::probs::bpp::entities::{
     BPInstance, BPLayoutType, BPPlacement, BPProblem, BPSolution,
 };
@@ -124,6 +125,144 @@ impl DirBias {
     }
 }
 
+/// These bounds are on the offset collision polygons, never the source
+/// outlines. A polygon contains its pole disk and fits inside a concentric
+/// disk through its furthest vertex. Both bounds also hold after rotation.
+struct StockBounds {
+    center: Point,
+    outside_sq: f32,
+    inside_sq: f32,
+    exterior: HazKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Probe {
+    Clear,
+    Reject,
+    Full,
+    Interior(HazKey),
+}
+
+impl HazardFilter<BasicHazardEntity> for Probe {
+    #[inline]
+    fn is_irrelevant(&self, key: HazKey, _: &BasicHazardEntity) -> bool {
+        matches!(self, Probe::Interior(exterior) if *exterior == key)
+    }
+}
+
+struct PoleBounds {
+    origin: Point,
+    stock: Option<StockBounds>,
+    blocked: Vec<(Point, f32, f32)>,
+    complete: bool,
+}
+
+impl PoleBounds {
+    fn new(layout: &Layout, shape: &SPolygon) -> Self {
+        let outer = layout.container().outer_cd();
+        let bbox = outer.bbox();
+        let pole = shape.poi();
+        // Keep a float-rounding band on both sides of any test. At large
+        // offsets, thin features then conservatively fall back to jagua.
+        let local = shape.bbox();
+        let scale = [
+            bbox.x_min, bbox.x_max, bbox.y_min, bbox.y_max, shape.diameter(),
+            local.x_min, local.x_max, local.y_min, local.y_max,
+        ]
+            .into_iter().map(f32::abs).fold(0.0, f32::max);
+        let margin = 32.0 * f32::EPSILON * scale;
+        let cover = if outer.n_vertices() > 4 { covering_radius(shape) } else { 0.0 };
+        let stock = if cover > 0.0 && margin < pole.radius {
+            layout.cde().haz_key(&BasicHazardEntity::Exterior).map(|exterior| {
+                let stock_pole = outer.poi();
+                let outside = (covering_radius(outer) - pole.radius + margin).max(0.0);
+                let inside = (stock_pole.radius - cover - margin).max(0.0);
+                StockBounds {
+                    center: stock_pole.center,
+                    outside_sq: outside * outside,
+                    inside_sq: inside * inside,
+                    exterior,
+                }
+            })
+        } else {
+            // jagua already has a constant-time rectangular exterior test.
+            None
+        };
+        // Bound the scan cost. For large layouts jagua's spatial index
+        // is preferable to a linear pass over all interior hazards.
+        let count = layout.placed_items().len();
+        let mut complete = count <= 64 && stock.is_some()
+            // Import allocates a quality record even for an empty level.
+            && layout.container().quality_zones().iter().flatten().all(|z| z.shapes_cd().is_empty())
+            && layout.cde().hazards_map().len() == count + 1;
+        let mut blocked = Vec::new();
+        if count <= 64 {
+            blocked.reserve(count);
+            for hazard in layout.cde().hazards() {
+                match hazard.entity() {
+                    BasicHazardEntity::Exterior => continue,
+                    BasicHazardEntity::PlacedItem { .. } => (),
+                    _ => {
+                        complete = false;
+                        continue;
+                    }
+                }
+                let placed = hazard.shape().poi();
+                let inner = (placed.radius + pole.radius - margin).max(0.0);
+                let outer = if complete { covering_radius(hazard.shape()) + cover + margin } else { 0.0 };
+                blocked.push((placed.center, inner * inner, outer * outer));
+            }
+        }
+        complete &= blocked.len() == count;
+        Self { origin: pole.center, stock, blocked, complete }
+    }
+
+    #[inline]
+    fn classify(&self, transform: &jagua_rs::geometry::Transformation) -> Probe {
+        if self.stock.is_none() && self.blocked.is_empty() {
+            return Probe::Full;
+        }
+        let center = self.origin.transform_clone(transform);
+        let mut query = Probe::Full;
+        if let Some(stock) = &self.stock {
+            let d2 = squared_distance(stock.center, center);
+            if d2 > stock.outside_sq {
+                // Part of the item's inscribed disk lies outside the stock.
+                return Probe::Reject;
+            }
+            if d2 < stock.inside_sq {
+                // Even the covering disk lies inside the stock pole.
+                // Interior hazards still need an independent check.
+                query = Probe::Interior(stock.exterior);
+            }
+        }
+        // Wholly inside the stock and strictly outside *every* covering
+        // disk is sufficient only when all interior hazards are accounted for.
+        let mut clear = self.complete && matches!(query, Probe::Interior(_));
+        for &(p, min_sq, max_sq) in &self.blocked {
+            let d2 = squared_distance(p, center);
+            if d2 < min_sq {
+                return Probe::Reject;
+            }
+            clear &= d2 > max_sq;
+        }
+        if clear { Probe::Clear } else { query }
+    }
+}
+
+fn covering_radius(shape: &SPolygon) -> f32 {
+    let center = shape.poi().center;
+    shape.vertices().iter().map(|&v| squared_distance(v, center))
+        .fold(0.0_f32, f32::max).sqrt()
+}
+
+#[inline]
+fn squared_distance(a: Point, b: Point) -> f32 {
+    let dx = a.0 - b.0;
+    let dy = a.1 - b.1;
+    dx * dx + dy * dy
+}
+
 /// Placement evaluator that primarily minimizes the MARGINAL GROWTH of the
 /// layout's used bbox (hole/pocket filling), with bottom-left as tie-break.
 /// Directly aligned with the SA's remnant objective: what does not grow the
@@ -132,6 +271,7 @@ pub struct HoleFillEvaluator<'a> {
     layout: &'a Layout,
     item: &'a jagua_rs::entities::Item,
     shape_buff: SPolygon,
+    pole_bounds: PoleBounds,
     used_bbox: Rect,
     used_area: f32,
     bias: DirBias,
@@ -157,10 +297,15 @@ impl<'a> HoleFillEvaluator<'a> {
             });
         let used_area = rect_area(&used_bbox);
         let bin_bbox = layout.container().outer_cd().bbox();
+        let mut shape_buff = item.shape_cd().as_ref().clone();
+        // The surrogate is queried on the original shape and transform.
+        // The second stage needs only transformed vertices, bbox and pole.
+        shape_buff.clear_surrogate();
         Self {
             layout,
             item,
-            shape_buff: item.shape_cd().as_ref().clone(),
+            shape_buff,
+            pole_bounds: PoleBounds::new(layout, item.shape_cd()),
             used_bbox,
             used_area,
             bias,
@@ -172,17 +317,18 @@ impl<'a> HoleFillEvaluator<'a> {
 }
 
 impl<'a> SampleEvaluator for HoleFillEvaluator<'a> {
-    fn evaluate_sample(&mut self, dt: DTransformation, _upper_bound: Option<SampleEval>) -> SampleEval {
+    fn evaluate_sample(&mut self, dt: DTransformation, upper_bound: Option<SampleEval>) -> SampleEval {
         self.n_evals += 1;
         let cde = self.layout.cde();
         let transf = dt.into();
-        if cde.detect_surrogate_collision(self.item.shape_cd().surrogate(), &transf, &NoFilter) {
+        let query = self.pole_bounds.classify(&transf);
+        if query == Probe::Reject {
+            return SampleEval::Invalid;
+        }
+        if query != Probe::Clear && cde.detect_surrogate_collision(self.item.shape_cd().surrogate(), &transf, &query) {
             return SampleEval::Invalid;
         }
         self.shape_buff.transform_from(self.item.shape_cd(), &transf);
-        if cde.detect_poly_collision(&self.shape_buff, &NoFilter) {
-            return SampleEval::Invalid;
-        }
         let b = self.shape_buff.bbox();
         let merged = merge_rect(&self.used_bbox, &b);
         let growth = (rect_area(&merged) - self.used_area).max(0.0);
@@ -196,9 +342,23 @@ impl<'a> SampleEvaluator for HoleFillEvaluator<'a> {
                 * self
                     .bias
                     .marginal_extent(&merged, &self.used_bbox, self.bin_w, self.bin_h);
-        SampleEval::Clear {
-            loss: growth * GROWTH_WEIGHT * steer + bottom_left,
+        let loss = growth * GROWTH_WEIGHT * steer + bottom_left;
+        if query != Probe::Clear {
+            // Sparrow keeps ties in coordinate descent, including approximate
+            // ones. Keep a band wider than two FPA comparisons (4 ULPs or
+            // EPSILON each): the pair is compared before its winner is
+            // compared with the incumbent. A strictly worse pair cannot move.
+            if let Some(SampleEval::Clear { loss: best }) = upper_bound {
+                let tolerance = 32.0 * f32::EPSILON * best.abs().max(1.0);
+                if loss > best + tolerance {
+                    return SampleEval::Invalid;
+                }
+            }
+            if cde.detect_poly_collision(&self.shape_buff, &query) {
+                return SampleEval::Invalid;
+            }
         }
+        SampleEval::Clear { loss }
     }
 
     fn n_evals(&self) -> usize {
@@ -431,6 +591,178 @@ mod tests {
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
         let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         import_instance(&importer, &ext).unwrap()
+    }
+
+    #[test]
+    fn pole_bounds_preserve_contacts_holes_zones_and_placed_parts() {
+        use jagua_rs::collision_detection::hazards::filter::NoFilter;
+        use jagua_rs::geometry::Transformation;
+
+        let wire: ExtBPInstance = serde_json::from_value(serde_json::json!({
+            "name": "polygon-stock",
+            "items": [{"id":0, "demand":2, "shape":{"type":"simple_polygon",
+                "data":[[-5,-5],[5,-5],[5,5],[-5,5]]}}],
+            "bins": [{
+                "id":0, "stock":1, "cost":1,
+                "shape":{"type":"polygon","data":{
+                    "outer":[[30,0],[70,0],[100,30],[100,70],[70,100],[30,100],[0,70],[0,30]],
+                    "inner":[[[48,48],[52,48],[52,52],[48,52]]]
+                }},
+                "zones":[{"quality":1,"shape":{"type":"simple_polygon",
+                    "data":[[68,48],[72,48],[72,52],[68,52]]}}]
+            }]
+        })).unwrap();
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let instance = import_instance(&importer, &wire).unwrap();
+        let item = instance.item(0);
+        let mut layout = Layout::new(instance.bins[0].container.clone());
+        layout.place_item(item, DTransformation::new(0.0, (25.0, 50.0)));
+        let mut eval = HoleFillEvaluator::new(&layout, item, DirBias::LeftFirst);
+        let classify = |x, y| eval.pole_bounds.classify(&Transformation::from_translation((x,y)));
+        assert_eq!(classify(25., 50.), Probe::Reject);
+        assert_eq!(classify(50., 95.), Probe::Full); // exact stock contact
+        assert_eq!(classify(0., 0.), Probe::Reject);
+        for x in [50., 70.] {
+            assert!(matches!(classify(x, 50.), Probe::Interior(_)));
+        }
+        // The hole and the quality zone lie deep inside the stock pole.
+        for x in [50., 70.] {
+            assert_eq!(eval.evaluate_sample(DTransformation::new(0., (x,50.)), None), SampleEval::Invalid);
+        }
+
+        // Include tangent, near-tangent and rotated placements. Compare the
+        // actual evaluator with jagua running every query without a filter.
+        let mut polygon = item.shape_cd().as_ref().clone();
+        for r in [0., 0.3, 1.2] {
+            for y in (0..=100).step_by(2) {
+                for x in (0..=100).step_by(2) {
+                    let dt = DTransformation::new(r, (x as f32, y as f32));
+                    let transform = Transformation::from(dt);
+                    polygon.transform_from(item.shape_cd(), &transform);
+                    let collision = layout.cde().detect_surrogate_collision(
+                        item.shape_cd().surrogate(), &transform, &NoFilter)
+                        || layout.cde().detect_poly_collision(&polygon, &NoFilter);
+                    let result = eval.evaluate_sample(dt, None);
+                    assert_eq!(result == SampleEval::Invalid, collision, "{r} ({x},{y})");
+                }
+            }
+        }
+        for x in [34.99999, 35., 35.00001] {
+            let dt = DTransformation::new(0., (x, 50.));
+            let transform = Transformation::from(dt);
+            assert_ne!(eval.pole_bounds.classify(&transform), Probe::Reject);
+            polygon.transform_from(item.shape_cd(), &transform);
+            assert_eq!(
+                eval.evaluate_sample(dt, None) == SampleEval::Invalid,
+                layout.cde().detect_poly_collision(&polygon, &NoFilter)
+            );
+        }
+    }
+
+    #[test]
+    fn pole_bounds_certify_only_strict_clearance_and_preserve_scores() {
+        use jagua_rs::collision_detection::hazards::filter::NoFilter;
+        use jagua_rs::geometry::Transformation;
+
+        // A far-away CAD origin must not change the test on the internal
+        // (centered and offset) polygon. Check the last obstacle as well.
+        let wire: ExtBPInstance = serde_json::from_value(serde_json::json!({
+            "name": "shifted-part",
+            "items": [{"id":0, "demand":3, "shape":{"type":"simple_polygon",
+                "data":[[999995,-1000005],[1000005,-1000005],
+                        [1000005,-999995],[999995,-999995]]}}],
+            "bins": [{"id":0, "stock":1, "cost":1,
+                "shape":{"type":"simple_polygon","data":[
+                    [30,0],[70,0],[100,30],[100,70],[70,100],[30,100],[0,70],[0,30]
+                ]}
+            }]
+        })).unwrap();
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let instance = import_instance(&importer, &wire).unwrap();
+        let item = instance.item(0);
+        let mut layout = Layout::new(instance.bins[0].container.clone());
+        for x in [25., 75.] {
+            layout.place_item(item, DTransformation::new(0., (x, 50.)));
+        }
+        // A caller supplying non-centered local coordinates must not get
+        // a clearance certificate when translation can erase the safety band.
+        let mut remote = item.shape_cd().as_ref().clone();
+        remote.transform(&Transformation::from_translation((2097152., -2097152.)));
+        let bounds = PoleBounds::new(&layout, &remote);
+        let back = Transformation::from_translation((50. - 2097152., 50. + 2097152.));
+        assert_eq!(bounds.classify(&back), Probe::Full);
+
+        let mut eval = HoleFillEvaluator::new(&layout, item, DirBias::LeftFirst);
+        let mut full = HoleFillEvaluator::new(&layout, item, DirBias::LeftFirst);
+        full.pole_bounds.stock = None;
+        full.pole_bounds.blocked.clear();
+        full.pole_bounds.complete = false;
+        let classify = |x, y| eval.pole_bounds.classify(&Transformation::from_translation((x, y)));
+        assert_eq!(classify(50., 50.), Probe::Clear);
+        assert_eq!(classify(75., 50.), Probe::Reject);
+        assert!(matches!(classify(65., 50.), Probe::Interior(_))); // edge contact
+        assert!(matches!(classify(65., 60.), Probe::Interior(_))); // covering disks tangent
+        assert_eq!(classify(50., 95.), Probe::Full);
+
+        let mut polygon = item.shape_cd().as_ref().clone();
+        for r in [0., 0.3, 1.2] {
+            for y in (0..=100).step_by(2) {
+                for x in (0..=100).map(|x| x as f32).chain([64.99999, 65.00001]) {
+                    let dt = DTransformation::new(r, (x, y as f32));
+                    let transform = Transformation::from(dt);
+                    polygon.transform_from(item.shape_cd(), &transform);
+                    let collision = layout.cde().detect_surrogate_collision(
+                        item.shape_cd().surrogate(), &transform, &NoFilter)
+                        || layout.cde().detect_poly_collision(&polygon, &NoFilter);
+                    let result = eval.evaluate_sample(dt, None);
+                    assert_eq!(result == SampleEval::Invalid, collision, "{r} ({x},{y})");
+                    assert_eq!(result, full.evaluate_sample(dt, None), "{r} ({x},{y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pole_bounds_upper_cutoff_preserves_ties_search_and_rng() {
+        struct Unbounded<'a>(HoleFillEvaluator<'a>);
+        impl SampleEvaluator for Unbounded<'_> {
+            fn evaluate_sample(&mut self, dt: DTransformation, _: Option<SampleEval>) -> SampleEval {
+                self.0.evaluate_sample(dt, None)
+            }
+
+            fn n_evals(&self) -> usize {
+                self.0.n_evals()
+            }
+        }
+
+        let instance = tiny_instance();
+        let item = instance.item(0);
+        let mut layout = Layout::new(instance.bins[0].container.clone());
+        layout.place_item(item, DTransformation::new(0., (95., 100.)));
+        let dt = DTransformation::new(0., (290., 300.));
+        let mut eval = HoleFillEvaluator::new(&layout, item, DirBias::Balanced);
+        let exact = eval.evaluate_sample(dt, None);
+        let SampleEval::Clear { loss } = exact else { panic!("clear reference placement") };
+        for ulps in [0, 1, 4, 8] {
+            let near = SampleEval::Clear { loss: f32::from_bits(loss.to_bits() - ulps) };
+            assert_eq!(eval.evaluate_sample(dt, Some(near)), exact);
+        }
+        let better = SampleEval::Clear { loss: loss / 2.0 };
+        assert_eq!(eval.evaluate_sample(dt, Some(better)), SampleEval::Invalid);
+
+        for bias in [DirBias::LeftFirst, DirBias::Balanced, DirBias::BottomFirst] {
+            for seed in 0..16 {
+                let mut a = Xoshiro256PlusPlus::seed_from_u64(seed);
+                let mut b = a.clone();
+                let bounded = HoleFillEvaluator::new(&layout, item, bias);
+                let full = Unbounded(HoleFillEvaluator::new(&layout, item, bias));
+                let host = pick_host(&layout, item);
+                let result = search_placement(&layout, item, host, bounded, SAMPLE_CFG, &mut a);
+                let reference = search_placement(&layout, item, host, full, SAMPLE_CFG, &mut b);
+                assert_eq!(result, reference);
+                assert_eq!(a.next_u64(), b.next_u64());
+            }
+        }
     }
 
     #[test]

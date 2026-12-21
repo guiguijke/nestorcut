@@ -322,7 +322,7 @@ pub fn run_bpp_mem(
     // pour le chemin natif ; le chemin navigateur a le sien dans
     // `merge_alternatives_json`, même fonction.
     let mouth = crate::mouth_guard::guard_bp_runs(&ext_instance, config, &mut exported);
-    refuse_if_nothing_placed(&ext_instance, config, &exported, sink)?;
+    check_unplaced(&ext_instance, config, &exported, sink, Some(instance))?;
     match merge_bp_runs(&source_instance, &exported, &biases, config.n_alternatives) {
         Ok(merged) => {
             sink(&format!(
@@ -372,6 +372,17 @@ pub fn refuse_if_nothing_placed(
     runs: &[BpRun],
     sink: &EventSink,
 ) -> Result<()> {
+    // The standalone merge only has the wire format.
+    check_unplaced(ext_instance, config, runs, sink, None)
+}
+
+fn check_unplaced(
+    ext_instance: &ExtBPInstance,
+    config: &EngineConfig,
+    runs: &[BpRun],
+    sink: &EventSink,
+    imported: Option<&jagua_rs::probs::bpp::entities::BPInstance>,
+) -> Result<()> {
     let demand: u64 = ext_instance.items.iter().map(|it| it.demand).sum();
     if demand == 0 || runs.is_empty() {
         return Ok(());
@@ -388,11 +399,23 @@ pub fn refuse_if_nothing_placed(
         .flat_map(|r| r.solution.layouts.iter())
         .flat_map(|l| l.placed_items.iter().map(|p| p.item_id))
         .collect();
-    let importer = crate::adapter::importer(config)?;
-    let Ok(instance) = crate::adapter::import_bp(&importer, ext_instance) else {
+    if ext_instance.items.iter().all(|it| it.demand == 0 || ever_placed.contains(&it.base.id)) {
         return Ok(());
+    }
+    // Probing an empty sheet only reads the instance. Reuse the exact
+    // offset shapes used for the search, including stock with cutouts.
+    let owned;
+    let instance = if let Some(instance) = imported {
+        instance
+    } else {
+        let importer = crate::adapter::importer(config)?;
+        let Ok(parsed) = crate::adapter::import_bp(&importer, ext_instance) else {
+            return Ok(());
+        };
+        owned = parsed;
+        &owned
     };
-    match constructive::first_item_fitting_no_empty_bin(&instance, DirBias::LeftFirst, |id| {
+    match constructive::first_item_fitting_no_empty_bin(instance, DirBias::LeftFirst, |id| {
         !ever_placed.contains(&instance.item(id).external_id())
     }) {
         Some(idx) => {

@@ -3,7 +3,7 @@ use std::fmt;
 use itertools::Itertools;
 
 use crate::geometry::geo_traits::DistanceTo;
-use crate::geometry::primitives::{Point, SPolygon};
+use crate::geometry::primitives::{Point, Rect, SPolygon};
 
 /// Removes every vertex that lies closer than [`SPolygon::MIN_EDGE_LENGTH_RATIO`] times the diameter
 /// of `points` to the previous kept vertex, including across the edge that closes the polygon.
@@ -50,13 +50,41 @@ pub(crate) fn remove_short_edges(points: &mut Vec<Point>) -> ShortEdgeRemoval {
 }
 
 /// Whether [`remove_short_edges`] would remove any vertex of `points`.
-pub(crate) fn has_short_edges(points: &[Point]) -> bool {
-    let min_length = min_edge_length(points);
-    let min_sq_length = min_length * min_length;
-    points
+/// All vertices must be inside `bounds`, as guaranteed by candidate_is_valid.
+pub(crate) fn has_short_edges(points: &[Point], bounds: &Rect) -> bool {
+    // The box diagonal bounds every candidate diameter. Most candidates have
+    // no edge near that threshold, so avoid rebuilding the convex hull and
+    // comparing every pair of its vertices after every simplification step.
+    let shortest_sq = points
         .iter()
         .circular_tuple_windows()
-        .any(|(a, b)| a.sq_distance_to(b) < min_sq_length)
+        .map(|(a, b)| a.sq_distance_to(b))
+        .fold(f32::INFINITY, f32::min);
+    let upper = SPolygon::MIN_EDGE_LENGTH_RATIO * bounds.diameter();
+    if shortest_sq >= upper * upper {
+        return false;
+    }
+    // The diagonal is only a bound. Keep the exact, strict test whenever
+    // the candidate might contain a short edge, including the closing edge.
+    let min_length = min_edge_length(points);
+    shortest_sq < min_length * min_length
+}
+
+#[test]
+fn bounded_short_edge_test_agrees_with_vertex_removal() {
+    // The candidate fits a loose box. An edge below the diagonal threshold
+    // may still be long enough to keep. Include the last-to-first edge.
+    let bounds = Rect::try_new(0.0, 0.0, 1000.0, 1000.0).unwrap();
+    for (length, expected) in [(0.0001, true), (0.002, false), (1.0, false)] {
+        let mut points = vec![
+            Point(0.0, 0.0),
+            Point(100.0, 0.0),
+            Point(0.0, 100.0),
+            Point(0.0, length),
+        ];
+        assert_eq!(has_short_edges(&points, &bounds), expected);
+        assert_eq!(!remove_short_edges(&mut points).removed.is_empty(), expected);
+    }
 }
 
 fn min_edge_length(points: &[Point]) -> f32 {

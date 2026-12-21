@@ -65,11 +65,13 @@ pub fn compute_pole(shape: &SPolygon, poles: &[Circle]) -> Result<Circle> {
     POI_TREE_DEPTHS
         .iter()
         .find_map(|&depth| search_pole(shape, poles, depth))
-        .ok_or(anyhow!(
-            "no pole found with up to {} levels of recursion. Please check the input shape: {:?}",
-            POI_TREE_DEPTHS[POI_TREE_DEPTHS.len() - 1],
-            shape.vertices
-        ))
+        .ok_or_else(|| {
+            anyhow!(
+                "no pole found with up to {} levels of recursion. Please check the input shape: {:?}",
+                POI_TREE_DEPTHS[POI_TREE_DEPTHS.len() - 1],
+                shape.vertices
+            )
+        })
 }
 
 /// Depths of the successive pole searches in [`compute_pole`].

@@ -195,7 +195,11 @@ impl Importer {
         //merge the container holes with quality == 0
         shapes_inferior_qzones[0].extend(holes);
 
-        //convert the shapes to inferior quality zones
+        // Fixed hazards use the full contour and its pole of inaccessibility
+        // for containment. Only moving items need additional screening poles.
+        // Keep a valid surrogate on every zone without changing item settings.
+        let mut zone_config = self.cde_config.item_surrogate_config;
+        zone_config.n_pole_limits.fill((1, 0.0));
         let quality_zones = shapes_inferior_qzones
             .into_iter()
             .enumerate()
@@ -209,7 +213,7 @@ impl Importer {
                         modify_config: self.shape_modify_config,
                     })
                     .collect_vec();
-                InferiorQualityZone::new(q, original_shapes, self.cde_config.item_surrogate_config)
+                InferiorQualityZone::new(q, original_shapes, zone_config)
             })
             .collect::<Result<Vec<InferiorQualityZone>>>()?;
 
@@ -337,5 +341,57 @@ struct CurrentItemGuard;
 impl Drop for CurrentItemGuard {
     fn drop(&mut self) {
         crate::geometry::shape_modification::set_current_item(None);
+    }
+}
+
+#[test]
+fn fixed_zone_screening_preserves_the_full_contour_and_pole() {
+    use crate::geometry::fail_fast::SPSurrogateConfig;
+    use crate::io::ext_repr::{ExtPolygon, ExtQualityZone};
+
+    let full = SPSurrogateConfig {
+        n_pole_limits: [(8, 0.0), (4, 0.8), (2, 0.9)],
+        ff_pole_area_ratio: 0.5,
+    };
+    let config = CDEConfig {
+        item_surrogate_config: full,
+    };
+    let stock = ExtContainer {
+        id: 0,
+        shape: ExtShape::Polygon(ExtPolygon {
+            outer: ExtSPolygon(vec![(0., 0.), (100., 0.), (100., 80.), (0., 80.)]),
+            inner: vec![ExtSPolygon(vec![
+                (10., 10.),
+                (42., 10.),
+                (42., 22.),
+                (10., 22.),
+            ])],
+        }),
+        zones: vec![ExtQualityZone {
+            quality: 1,
+            shape: ExtShape::Rectangle {
+                x_min: 55.,
+                y_min: 40.,
+                width: 24.,
+                height: 18.,
+            },
+        }],
+    };
+    for gap in [0.0, 2.0] {
+        let importer = Importer::new(config, Some(0.001), None)
+            .with_min_item_separation(gap)
+            .unwrap();
+        let sheet = importer.import_container(&stock).unwrap();
+        for q in [0, 1] {
+            let zone = sheet.quality_zones()[q].as_ref().unwrap();
+            let actual = &zone.shapes_cd()[0];
+            let mut reference = zone.shapes_orig()[0].convert_to_internal().unwrap();
+            reference.generate_surrogate(full).unwrap();
+            assert_eq!(actual.vertices(), reference.vertices());
+            assert_eq!(actual.poi(), reference.poi());
+            assert!(reference.surrogate().poles.len() > 1);
+            assert_eq!(actual.surrogate().poles.as_slice(), &[reference.poi()]);
+        }
+        assert_eq!(importer.cde_config.item_surrogate_config, full);
     }
 }

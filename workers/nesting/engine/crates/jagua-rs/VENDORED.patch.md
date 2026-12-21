@@ -4,7 +4,7 @@
 - [Sparrow b8ef033](https://github.com/JeroenGar/sparrow/tree/b8ef03312b7a195895f6c5332c6674dd78420ede), MIT.
 
 Les numéros des correctifs sont conservés pour retrouver leurs tests. Les
-chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf au point 6.
+chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6 et 13.
 
 1. `src/probs/{spp,bpp}/io/import.rs` parcourt les pièces et les tôles
    séquentiellement sur `wasm32`. Les trois parcours gardent Rayon en natif.
@@ -53,6 +53,9 @@ chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf au point 6.
    Dans `src/optimizer/lbf.rs`, si `fit_strip` échoue, LBF conserve la
    bande précédente uniquement si elle contient des placements et que
    le contrôle des collisions réussit. Les autres erreurs remontent.
+   Dans `src/optimizer/mod.rs`, une série discrète chronométrée utilise
+   les mêmes plafonds de stagnation sur un fil et en parallèle. Test
+   `serial_series_caps_stagnation_but_not_single_copy_orders`.
 7. Dans `src/probs/bpp/entities/solution.rs`, la densité d'une solution
    sans tôle vaut zéro pour éviter un NaN sérialisé en `null`.
 8. Les pièces sous la résolution locale du `f32` ont des protections
@@ -66,3 +69,24 @@ chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf au point 6.
      des concavités remontent à l'appelant.
    - **8b.** `SPolygon::clear_surrogate` supprime le substitut mis en
      cache avant les tests sur le contour complet.
+9. Dans `src/geometry/{shape_modification,short_edges}.rs`, la diagonale
+   de la boîte englobante majore le diamètre de chaque candidat admissible.
+   Si la plus petite arête atteint déjà le seuil calculé avec cette borne,
+   on évite le calcul quadratique du diamètre. Dans le doute, la vérification
+   d’origine reste exacte. Test `bounded_short_edge_test_agrees_with_vertex_removal`.
+10. Dans `src/geometry/fail_fast/pole.rs`, le message contenant tous les
+    sommets est construit uniquement si la recherche de pôle échoue.
+11. Dans `src/geometry/primitives/simple_polygon.rs`, la détection des
+    croisements conserve le même ordre de parcours et ignore les mêmes
+    voisins, sans allocation par paire d’arêtes. Test
+    `self_intersection_preserves_first_pair_for_every_point_order`.
+12. Dans `src/io/import.rs`, les obstacles fixes (trous et zones de qualité)
+    gardent leur contour complet et leur pôle d’inaccessibilité. Seules les
+    pièces mobiles génèrent les pôles supplémentaires de présélection.
+    Test `fixed_zone_screening_preserves_the_full_contour_and_pole`.
+13. Dans Sparrow, `src/optimizer/mod.rs` limite les essais sans progrès
+    sur les séries à rotations discrètes, y compris en mode séquentiel.
+    Sur un seul fil, à partir de 64 pièces, le troisième candidat est
+    réservé aux commandes de moins de quatre exemplaires par type en moyenne.
+    Les séries plus répétitives gardent deux descentes locales par candidat.
+    Le plafond de mémoire reste prioritaire.

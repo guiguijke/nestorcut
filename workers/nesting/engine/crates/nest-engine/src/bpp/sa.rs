@@ -214,6 +214,26 @@ pub fn anneal(
     stop_k: usize,
     stop_floor: usize,
     rng: &mut impl Rng,
+    on_improvement: impl FnMut(usize, &Cost, &BPSolution),
+    on_heartbeat: impl FnMut(usize, &Cost, &BPSolution),
+) -> SaReport {
+    anneal_with_cache::<1024>(
+        instance, n_samples, deadline, bias, initial_seq, plateau_patience,
+        max_iterations, stop_k, stop_floor, rng, on_improvement, on_heartbeat,
+    )
+}
+
+fn anneal_with_cache<const LIMIT: usize>(
+    instance: &BPInstance,
+    n_samples: usize,
+    deadline: Duration,
+    bias: DirBias,
+    initial_seq: Option<Vec<usize>>,
+    plateau_patience: Option<Duration>,
+    max_iterations: Option<usize>,
+    stop_k: usize,
+    stop_floor: usize,
+    rng: &mut impl Rng,
     mut on_improvement: impl FnMut(usize, &Cost, &BPSolution),
     mut on_heartbeat: impl FnMut(usize, &Cost, &BPSolution),
 ) -> SaReport {
@@ -270,6 +290,16 @@ pub fn anneal(
     // muet jusqu'au plateau. Un random-restart (rng dérivé du compteur)
     // conserve le multi-start ; le heartbeat continue de battre.
     let mut restarts = 0u64;
+    // Inside a walk the evaluation seed only depends on the order and
+    // restart. Record costs, never geometry, and compare the entire order.
+    // Keep storage bounded even for the multi-walk browser pool.
+    let mut costs = std::collections::BTreeMap::<Vec<usize>, Cost>::new();
+    let cache_limit = if LIMIT > 0 && seq.len() <= 64 && seq.windows(2).any(|p| p[0] != p[1]) {
+        costs.insert(seq.clone(), best_cost);
+        LIMIT
+    } else {
+        0
+    };
 
     loop {
         // Termination: fixed iteration count (deterministic mode) or deadline.
@@ -320,14 +350,21 @@ pub fn anneal(
             }
         };
 
-        let candidate = construct(
-            instance,
-            &seq,
-            n_samples,
-            bias,
-            &mut eval_rng(&seq, restarts),
-        );
-        let candidate_cost = cost_of(&candidate.solution, instance, candidate.unplaced);
+        // A restart uses a fresh random stream. A previously rejected cost
+        // that could still improve the incumbent also needs its actual plan.
+        let cached = costs.get(&seq).filter(|cost| {
+            restarts == 0 && cost.cmp_key() >= best_cost.cmp_key()
+        });
+        let (candidate_cost, candidate) = if let Some(cost) = cached {
+            (*cost, None)
+        } else {
+            let plan = construct(instance, &seq, n_samples, bias, &mut eval_rng(&seq, restarts));
+            let cost = cost_of(&plan.solution, instance, plan.unplaced);
+            if restarts == 0 && costs.len() < cache_limit {
+                costs.insert(seq.clone(), cost);
+            }
+            (cost, Some(plan.solution))
+        };
 
         // C8/X2 (vérif tour 4) : schedule PAR ITÉRATIONS calibré par la
         // taille d'instance — le temps mur rendait le MÊME job faisable ou
@@ -369,7 +406,7 @@ pub fn anneal(
             current_cost = candidate_cost;
             if candidate_cost.cmp_key() < best_cost.cmp_key() {
                 best_cost = candidate_cost;
-                best_solution = candidate.solution.clone();
+                best_solution = candidate.expect("improvements are always evaluated");
                 last_improvement = Instant::now();
                 last_improvement_iter = iterations;
                 on_improvement(iterations, &best_cost, &best_solution);
@@ -487,6 +524,40 @@ impl Move {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_orders_preserve_plan_cost_and_rng_with_cache() {
+        use rand::SeedableRng;
+        let ext = serde_json::from_value(serde_json::json!({
+            "name": "two-orders",
+            "items": [
+                {"id": 0, "demand": 1, "allowed_orientations": [0.0],
+                 "shape": {"type": "simple_polygon", "data": [[0,0],[12,0],[12,8],[0,8]]}},
+                {"id": 1, "demand": 1, "allowed_orientations": [0.0],
+                 "shape": {"type": "simple_polygon", "data": [[0,0],[7,0],[7,9],[0,9]]}}
+            ],
+            "bins": [{"id": 0, "cost": 1, "stock": 1,
+                      "shape":{"type":"polygon","data":{"outer":[[0,0],[40,0],[40,36],[0,36]]}}}]
+        })).unwrap();
+        let importer = jagua_rs::io::import::Importer::new(
+            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None,
+        );
+        let instance = crate::adapter::import_bp(&importer, &ext).unwrap();
+        fn run<const LIMIT: usize>(instance: &BPInstance) -> (Cost, serde_json::Value, u64) {
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(42);
+            let report = anneal_with_cache::<LIMIT>(
+                instance, 300, Duration::from_secs(10), DirBias::LeftFirst,
+                None, None, Some(48), 0, 0, &mut rng, |_, _, _| {}, |_, _, _| {},
+            );
+            assert_eq!(report.iterations, 48);
+            assert_eq!(report.best_cost.unplaced, 0);
+            let plan = super::super::export_solution(
+                instance, &report.best_solution, report.best_solution.time_stamp,
+            ).unwrap();
+            (report.best_cost, serde_json::to_value(plan.layouts).unwrap(), rng.next_u64())
+        }
+        assert_eq!(run::<0>(&instance), run::<1024>(&instance));
+    }
 
     /// T9 (plan §2.4, C10) : un warm-start invalide (id hors plage,
     /// mauvaises multiplicités) est IGNORÉ, pas crashé.
