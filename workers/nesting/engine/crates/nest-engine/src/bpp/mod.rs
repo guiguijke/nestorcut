@@ -712,6 +712,24 @@ fn apply_finish(
     ))
 }
 
+/// La garde SPP lit les trous par identifiant local. L'instance de finition
+/// ne contient que les références de la tôle partielle, renumérotées dès 0.
+/// On déplace les anneaux de la copie de travail, jamais ceux du calcul BPP.
+fn remap_finish_holes(cfg: &mut EngineConfig, ids: &[u64]) {
+    let Some(mut raw) = cfg.raw_holes.take() else {
+        return;
+    };
+    let holes: crate::mouth_guard::RawHoles = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(local, global)| {
+            raw.remove(&global.to_string())
+                .map(|rings| (local.to_string(), rings))
+        })
+        .collect();
+    cfg.raw_holes = (!holes.is_empty()).then_some(holes);
+}
+
 fn plan_finish(
     ext_instance: &ExtBPInstance,
     run: &BpRun,
@@ -822,6 +840,7 @@ fn plan_finish(
     // 3. Config de finition : mono-walk, direction du run, borne = largeur
     //    de la tôle, budget borné, aucun événement.
     let mut cfg = config.clone();
+    remap_finish_holes(&mut cfg, &ids);
     cfg.biases = Some(vec![finish_bias.to_owned()]);
     cfg.n_workers = Some(1);
     cfg.separator_workers = Some(1);
@@ -1566,6 +1585,71 @@ mod finish_tests {
         Arc::new(|_: &str| {})
     }
 
+
+    #[test]
+    fn finish_keeps_raw_holes_of_hosts_on_the_partial_sheet() {
+        let hole = vec![(3., 3.), (20., 3.), (20., 20.), (3., 20.), (3., 3.)];
+        let mut cfg = space_cfg();
+        let absent = vec![(0., 0.), (5., 0.), (5., 5.), (0., 0.)];
+        cfg.raw_holes = Some(
+            [("0".to_owned(), vec![absent]), ("4".to_owned(), vec![hole.clone()])]
+                .into_iter()
+                .collect(),
+        );
+        remap_finish_holes(&mut cfg, &[2, 4]);
+        let holes = cfg.raw_holes.unwrap();
+        assert_eq!(holes.len(), 1);
+        assert_eq!(holes["1"], vec![hole]);
+    }
+
+    #[test]
+    fn finish_does_not_assign_another_sheets_holes_to_local_item_zero() {
+        // The large frame belongs to sheet 0 only. Its raw hole intersects
+        // the next square if it is mistakenly attached to SPP item 0.
+        let mut inst = square_instance(4);
+        inst.items[0].base.id = 1;
+        inst.items[0].base.allowed_orientations = Some(vec![0.0]);
+        let hole = vec![(-10., -10.), (-10., 55.), (55., 55.), (55., -10.), (-10., -10.)];
+        let mut frame = inst.items[0].clone();
+        frame.base.id = 0;
+        frame.demand = 1;
+        frame.base.shape = ExtShape::Polygon(jagua_rs::io::ext_repr::ExtPolygon {
+            outer: ExtSPolygon(vec![
+                (-20., -20.), (160., -20.), (160., 160.), (-20., 160.), (-20., -20.),
+            ]),
+            inner: vec![ExtSPolygon(hole.clone())],
+        });
+        inst.items.insert(0, frame);
+        let mut cfg = space_cfg();
+        cfg.raw_holes = Some([("0".to_owned(), vec![hole])].into_iter().collect());
+        cfg.sa_max_iterations = Some(1);
+        for bias in DirBias::ALL {
+            let mut partial = spread_layout();
+            for (i, placed) in partial.placed_items.iter_mut().enumerate() {
+                let t = 3.0 + 43.0 * i as f32;
+                placed.item_id = 1;
+                placed.transformation.translation = (t, t);
+            }
+            let mut run = run_with(partial, bias);
+            run.solution.layouts.insert(0, ExtLayout {
+                container_id: 0,
+                placed_items: vec![ExtPlacedItem {
+                    item_id: 0,
+                    transformation: ExtTransformation { rotation: 0., translation: (23., 23.) },
+                }],
+                density: (180.0 * 180.0 - 65.0 * 65.0) / (SHEET * SHEET),
+            });
+            run.cost.bin_cost = 2;
+            run.solution.cost = 2;
+            let report = finish_partial_sheet(&inst, &mut run, &cfg, &Instant::now(), &silent())
+                .unwrap();
+            assert_eq!(report["kept"], "spp", "{report}");
+            let poses = &run.solution.layouts[1].placed_items;
+            assert_eq!(poses.len(), 4);
+            assert!(poses.iter().all(|p| p.item_id == 1));
+            assert!(poses_are_feasible(&inst, &cfg, poses, (0., 0., SHEET, SHEET)));
+        }
+    }
 
     #[test]
     fn finish_left_reduces_x_max() {

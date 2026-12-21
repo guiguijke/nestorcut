@@ -534,3 +534,36 @@ def verify_layout(containers, input_items, space=0.0, margin=0.0):
             "(possible double-fill bug)", report["holesOverflow"],
         )
     return report
+
+
+def verify_raw_spacing(containers, input_items, space):
+    """Verify matched unsimplified cuts, reserving both flattening errors."""
+    raw_items = []
+    flattening = 0.0
+    for item in input_items:
+        if (item.get("count") or 0) <= 0:
+            continue
+        source = item.get("_cutSource") or {}
+        parts = source.get("parts") or []
+        tol = source.get("tol")
+        if (item.get("block") or len(parts) != 1
+                or not isinstance(tol, (int, float)) or not math.isfinite(tol) or tol < 0):
+            return None
+        raw = parts[0]
+        handles = item.get("handles") or []
+        outer, holes = raw.get("coordinates") or [], raw.get("holes") or []
+        if (not handles or handles != raw.get("handles")
+                or len(outer) < 3 or len(holes) != len(item.get("holes") or [])):
+            return None
+        if not Polygon(outer, holes).is_valid:
+            return None
+        raw_items.append({**item, "coords": outer, "holes": holes})
+        flattening = max(flattening, tol)
+    if not raw_items:
+        return None
+    report = verify_layout(containers, raw_items, space, 2 * flattening + 0.001)
+    if (report.get("insideSheet") is True and report.get("overlapFree") is True
+            and report.get("spacingOk") is True and not report.get("duplicatePoses")
+            and report.get("smallestGapMm") >= space):
+        return report
+    return None

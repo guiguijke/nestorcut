@@ -37,6 +37,7 @@ from core.metrics import (
     per_sheet_metrics,
     report_totals,
     verify_layout,
+    verify_raw_spacing,
 )
 from dxf.dxf_utils import read_dxf
 from core.circle_verification import (
@@ -1903,10 +1904,9 @@ def _nesting_process_impl(doc):
                     return zone_alts[0]["solution"]["layouts"][0]["placed_items"]
 
                 # Trous des hôtes (mode « trous d'abord » J-085, meta 1+1) :
-                # la grille remplit les zones internes A/C d'abord (silhouette
-                # rectangulaire pleine), les trous absorbent l'excédent, la
-                # zone B ne garde que l'incompressible (constat user
-                # 2026-08-29 : les rectangles en cascade avant les trous).
+                # si le plan remplit tous les trous et absorbe toute la demande,
+                # conserver les assemblages. Sinon, remplir A/C, puis les trous
+                # et enfin la zone B (silhouette rectangulaire, 2026-08-29).
                 hole_plan = None
                 if (meta and not meta.get("packs")
                         and isinstance(meta.get("ringRotations"), list)
@@ -1918,6 +1918,9 @@ def _nesting_process_impl(doc):
                             "host_item": host_item,
                             "fill_id": case["small"]["id"],
                             "ring_rotations": meta["ringRotations"],
+                            "slots": meta.get("slots"),
+                            "host_source": host_item.get("_cutSource"),
+                            "requested_space": requested_space,
                         }
 
                 if struct_objective:
@@ -1975,6 +1978,7 @@ def _nesting_process_impl(doc):
                             "bias": None,
                             "structural": True,
                             "self_contained": bool(hole_plan),
+                            "raw_clearance": struct["case"].get("raw_clearance", False),
                             "solution": {
                                 "layouts": [{
                                     "container_id": 0,
@@ -2619,6 +2623,17 @@ def _nesting_process_impl(doc):
         )
         if engine_alt.get("touchingCircles"):
             verification = verify_tangent_grid_edges(verification, result_containers, circular_parts)
+        if engine_alt.get("raw_clearance"):
+            try:
+                raw_verification = verify_raw_spacing(result_containers, input_items, requested_space)
+            except Exception:
+                raw_verification = None
+            if raw_verification is None:
+                _record_discard(engine_alt, result_containers, "raw_clearance", strategy, rank, verification)
+                return
+            # Keep all independent checks on the simplified layout.
+            verification["smallestGapMm"] = raw_verification["smallestGapMm"]
+            verification["spacingOk"] = True
         if engine_alt.get("structural") and not verification.get("insideSheet"):
             logger.warning(
                 "structural alternative outside sheet, discarding",

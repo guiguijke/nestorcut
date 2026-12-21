@@ -700,6 +700,44 @@ export function planLattice(caseInfo, sheetW, sheetH, space, objective = 'x') {
              zoneBTransposed: false, perLine: perCol, lines: cols, remainder }
 }
 
+function planFilledHosts(rect, sheetW, sheetH, space, objective, holePlan) {
+    const [x0, y0, x1, y1] = rect.bbox
+    const width = x1 - x0, height = y1 - y0
+    let gap = space
+    const { hostSource, requestedSpace } = holePlan
+    const flattening = hostSource?.tol
+    const raw = hostSource?.parts?.length === 1 ? hostSource.parts[0].coordinates : null
+    if (Number.isFinite(requestedSpace) && requestedSpace >= 0 && requestedSpace <= space
+        && Number.isFinite(flattening) && flattening >= 0
+        && raw && isAxisRect(raw) && bbox(raw).every((v, i) => v === rect.bbox[i])) {
+        // Bound both raw outer contours' flattening and coordinate rounding.
+        // Sheet edges and the validated hole plan keep the engine clearance.
+        gap = Math.min(space, requestedSpace + 2 * flattening + 0.001)
+    }
+    const rows = objective === 'y'
+    const [along, across, span, cross] = rows
+        ? [height, width, sheetH, sheetW] : [width, height, sheetW, sheetH]
+    const perLine = Math.floor((cross - 2 * space + gap) / (across + gap))
+    if (perLine < 1) return null
+    const lines = Math.ceil(rect.demand / perLine)
+    if (2 * space + lines * (along + gap) - gap > span + 1e-6) return null
+    const perBalancedLine = Math.floor(rect.demand / lines)
+    const remainder = rect.demand % lines
+    const placements = []
+    for (let line = 0; line < lines; line++) {
+        for (let position = 0; position < perBalancedLine + Number(line < remainder); position++) {
+            const [col, row] = rows ? [position, line] : [line, position]
+            placements.push({
+                item_id: rect.id,
+                transformation: { rotation: 0, translation: [
+                    space - x0 + col * (width + gap), space - y0 + row * (height + gap),
+                ] },
+            })
+        }
+    }
+    return { placements, perLine, lines, remainder, zoneBTransposed: false, rawClearance: gap < space }
+}
+
 /** Packe `want` petites pièces dans la zone ; retries décroissants. */
 /** Sentinelle d'annulation levée quand un pool de zone est annulé —
  * l'appelant la traduit en sortie propre (jamais de local-fail ensuite). */
@@ -866,7 +904,14 @@ export async function buildStructuralLayout(instanceItems, geomBy, sheetW, sheet
     }
     const caseInfo = detectStructuralCase(instanceItems, geomBy, totalArea)
     if (!caseInfo) return null
-    const lat = planLattice(caseInfo, sheetW, sheetH, space, objective)
+    const validatedSlots = holePlan?.slots || []
+    const perHost = (holePlan?.ringRotations || []).reduce((n, rr) => n + (rr?.length || 0), 0)
+    const exactHoles = expandHoles && perHost > 0 && validatedSlots.length === caseInfo.rect.demand
+        && validatedSlots.length * perHost === caseInfo.small.demand
+        && validatedSlots.every(slot => slot === perHost)
+    const lat = exactHoles
+        ? planFilledHosts(caseInfo.rect, sheetW, sheetH, space, objective, holePlan)
+        : planLattice(caseInfo, sheetW, sheetH, space, objective)
     if (!lat) return null
     const placements = lat.placements.slice()
     const nSmall = caseInfo.small.demand
@@ -992,8 +1037,6 @@ export async function buildStructuralLayout(instanceItems, geomBy, sheetW, sheet
     // d'abord — la demande user est la silhouette rectangulaire pleine).
     let holeUsed = 0
     if (holePlan && expandHoles && used < nSmall) {
-        const perHost = (holePlan.ringRotations || [])
-            .reduce((n, rr) => n + (rr ? rr.length : 0), 0)
         if (perHost > 0) {
             const nHosts = lat.placements.length
             let budget = Math.min(nSmall - used, perHost * nHosts)
@@ -1045,13 +1088,14 @@ export async function buildStructuralLayout(instanceItems, geomBy, sheetW, sheet
     // P-4 (audit 2026-08-31 §P-4) : filet final — TOUT bug géométrique du
     // pass finit ici en repli moteur, jamais en pièces hors tôle (miroir
     // structure.py::layout_fits_sheet + localJobPrivate garde aval).
+    if (exactHoles && placements.length !== caseInfo.rect.demand + nSmall) return null
     if (!layoutFitsSheet({ placed_items: placements }, geomBy, sheetW, sheetH)) {
         return null
     }
     return {
         placed_items: placements,
         case: { perLine: lat.perLine, lines: lat.lines, remainder: lat.remainder,
-                objective, holes: holeUsed },
+                objective, holes: holeUsed, ...(lat.rawClearance ? { rawClearance: true } : {}) },
     }
 }
 

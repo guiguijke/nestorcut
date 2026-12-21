@@ -214,6 +214,37 @@ describe("buildStructuralLayout holePlan (cas « trous d'abord »)", () => {
         expect(out.case.holes).toBeGreaterThan(0)
         expect(out.case.holes).toBeLessThan(80)
     })
+
+    it.each([
+        ['x', 1000, 2000, true, 102.021],
+        ['y', 2000, 1000, true, 102.021],
+        ['x', 1000, 2000, false, 102.116],
+    ])('conserve les remplissages exacts et équilibre les lignes d’hôtes en %s',
+    async (objective, width, height, verifiedSource, pitch) => {
+        const { buildStructuralLayout } = await import('../composables/structureClient')
+        const { expandMeta } = await import('../composables/localBridge')
+        const host = { id: 0, coords: SQUARE, holes: [[[-35, -35], [35, -35], [35, 35], [-35, 35]]] }
+        const plan = {
+            ...holePlan, rings: host.holes, slots: Array(100).fill(4),
+            hostSource: verifiedSource ? { parts: [{ coordinates: SQUARE }], tol: 0.01 } : null,
+            requestedSpace: 2,
+        }
+        const out = await buildStructuralLayout(
+            [{ id: 0, demand: 100 }, { id: 1, demand: 400 }], geomOf,
+            width, height, 2.116, async () => null, objective, null, plan,
+            (hostId, fillId, slots, layouts) => expandMeta([host], hostId, fillId, slots, layouts, plan.ringRotations),
+        )
+        expect(out.case.holes).toBe(400)
+        const lanes = new Map()
+        for (const p of out.placed_items.filter(p => p.item_id === 0)) {
+            const origin = p.transformation.translation[objective === 'x' ? 0 : 1]
+            lanes.set(origin, (lanes.get(origin) || 0) + 1)
+        }
+        expect([...lanes.values()]).toEqual([17, 17, 17, 17, 16, 16])
+        const origins = [...lanes.keys()]
+        expect(origins.at(-1) - origins[0]).toBeCloseTo(5 * pitch)
+        expect(out.placed_items).toHaveLength(500)
+    })
 })
 
 describe('zoneSteps — rectangles successifs (miroir structure.py)', () => {

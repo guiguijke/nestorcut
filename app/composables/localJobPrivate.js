@@ -193,7 +193,7 @@ export function yieldForPaint(maxMs = 200) {
     })
 }
 
-async function buildGridAlternative(jobSlug, payload, result, { onZone, concurrency } = {}) {
+async function buildGridAlternative(jobSlug, payload, result, { onZone, concurrency, cutSources } = {}) {
     if ((result?.problem || payload?.problem) !== 'spp') return null
     const instance = payload?.instance || {}
     const items = instance.items || []
@@ -381,9 +381,8 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
     }
 
     // Trous des hôtes (mode « trous d'abord ») : rotations pinwheel validées
-    // par anneau — la grille remplit les zones internes A/C d'abord, les
-    // trous absorbent l'excédent (silhouette rectangulaire pleine), la zone
-    // B ne garde que l'incompressible.
+    // par anneau. Un plan intégral conserve les assemblages. Autrement,
+    // remplir A/C, puis les trous et enfin la zone B.
     const rectPart = partsById.get(Number(caseInfo.rect.id))
     let holePlan = null
     let holeRotations = null
@@ -396,6 +395,9 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
             fillId: Number(smallId),
             rings: rectPart.holes,
             ringRotations: meta.ringRotations,
+            slots: meta.slots,
+            hostSource: payload.leadInReserve?.length ? null : cutSources?.[rectPart.file_slug],
+            requestedSpace: payload.requestedSpace,
         }
         holeRotations = meta.ringRotations
     }
@@ -456,6 +458,7 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
         // meta packs SANS hole_plan ne rend PAS la grille auto-suffisante
         // (le serveur applique apply_hole_fill, miroir main.py::1233).
         selfContained: Boolean(holePlan),
+        ...(struct.case.rawClearance ? { rawClearance: true } : {}),
         strip_width: objective === 'x' ? structExtent : null,
         used_height: objective === 'y' ? structExtent : null,
         density: structDensity,
@@ -907,6 +910,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         const struct = await buildGridAlternative(jobSlug, payload, result, {
             onZone: (z) => onLive && onLive({ type: 'zone', ...z }),
             concurrency: poolConc,
+            cutSources: localCutSources || payload.cutSources,
         })
         if (typeof window !== 'undefined') {
             // Fusion et non écrasement : le second write détruisait le

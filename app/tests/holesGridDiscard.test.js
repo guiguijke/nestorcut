@@ -113,4 +113,30 @@ describe('« Imbriquer dans les trous » : pas d\'option grille aux trous vides'
         expect(out.localDiscarded.map((d) => d.reason)).not.toContain('holes_unused')
         expect(out.alternatives).toHaveLength(1)
     })
+
+    it.each([
+        [52.021, 'H', true],
+        [52.010, 'H', false],
+        [52.021, 'different', false],
+    ])('vérifie la grille de pas réduit sur les contours source (x=%s, handle=%s)',
+    async (secondX, hostHandle, valid) => {
+        const grid = {
+            ...gridAlt(), rawClearance: true,
+            solution: { layouts: [{ container_id: 0, placed_items: [
+                place(0, 10, 10), place(0, secondX, 10),
+                place(1, 26, 26), place(1, secondX + 16, 26),
+            ] }] },
+        }
+        const cutSources = Object.fromEntries(parts.map(p => [p.file_slug, {
+            tol: 0.01,
+            parts: [{ coordinates: p.coords, holes: p.holes, handles: p.id === 0 ? [hostHandle] : p.handles }],
+        }]))
+        const result = { problem: 'bpp', alternatives: [grid, engineAlt()] }
+        const payload = payloadOf({ engineConfig: { min_item_separation: 2.116 }, cutSources })
+        const out = await assembleBrowserArtifacts({ result, payload, sources: {}, jobSlug: 'job', withPositions: false })
+        const actual = out.alternatives.find(a => a.strategy === 'grid')
+        if (valid) expect(actual?.report).toMatchObject({ spacingOk: true, smallestGapMm: 2, holesFilled: 2 })
+        else expect(actual).toBeUndefined()
+        expect(out.alternatives.some(a => a.strategy === 'left')).toBe(true)
+    })
 })

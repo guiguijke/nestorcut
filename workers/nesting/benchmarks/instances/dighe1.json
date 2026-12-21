@@ -1,0 +1,446 @@
+{
+  "name": "dighe1",
+  "items": [
+    {
+      "id": 0,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            35.0,
+            0.0
+          ],
+          [
+            0.0,
+            34.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            33.0,
+            0.0
+          ],
+          [
+            18.0,
+            15.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            32.0,
+            0.0
+          ],
+          [
+            32.0,
+            41.0
+          ],
+          [
+            14.0,
+            33.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            35.0,
+            0.0
+          ],
+          [
+            53.0,
+            15.0
+          ],
+          [
+            51.0,
+            38.0
+          ],
+          [
+            48.0,
+            62.0
+          ],
+          [
+            39.0,
+            57.0
+          ],
+          [
+            0.0,
+            34.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            2.0,
+            15.0
+          ],
+          [
+            17.0,
+            0.0
+          ],
+          [
+            31.0,
+            33.0
+          ],
+          [
+            25.0,
+            34.0
+          ],
+          [
+            0.0,
+            38.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            39.0,
+            23.0
+          ],
+          [
+            20.0,
+            26.0
+          ],
+          [
+            0.0,
+            66.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            3.0,
+            4.0
+          ],
+          [
+            28.0,
+            0.0
+          ],
+          [
+            30.0,
+            18.0
+          ],
+          [
+            32.0,
+            39.0
+          ],
+          [
+            25.0,
+            37.0
+          ],
+          [
+            0.0,
+            28.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            1.0
+          ],
+          [
+            6.0,
+            0.0
+          ],
+          [
+            24.0,
+            8.0
+          ],
+          [
+            2.0,
+            19.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            11.0
+          ],
+          [
+            22.0,
+            0.0
+          ],
+          [
+            2.0,
+            32.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            32.0
+          ],
+          [
+            20.0,
+            0.0
+          ],
+          [
+            20.0,
+            37.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            1.0,
+            0.0
+          ],
+          [
+            26.0,
+            9.0
+          ],
+          [
+            0.0,
+            15.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            3.0
+          ],
+          [
+            19.0,
+            0.0
+          ],
+          [
+            28.0,
+            5.0
+          ],
+          [
+            27.0,
+            20.0
+          ],
+          [
+            24.0,
+            43.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            20.0,
+            0.0
+          ],
+          [
+            44.0,
+            40.0
+          ],
+          [
+            0.0,
+            40.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            3.0,
+            6.0
+          ],
+          [
+            29.0,
+            0.0
+          ],
+          [
+            36.0,
+            2.0
+          ],
+          [
+            0.0,
+            29.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            27.0
+          ],
+          [
+            36.0,
+            0.0
+          ],
+          [
+            56.0,
+            27.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "demand": 1,
+      "allowed_orientations": [
+        0.0
+      ],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            20.0,
+            5.0
+          ],
+          [
+            20.0,
+            27.0
+          ]
+        ]
+      }
+    }
+  ],
+  "strip_height": 100
+}

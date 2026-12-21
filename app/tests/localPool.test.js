@@ -56,7 +56,7 @@ function makePayload({ walks, browserWalks, seed = '42', biases = ['left', 'bott
               bins: [{ id: 0, shape: { data: { outer: [[0, 0], [1500, 0], [1500, 1000], [0, 1000], [0, 0]] } } }],
               items: [{ id: 0, demand: 1 }],
           }
-    const engineConfig = { time_budget_sec: 13, prng_seed: seed, n_alternatives: 3 }
+    const engineConfig = { time_budget_sec: 13, prng_seed: seed, n_alternatives: 3, min_item_separation: 2 }
     if (spp) engineConfig.max_strip_width = 3000
     if (biases) engineConfig.biases = biases
     if (browserWalks != null) engineConfig.browser_walks = browserWalks
@@ -1198,6 +1198,57 @@ describe('runPool — phase 2 visible du champion (panne −X seul 2026-08-28)',
         expect(out.result.alternatives[0].strip_width).toBe(800)
         expect(out.result.alternatives[0].bias).toBe('left')
         vi.useRealTimers()
+    })
+})
+
+describe('SPP live frames and zero clearance', () => {
+    it.each([undefined, null, 0])('never delivers or merges rounded live poses at gap %s', async (gap) => {
+        vi.useFakeTimers()
+        const payload = makePayload({ walks: 2, biases: ['left'] })
+        payload.engineConfig.min_item_separation = gap
+        payload.instance.items[0].allowed_orientations = [22.222]
+        let merge
+        MockWorker.respond = (worker, msg) => {
+            if (msg.op === 'merge') {
+                merge = msg.merge
+                worker.emit({ id: msg.id, ok: true, result: JSON.stringify({
+                    problem: 'spp', alternatives: [msg.merge.runs[0]],
+                }) })
+            }
+        }
+        const promise = runPool('zero-rounded-' + String(gap), payload, { onLive: () => {} })
+        let settled = false
+        promise.then(() => { settled = true })
+        MockWorker.instances[0].emit({ live: {
+            feasible: true, strip_width: 400, density: 0.5, bias: 'left', items: [[0, 0, 22.22, 10.123, 10.456]],
+        } })
+        await vi.advanceTimersByTimeAsync(2100)
+        expect(settled).toBe(false)
+        expect(merge).toBeUndefined()
+        const exact = { rank: 0, strip_width: 900, density: 0.5,
+            solution: { layout: { placed_items: [{ item_id: 0, transformation: { rotation: 22.222, translation: [10.1234, 10.4567] } }] } } }
+        for (const worker of MockWorker.instances) {
+            worker.emit({ ok: true, result: { problem: 'spp', alternatives: [exact] } })
+        }
+        const out = await promise
+        expect(merge.runs).toHaveLength(2)
+        expect(merge.runs.every(r => r.solution.layout.placed_items[0].transformation.rotation === 22.222)).toBe(true)
+        expect(out.result.alternatives[0].solution.layout.placed_items[0].transformation.rotation).toBe(22.222)
+    })
+
+    it('preserves the idle champion with positive clearance', async () => {
+        vi.useFakeTimers()
+        const payload = makePayload({ walks: 1, biases: ['left'] })
+        payload.engineConfig.min_item_separation = 2
+        MockWorker.respond = null
+        const promise = runPool('positive-rounded', payload, { onLive: () => {} })
+        MockWorker.instances[0].emit({ live: {
+            feasible: true, strip_width: 400, density: 0.5, bias: 'left', items: [[0, 0, 22.22, 10.123, 10.456]],
+        } })
+        await vi.advanceTimersByTimeAsync(2100)
+        const out = await promise
+        expect(out.result.alternatives[0].strip_width).toBe(400)
+        expect(MockWorker.instances[0].messages.some(m => m.op === 'merge')).toBe(false)
     })
 })
 

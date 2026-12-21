@@ -314,6 +314,9 @@ function settleFromChampion(pool) {
     // multiBias : garde-fou — le chrono n'est jamais armé en multi-classes.
     // BPP : garde idem preferChampion (frame live ≠ solution).
     if (pool.settled || pool.multiBias || !pool.isSpp || !pool.bestLive) return
+    // Live frames round angles and translations. At zero clearance only
+    // completed engine solutions may be delivered.
+    if (pool.zeroClearance) return
     const alt = championAlt(pool)
     pool.settle({
         ok: true,
@@ -331,7 +334,7 @@ function preferChampion(pool, alternatives) {
     // sensé pour BPP (pièces en vol entre bins, chevauchements, hors
     // tôle — bug démo 2026-08-29 : 440 chevauchements livrés). Le merge
     // moteur reste la seule source en BPP.
-    if (!pool.isSpp) return alternatives
+    if (!pool.isSpp || pool.zeroClearance) return alternatives
     const inc = alternatives[0]
     // Garde #7b : le champion ne se compare qu'au rang 0 du merge DE SA
     // CLASSE (les frames non taguées vivent sous 'best', mode flat legacy).
@@ -459,6 +462,7 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
             onLive: onLive || null,
             sheets: liveSheets(payload),
             isSpp,
+            zeroClearance: isSpp && Number(baseCfg.min_item_separation ?? 0) === 0,
             demand,
             multiBias,
             thinRelayed: [],

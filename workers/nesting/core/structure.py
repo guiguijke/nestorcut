@@ -307,6 +307,54 @@ def plan_lattice(case, sheet_w, sheet_h, space, objective="x"):
     }
 
 
+def _plan_filled_hosts(rect, sheet_w, sheet_h, space, objective, hole_plan):
+    """Use the fewest lanes and distribute complete host assemblies evenly."""
+    x0, y0, x1, y1 = rect["bbox"]
+    width, height = x1 - x0, y1 - y0
+    gap = space
+    source = hole_plan.get("host_source") or {}
+    source_parts = source.get("parts") or []
+    requested = hole_plan.get("requested_space")
+    flattening = source.get("tol")
+    if (len(source_parts) == 1 and isinstance(requested, (int, float))
+            and math.isfinite(requested) and 0 <= requested <= space
+            and isinstance(flattening, (int, float)) and math.isfinite(flattening)
+            and flattening >= 0):
+        raw = source_parts[0].get("coordinates") or []
+        if is_axis_rect(raw) and _bbox(raw) == rect["bbox"]:
+            # Only the outer rectangles share this gap. Keep the full
+            # engine clearance at the edges and in the validated hole plan.
+            # Bound both raw outlines' flattening plus coordinate rounding.
+            gap = min(space, requested + 2 * flattening + 0.001)
+    if objective == "y":
+        along, across, span, cross = height, width, sheet_h, sheet_w
+    else:
+        along, across, span, cross = width, height, sheet_w, sheet_h
+    per_line = math.floor((cross - 2 * space + gap) / (across + gap))
+    if per_line < 1:
+        return None
+    lines = math.ceil(rect["demand"] / per_line)
+    if 2 * space + lines * (along + gap) - gap > span + 1e-6:
+        return None
+    per_balanced_line, remainder = divmod(rect["demand"], lines)
+    placements = []
+    for line in range(lines):
+        for position in range(per_balanced_line + int(line < remainder)):
+            col, row = (position, line) if objective == "y" else (line, position)
+            placements.append({
+                "item_id": rect["id"],
+                "transformation": {"rotation": 0.0, "translation": (
+                    space - x0 + col * (width + gap), space - y0 + row * (height + gap),
+                )},
+            })
+    return {
+        "placements": placements, "lines": lines, "per_line": per_line,
+        "remainder": remainder, "zone_a": None, "zone_b": None, "zone_c": None,
+        "zone_b_transposed": False,
+        "raw_clearance": gap < space,
+    }
+
+
 def _zone_solve(zone, small, space, want, solve_fn, budget_sec,
                 transposed=False):
     """Remplit la zone au PLUS PRÈS de sa capacité réelle (encadrement).
@@ -819,6 +867,8 @@ def build_structural_layout(solve_items, geom_of, sheet_w, sheet_h, space,
     AUTO-SUFFISANT (l'aval saute remap idMap + expansion meta + post-pass
     hole-fill pour cette alternative : apply_hole_fill téléporterait les
     fillers des zones vers les trous restés vides).
+    Si les slots validés couvrent exactement toutes les pièces et tous les
+    trous, la grille redistribue les hôtes complets sans ouvrir de zones.
     """
     total_area = sum(
         _shoelace(geom_of(it["id"])["coords"]) * int(it.get("demand") or 0)
@@ -827,7 +877,15 @@ def build_structural_layout(solve_items, geom_of, sheet_w, sheet_h, space,
     case = detect_structural_case(solve_items, geom_of, total_area)
     if case is None:
         return None
-    lat = plan_lattice(case, sheet_w, sheet_h, space, objective=objective)
+    validated_slots = (hole_plan or {}).get("slots") or []
+    per_host = sum(len(rr or []) for rr in (hole_plan or {}).get("ring_rotations", []))
+    exact_holes = (per_host > 0 and len(validated_slots) == case["rect"]["demand"]
+                   and len(validated_slots) * per_host == case["small"]["demand"]
+                   and all(slot == per_host for slot in validated_slots))
+    if exact_holes:
+        lat = _plan_filled_hosts(case["rect"], sheet_w, sheet_h, space, objective, hole_plan)
+    else:
+        lat = plan_lattice(case, sheet_w, sheet_h, space, objective=objective)
     if lat is None:
         return None
     placements = list(lat["placements"])
@@ -892,7 +950,6 @@ def build_structural_layout(solve_items, geom_of, sheet_w, sheet_h, space,
     hole_used = 0
     if hole_plan and used < n_small:
         from core.holefill import expand_meta
-        per_host = sum(len(rr or []) for rr in hole_plan["ring_rotations"])
         n_hosts = len(lat["placements"])
         budget = min(n_small - used, per_host * n_hosts)
         if budget > 0:
@@ -929,6 +986,8 @@ def build_structural_layout(solve_items, geom_of, sheet_w, sheet_h, space,
     # construit par construction dans la tôle, mais TOUT bug géométrique du
     # pass (présent ou futur) finit ici en repli moteur, jamais en pièces
     # livrées hors tôle. Miroir localJobPrivate.js::layoutFitsSheet.
+    if exact_holes and len(placements) != case["rect"]["demand"] + n_small:
+        return None
     if not layout_fits_sheet({"placed_items": placements}, geom_of,
                              sheet_w, sheet_h):
         return None
@@ -936,7 +995,8 @@ def build_structural_layout(solve_items, geom_of, sheet_w, sheet_h, space,
         "placed_items": placements,
         "case": {"per_line": lat["per_line"], "lines": lat["lines"],
                  "remainder": lat["remainder"], "objective": objective,
-                 "holes": hole_used},
+                 "holes": hole_used,
+                 **({"raw_clearance": True} if lat.get("raw_clearance") else {})},
     }
 
 

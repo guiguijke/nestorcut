@@ -13,6 +13,7 @@ from core.metrics import (
     largest_empty_rectangle,
     per_sheet_metrics,
     report_totals,
+    verify_raw_spacing,
 )
 from core.placement import ResultContainer, Transform
 
@@ -184,6 +185,34 @@ class TestVerifyLayout:
         report = verify_layout([container], [item], space=2.0)
         assert report["spacingOk"] is False
         assert abs(report["smallestGapMm"] - 1.0) < 1e-6
+
+    @pytest.mark.parametrize("second_x, raw_handle, valid", [
+        (47.021, "h", True), (47.010, "h", False), (47.021, "other", False),
+    ])
+    def test_raw_spacing_remeasures_the_holed_host_grid(self, second_x, raw_handle, valid):
+        host = {**_holed_item(1), "count": 2, "handles": ["h"]}
+        filler = {**_square_item(5.0, 2), "count": 2, "handles": ["f"]}
+        for item, handle in ((host, raw_handle), (filler, "f")):
+            item["_cutSource"] = {"tol": 0.01, "parts": [{
+                "coordinates": item["coords"], "holes": item.get("holes", []), "handles": [handle],
+            }]}
+        container = ResultContainer(
+            1,
+            [
+                Transform("host", ["h"], 5.0, 5.0, 0.0, item_id=1),
+                Transform("host", ["h"], second_x, 5.0, 0.0, item_id=1),
+                Transform("filler", ["f"], 22.5, 22.5, 0.0, item_id=2),
+                Transform("filler", ["f"], second_x + 17.5, 22.5, 0.0, item_id=2),
+            ],
+            bin_width=100.0, bin_height=100.0,
+        )
+        assert not verify_layout([container], [host, filler], space=2, margin=0.116)["spacingOk"]
+        report = verify_raw_spacing([container], [host, filler], 2)
+        if valid:
+            assert report["smallestGapMm"] == 2.0
+            assert report["holesFilled"] == 2
+        else:
+            assert report is None
 
     def test_part_in_hole_counted(self):
         host = _holed_item(1)

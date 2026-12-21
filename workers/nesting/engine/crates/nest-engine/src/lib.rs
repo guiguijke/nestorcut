@@ -14,6 +14,7 @@ pub mod merge;
 pub mod mouth_guard;
 pub mod progress;
 pub mod spp;
+mod spp_contact;
 
 use anyhow::{Context, Result, bail};
 use config::EngineConfig;
@@ -54,7 +55,16 @@ pub fn run_json_with_sink(
     match problem {
         "spp" => {
             let (ext_instance, _warm_start) = parse_spp_input(instance_json)?;
-            spp::run_spp_mem(ext_instance, &config, &sink)
+            let source = if config.min_item_separation.unwrap_or_default() == 0.0 {
+                Some(serde_json::from_str(instance_json).context("reading SPP source contours")?)
+            } else {
+                None
+            };
+            let mut out = spp::run_spp_with_source(ext_instance, &config, &sink, source.as_ref(), true)?;
+            if let Some(source) = source {
+                source.restore_geometry(&mut out.sol_instance)?;
+            }
+            Ok(out)
         }
         "bpp" => {
             let ext_instance = serde_json::from_str(instance_json)

@@ -10,7 +10,7 @@ use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sparrow::optimizer::lbf::ItemDoesNotFit;
-use sparrow::optimizer::optimize;
+use sparrow::optimizer::optimize_with_policy;
 use jagua_rs::Instant;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -20,6 +20,11 @@ struct WorkerRun {
     seed: u64,
     solution: SPSolution,
     evals: usize,
+}
+
+struct SearchConfig {
+    sparrow: sparrow::config::SparrowConfig,
+    timed_spp: bool,
 }
 
 /// One finished run in directions mode, tagged with its directional class.
@@ -61,7 +66,7 @@ pub fn used_height(solution: &SPSolution) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn optimize_one(
     instance: &SPInstance,
-    sparrow_cfg: &sparrow::config::SparrowConfig,
+    sparrow_cfg: &SearchConfig,
     budget: Duration,
     explore_ratio: f32,
     seed: u64,
@@ -76,7 +81,7 @@ fn optimize_one(
     column_fill: bool,
     max_strip_width: Option<f32>,
 ) -> Result<(SPSolution, usize), ItemDoesNotFit> {
-    let mut cfg = *sparrow_cfg;
+    let mut cfg = sparrow_cfg.sparrow;
     cfg.expl_cfg.time_limit = budget.mul_f32(explore_ratio);
     cfg.cmpr_cfg.time_limit = budget.mul_f32(1.0 - explore_ratio);
     let rng = Xoshiro256PlusPlus::seed_from_u64(seed);
@@ -86,7 +91,7 @@ fn optimize_one(
         .with_bias(bias_tag)
         .with_sink(sink.clone());
     let mut terminator = PlateauTerminator::new(listener.improvement_clock(), plateau_patience);
-    let (solution, evals) = optimize(
+    let (solution, evals) = optimize_with_policy(
         instance.clone(),
         rng,
         &mut listener,
@@ -94,6 +99,7 @@ fn optimize_one(
         &cfg.expl_cfg,
         &cfg.cmpr_cfg,
         None,
+        sparrow_cfg.timed_spp,
     )?;
     // Gravity post-pass: the search minimizes strip width only, so
     // under-constrained layouts can come out vertically scattered.
@@ -126,7 +132,7 @@ fn optimize_one(
 /// gravity post-pass to every run. Deterministic regardless of scheduling.
 fn optimize_multi(
     instance: &SPInstance,
-    sparrow_cfg: &sparrow::config::SparrowConfig,
+    sparrow_cfg: &SearchConfig,
     budget: Duration,
     explore_ratio: f32,
     master_seed: u64,
@@ -313,6 +319,17 @@ pub fn run_spp_mem(
     config: &EngineConfig,
     sink: &EventSink,
 ) -> Result<EngineOutput> {
+    // Internal BPP finishing keeps its historical separator settings.
+    run_spp_with_source(ext_instance, config, sink, None, false)
+}
+
+pub(crate) fn run_spp_with_source(
+    ext_instance: ExtSPInstance,
+    config: &EngineConfig,
+    sink: &EventSink,
+    source: Option<&crate::spp_contact::Source>,
+    standalone_spp: bool,
+) -> Result<EngineOutput> {
     let started = Instant::now();
 
     // Aire totale des pièces (× demande) — corridor équilibré (J-088).
@@ -373,6 +390,10 @@ pub fn run_spp_mem(
     // mid-trajectory and break the cross-target determinism lock.
     let det_mode = config.explore_max_conseq_failed_attempts.is_some()
         || config.compress_failure_decay.is_some();
+    let sparrow_config = SearchConfig {
+        sparrow: sparrow_config,
+        timed_spp: standalone_spp && !det_mode,
+    };
     let budget = if det_mode {
         Duration::from_secs(24 * 3600)
     } else {
@@ -785,6 +806,9 @@ sink,
         // sont définitives ici. Même fonction que le chemin BPP.
         let mut exported = exported;
         let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
+        if let Some(source) = source {
+            source.repair(&mut exported, config)?;
+        }
         let merged = merge_sp_runs(
             &ext_instance,
             &exported,
@@ -969,6 +993,9 @@ sink,
     // §19.3 : garde d'embouchure (mode plat).
     let mut exported = exported;
     let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
+    if let Some(source) = source {
+        source.repair(&mut exported, config)?;
+    }
     let merged = merge_sp_runs(
         &ext_instance,
         &exported,

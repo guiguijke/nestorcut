@@ -1983,6 +1983,38 @@ export function applySpacingMargin(report, margin, requested, requestedEdge = nu
     return report
 }
 
+async function verifyRawGrid(parts, cutSources, containers, space, edge) {
+    const items = []
+    let flattening = 0
+    for (const part of parts.filter(p => p.count > 0)) {
+        const source = cutSources?.[part.file_slug]
+        const raw = source?.parts?.length === 1 ? source.parts[0] : null
+        const handles = part.handles || []
+        if (part.block || !raw || !Number.isFinite(source.tol) || source.tol < 0
+            || !handles.length || handles.length !== raw.handles?.length
+            || !handles.every((h, i) => h === raw.handles[i])
+            || !(raw.coordinates?.length >= 3)
+            || (raw.holes?.length || 0) !== (part.holes?.length || 0)) return null
+        items.push({ id: String(part.id), coords: raw.coordinates, holes: raw.holes || [] })
+        flattening = Math.max(flattening, source.tol)
+    }
+    if (!items.length) return null
+    const margin = 2 * flattening + 0.001
+    try {
+        const raw = await geoComputeReport({
+            items, containers, space: space + margin,
+            ...(edge !== null ? { edge: edge + margin } : {}),
+        })
+        const measured = applySpacingMargin(raw, margin, space, edge)?.verify
+        if (measured?.insideSheet === true && measured.overlapFree === true
+            && measured.spacingOk === true && !measured.duplicatePoses
+            && measured.smallestGapMm >= space && (edge === null || measured.edgeOk === true)) {
+            return measured
+        }
+    } catch { /* The normal engine alternatives remain available. */ }
+    return null
+}
+
 /** Miroir du plafonnage metrics.verify_layout (d57cbea) : occupants par trou
  * (centroïde d'aire de l'anneau externe posé dans l'anneau du trou, premier
  * hôte retenu) → filled = Σ min(n, CAPACITY) ; l'excédent part dans
@@ -2527,6 +2559,18 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
             }
             const report = markUnresolvedShapes(report0, reportShapes)
             applySpacingMargin(report, space - requestedSpace, requestedSpace, requestedEdge)
+            if (selfContained && alt.rawClearance) {
+                const raw = await verifyRawGrid(parts, payload.cutSources, reportContainers,
+                    requestedSpace, requestedEdge)
+                if (!raw || !report?.verify) {
+                    out.push(null)
+                    continue
+                }
+                // Keep the independent placement and overlap checks of the
+                // simplified report. Only its global gap reserve was too wide.
+                report.verify.smallestGapMm = raw.smallestGapMm
+                report.verify.spacingOk = true
+            }
             applyTrueAreasToReport(report, containers, partsById)
             // Origine de chaque tôle du rapport (champ ADDITIF, seulement avec une
             // tôle illimitée) : prise sur le stock, ou à prévoir.

@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.37
+
+*FR*
+
+- Lors de la finition de la dernière tôle, NestorCut pouvait confondre les trous de pièces différentes et abandonner le nouveau placement. Ce défaut a été corrigé pour les commandes sur plusieurs tôles, comme la démo « Tôlerie marine » de 304 pièces.
+- Lorsque chaque pièce percée contient toutes les petites pièces prévues, NestorCut les garde dans leurs trous et répartit les ensembles complets plus régulièrement entre les rangées ou les colonnes de la grille.
+- Sur une bande avec un jeu nul, NestorCut vérifie que les pièces peuvent se toucher sans se chevaucher ni dépasser des bords.
+- Sur une bande où les orientations des pièces sont imposées, NestorCut compare plusieurs déplacements dans le navigateur avant d’en choisir un pour rapprocher les pièces.
+
+*EN*
+
+- When refining the layout on the last sheet, NestorCut could mix up holes belonging to different parts and discard the new layout. This is fixed for multi-sheet jobs such as the 304-part “Marine sheet metal” demo.
+- When each part with cutouts holds its full set of smaller parts, NestorCut keeps those parts in their cutouts and distributes the complete sets more evenly across the rows or columns of the grid.
+- With zero clearance on a strip, NestorCut checks that parts can touch without overlapping or extending past the edges.
+- When part orientations are fixed on a strip, NestorCut compares several moves in the browser before choosing one to bring the parts closer together.
+
+*PT*
+
+- Ao ajustar a disposição na última chapa, o NestorCut podia confundir os furos de peças diferentes e descartar a nova disposição. Corrigimos esse problema em trabalhos com várias chapas, como a demonstração “Caldeiraria naval” de 304 peças.
+- Quando cada peça furada contém todas as peças menores previstas, o NestorCut mantém essas peças nos furos e distribui os conjuntos completos de forma mais uniforme entre as linhas ou colunas da grade.
+- Com folga zero na faixa, o NestorCut verifica se as peças podem se tocar sem se sobrepor nem ultrapassar as bordas.
+- Quando as orientações das peças na faixa são fixas, o NestorCut compara vários deslocamentos no navegador antes de escolher um para aproximar as peças.
+
+*IT*
+
+- Nel rifinire la disposizione sull’ultima lamiera, NestorCut poteva confondere i fori di pezzi diversi e scartare la nuova disposizione. Il problema è stato corretto per i lavori su più lamiere, come la demo «Carpenteria navale» da 304 pezzi.
+- Quando ogni pezzo forato contiene tutti i pezzi più piccoli previsti, NestorCut li mantiene nei rispettivi fori e distribuisce i gruppi completi in modo più uniforme tra le righe o le colonne della griglia.
+- Con distanza zero tra i pezzi sul nastro, NestorCut verifica che possano toccarsi senza sovrapporsi né sporgere dai bordi.
+- Se gli orientamenti dei pezzi sul nastro sono vincolati, NestorCut confronta più spostamenti nel browser prima di sceglierne uno per avvicinare i pezzi.
+
+*DE*
+
+- Beim Optimieren der letzten Blechtafel konnte NestorCut Ausschnitte verschiedener Teile verwechseln und die neue Anordnung verwerfen. Der Fehler bei Aufträgen mit mehreren Blechtafeln wie der Demo „Schiffbaublech“ mit 304 Teilen wurde behoben.
+- Wenn jedes Teil mit Ausschnitten bereits alle vorgesehenen Kleinteile enthält, belässt NestorCut sie in ihren Ausschnitten und verteilt die vollständigen Gruppen gleichmäßiger auf die Reihen oder Spalten des Rasters.
+- Bei einem Teileabstand von null auf dem Blechstreifen prüft NestorCut, ob sich die Teile berühren können, ohne sich zu überlappen oder über den Rand zu ragen.
+- Sind die Ausrichtungen der Teile auf dem Blechstreifen fest vorgegeben, vergleicht NestorCut im Browser mehrere Verschiebungen und wählt eine aus, um die Teile näher zusammenzurücken.
+
+*ES*
+
+- Al ajustar la distribución en la última chapa, NestorCut podía confundir los agujeros de piezas distintas y descartar la nueva distribución. Hemos corregido este problema en trabajos de varias chapas, como la demo «Calderería naval» de 304 piezas.
+- Cuando cada pieza perforada contiene todas las piezas pequeñas previstas, NestorCut las mantiene en sus agujeros y reparte los conjuntos completos de manera más uniforme entre las filas o columnas de la cuadrícula.
+- Con separación cero en una banda, NestorCut comprueba que las piezas puedan tocarse sin solaparse ni rebasar los bordes.
+- Cuando las orientaciones de las piezas en la banda son fijas, NestorCut compara varios desplazamientos en el navegador antes de elegir uno para acercar las piezas.
+
 ## V0.9.36
 
 *FR*

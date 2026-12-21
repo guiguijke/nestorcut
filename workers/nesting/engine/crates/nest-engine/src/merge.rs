@@ -615,7 +615,15 @@ fn merge_sp_json(
             );
         }
     }
-    let merged = merge_sp_runs(
+    let source = if config.min_item_separation.unwrap_or_default() == 0.0 {
+        let source: crate::spp_contact::Source =
+            serde_json::from_value(instance_value.clone()).context("reading SPP source contours")?;
+        source.repair(&mut sp_runs, config)?;
+        Some(source)
+    } else {
+        None
+    };
+    let mut merged = merge_sp_runs(
         &ext_instance,
         &sp_runs,
         mode,
@@ -623,6 +631,9 @@ fn merge_sp_json(
         config.n_alternatives,
     )
     .context("no SPP runs to merge")?;
+    if let Some(source) = source {
+        source.restore_geometry(&mut merged.output.sol_instance)?;
+    }
     Ok(serde_json::json!({
         "problem": "spp",
         "sol_instance": merged.output.sol_instance,

@@ -348,27 +348,40 @@ class TestObjectiveY:
             (0.1 + (99.8 - 20.0), 1202.3 + 25.0))
         assert out[0]["transformation"]["rotation"] == 90.0
 
+    @pytest.mark.skipif(not HAS_SHAPELY, reason="small_lattice requires shapely")
     def test_build_objective_y_calls_transposed_for_b(self):
         items = [{"id": 0, "demand": 100}, {"id": 1, "demand": 400}]
         geoms = {0: geom(SQUARE), 1: geom(FAN)}
+        space = 0.1
         seen = []
 
         def solve(count, strip_h, max_w, budget, transposed=False):
             seen.append((round(strip_h), round(max_w), transposed))
-            return [{"item_id": 0,
-                     "transformation": {"rotation": 0,
-                                        "translation": (25.0, 5.0)}}
-                    for _ in range(count)]
-        from core.structure import build_structural_layout, layout_used_extent
+            # Place the translated bounding boxes in the solver's frame.
+            coords = [(y, -x) for x, y in FAN] if transposed else FAN
+            xs, ys = zip(*coords)
+            x0, y0 = min(xs), min(ys)
+            pitch_x = max(xs) - x0 + space
+            pitch_y = max(ys) - y0 + space
+            columns = math.floor((max_w - space) / pitch_x)
+            rows = math.floor((strip_h - space) / pitch_y)
+            if min(columns, rows) < 1 or count > columns * rows:
+                return None
+            return [{
+                "item_id": 0,
+                "transformation": {"rotation": 0, "translation": (
+                    space - x0 + (index // rows) * pitch_x,
+                    space - y0 + (index % rows) * pitch_y,
+                )},
+            } for index in range(count)]
+        from core.structure import layout_used_extent
         out = build_structural_layout(items, lambda i: geoms[i], 1000.0,
-                                      2000.0, 0.1, solve, objective="y")
-        if out is None:
-            pytest.skip("small_lattice requires shapely")
+                                      2000.0, space, solve, objective="y")
         assert out is not None
         # A'/C' : lattice (pas d'appel moteur). B' est transposée → moteur.
         assert seen, "zone B' transposed still calls the engine"
         assert all(t is True for _, _, t in seen)
-        ext = layout_used_extent(out, lambda i: geoms[i], 0.1, axis="y")
+        ext = layout_used_extent(out, lambda i: geoms[i], space, axis="y")
         assert ext > 1201.0
         assert ext < 2000.0
 
@@ -444,6 +457,38 @@ class TestHolePlan:
         assert 0 < out["case"]["holes"] <= 48
         smalls = [p for p in out["placed_items"] if p["item_id"] == 1]
         assert len(smalls) == 80
+
+    @pytest.mark.parametrize("objective, size, verified_source, pitch", [
+        ("x", (1000, 2000), True, 102.021),
+        ("y", (2000, 1000), True, 102.021),
+        ("x", (1000, 2000), False, 102.116),
+    ])
+    def test_exact_hole_plan_keeps_fillers_and_balances_host_lanes(
+        self, objective, size, verified_source, pitch,
+    ):
+        items = [{"id": 0, "demand": 100}, {"id": 1, "demand": 400}]
+        geoms = {0: geom(SQUARE), 1: geom(FAN)}
+        hole_plan = {
+            "host_item": {**self.host_item(), "count": 100}, "fill_id": 1,
+            "ring_rotations": [list(QUARTERS)], "slots": [4] * 100,
+            "host_source": {"parts": [{"coordinates": SQUARE}], "tol": 0.01} if verified_source else None,
+            "requested_space": 2.0,
+        }
+        out = build_structural_layout(
+            items, geoms.__getitem__, *size, 2.116, lambda *_: None,
+            objective=objective, hole_plan=hole_plan,
+        )
+        assert out["case"]["holes"] == 400
+        lanes = {}
+        for placed in out["placed_items"]:
+            if placed["item_id"] == 0:
+                x, y = placed["transformation"]["translation"]
+                along, across = (x, y) if objective == "x" else (y, x)
+                lanes.setdefault(along, []).append(across)
+        assert list(map(len, lanes.values())) == [17, 17, 17, 17, 16, 16]
+        origins = list(lanes)
+        assert origins[-1] - origins[0] == pytest.approx(5 * pitch)
+        assert len(out["placed_items"]) == 500
 
 
 class TestSmallLattice:

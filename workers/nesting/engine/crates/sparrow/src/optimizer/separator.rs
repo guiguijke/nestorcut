@@ -86,6 +86,24 @@ impl Separator {
         }
     }
 
+    /// Grow the candidate set only after sizing the pool from the physical
+    /// worker budget. With one worker the existing sequential reduction runs
+    /// every candidate from the same snapshot, on the calling thread.
+    pub(super) fn add_serial_candidates(&mut self, count: usize) {
+        if self.config.n_workers != 1 || self.thread_pool.is_some() {
+            return;
+        }
+        for _ in self.workers.len()..count {
+            self.workers.push(SeparatorWorker {
+                instance: self.instance.clone(),
+                prob: self.prob.clone(),
+                ct: self.ct.clone(),
+                rng: Xoshiro256PlusPlus::seed_from_u64(self.rng.random()),
+                sample_config: self.config.sample_config,
+            });
+        }
+    }
+
     /// Algorithm 9 from https://doi.org/10.48550/arXiv.2509.13329
     pub fn separate(&mut self, term: &impl Terminator, sol_listener: &mut impl SolutionListener) -> (SPSolution, CTSnapshot, SepStats) {
         let mut min_loss_sol = (self.prob.save(), self.ct.save());
@@ -96,6 +114,7 @@ impl Separator {
         let mut n_iter = 0;
         let mut sep_stats = SepStats { total_moves: 0, total_evals: 0 };
         let start = Instant::now();
+        let serial_candidates = self.config.n_workers == 1 && self.workers.len() > 1;
 
         // As long as the strike limit is not reached, and the solution is not yet separated.
         'outer: while n_strikes < self.config.strike_limit && !term.kill() {
@@ -105,6 +124,10 @@ impl Separator {
             debug!("[SEP] [s:{n_strikes},i:{n_iter}]     init_l: {}",FMT().fmt2(initial_strike_loss));
 
             while n_iter_no_improvement < self.config.iter_no_imprv_limit {
+                if serial_candidates && term.kill() {
+                    self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
+                    break 'outer;
+                }
                 let (loss_before, w_loss_before) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
                 sep_stats += self.move_items_multi();
                 let (loss, w_loss) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
@@ -162,6 +185,18 @@ impl Separator {
 
     /// Algorithm 10 from https://doi.org/10.48550/arXiv.2509.13329
     fn move_items_multi(&mut self) -> SepStats {
+        if self.workers.len() == 1 {
+            // The sole worker owns the live master state while moving items.
+            // Swapping the entire problem keeps its CDE and slot keys together
+            // with the tracker. No snapshot or tracker clone is needed.
+            let worker = &mut self.workers[0];
+            std::mem::swap(&mut self.prob, &mut worker.prob);
+            std::mem::swap(&mut self.ct, &mut worker.ct);
+            let stats = worker.move_items();
+            std::mem::swap(&mut self.prob, &mut worker.prob);
+            std::mem::swap(&mut self.ct, &mut worker.ct);
+            return stats;
+        }
         let master_sol = self.prob.save();
 
         // Each branch builds its own closure (borrowck) — parallel via the
@@ -282,5 +317,173 @@ impl Separator {
         });
         debug!("[SEP] changed strip width to {:.3}", new_width);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jagua_rs::io::import::Importer;
+    use jagua_rs::probs::spp::entities::SPPlacement;
+    use jagua_rs::probs::spp::io::{ext_repr::ExtSPInstance, import_instance};
+
+    fn mixed_instance(qty: usize) -> SPInstance {
+        let ext: ExtSPInstance = serde_json::from_value(serde_json::json!({
+            "name": "mixed", "strip_height": 100,
+            "items": [
+                {"id": 0, "demand": qty-1, "allowed_orientations": [0,90],
+                 "shape": {"type": "simple_polygon", "data": [[0,0],[20,0],[20,20],[0,20]]}},
+                {"id": 1, "demand": 1, "allowed_orientations": [0],
+                 "shape": {"type": "simple_polygon", "data": [[0,0],[10,0],[10,20],[0,20]]}}
+            ]
+        })).unwrap();
+        let defaults = crate::config::DEFAULT_SPARROW_CONFIG;
+        import_instance(&Importer::new(defaults.cde_config, None, None, None), &ext).unwrap()
+    }
+
+    #[test]
+    fn serial_candidates_keep_one_physical_worker_in_both_phases() {
+        for (qty, expected, samples) in [(63, 2, (20, 12, 2)), (64, 3, (16, 10, 1))] {
+            let instance = mixed_instance(qty);
+            let mut cfg = crate::config::DEFAULT_SPARROW_CONFIG;
+            cfg.expl_cfg.separator_config.n_workers = 1;
+            cfg.cmpr_cfg.separator_config.n_workers = 1;
+            let count = crate::optimizer::serial_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+            assert_eq!(count, expected);
+            assert_eq!(cfg.expl_cfg.shrink_step, 0.003);
+            for phase in [cfg.expl_cfg.separator_config, cfg.cmpr_cfg.separator_config] {
+                let mut sep = Separator::new(instance.clone(), SPProblem::new(instance.clone()),
+                    Xoshiro256PlusPlus::seed_from_u64(42), phase);
+                sep.add_serial_candidates(count);
+                assert!(sep.thread_pool.is_none());
+                assert_eq!(sep.config.n_workers, 1);
+                assert_eq!(sep.workers.len(), expected);
+                for worker in sep.workers {
+                    let s = worker.sample_config;
+                    assert_eq!((s.n_container_samples, s.n_focussed_samples, s.n_coord_descents), samples);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serial_policy_skips_parallel_continuous_and_single_type_instances() {
+        let mut instance = mixed_instance(4);
+        let mut cfg = crate::config::DEFAULT_SPARROW_CONFIG;
+        let untouched = |cfg: &mut crate::config::SparrowConfig, instance: &SPInstance| {
+            let before = format!("{cfg:?}");
+            let count = crate::optimizer::serial_candidates(instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+            assert_eq!(count, 1);
+            assert_eq!(format!("{cfg:?}"), before);
+        };
+        untouched(&mut cfg, &instance);
+        cfg.expl_cfg.separator_config.n_workers = 1;
+        cfg.cmpr_cfg.separator_config.n_workers = 1;
+        instance.items[1].0.allowed_rotation = jagua_rs::geometry::geo_enums::RotationRange::Continuous;
+        untouched(&mut cfg, &instance);
+        instance.items.pop();
+        untouched(&mut cfg, &instance);
+    }
+
+    #[test]
+    fn serial_move_keeps_the_best_weighted_candidate() {
+        let instance = mixed_instance(4);
+        let mut prob = SPProblem::new(instance.clone());
+        prob.change_strip_width(120.);
+        for (id, x) in [(0, 15.), (0, 18.), (0, 21.), (1, 24.)] {
+            prob.place_item(SPPlacement { item_id: id, d_transf: DTransformation::new(0., (x, 20.)) });
+        }
+        let mut cfg = crate::config::DEFAULT_SPARROW_CONFIG;
+        cfg.expl_cfg.separator_config.n_workers = 1;
+        cfg.cmpr_cfg.separator_config.n_workers = 1;
+        let count = crate::optimizer::serial_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+        let mut sep = Separator::new(instance, prob, Xoshiro256PlusPlus::seed_from_u64(42), cfg.expl_cfg.separator_config);
+        sep.add_serial_candidates(count);
+        let stats = sep.move_items_multi();
+        assert!(stats.total_evals > 0);
+        assert_eq!(sep.prob.n_placed_items(), 4);
+        let best = sep.workers.iter().map(|w| w.ct.get_total_weighted_loss()).fold(f32::INFINITY, f32::min);
+        assert_eq!(sep.ct.get_total_weighted_loss(), best);
+    }
+
+    #[test]
+    fn serial_candidates_recheck_termination_before_moving() {
+        use crate::util::listener::DummySolListener;
+        use std::{cell::Cell, time::Duration};
+
+        struct StopOnSecondPoll(Cell<bool>);
+
+        impl Terminator for StopOnSecondPoll {
+            fn kill(&self) -> bool {
+                self.0.replace(true)
+            }
+
+            fn new_timeout(&mut self, _: Duration) {
+                unreachable!()
+            }
+
+            fn timeout_at(&self) -> Option<Instant> {
+                None
+            }
+        }
+
+        let instance = mixed_instance(4);
+        let mut prob = SPProblem::new(instance.clone());
+        prob.change_strip_width(120.);
+        for (id, x) in [(0, 15.), (0, 18.), (0, 21.), (1, 24.)] {
+            prob.place_item(SPPlacement { item_id: id, d_transf: DTransformation::new(0., (x, 20.)) });
+        }
+        let mut config = crate::config::DEFAULT_SPARROW_CONFIG.expl_cfg.separator_config;
+        config.n_workers = 1;
+        let mut sep = Separator::new(instance, prob, Xoshiro256PlusPlus::seed_from_u64(42), config);
+        sep.add_serial_candidates(2);
+        assert!(sep.ct.get_total_loss() > 0.);
+        let (_, _, stats) = sep.separate(&StopOnSecondPoll(Cell::new(false)), &mut DummySolListener);
+        assert_eq!((stats.total_moves, stats.total_evals), (0, 0));
+    }
+
+    // Historical snapshot path, kept here as a reference for the inline path.
+    fn move_with_snapshots(sep: &mut Separator) -> SepStats {
+        let master = sep.prob.save();
+        let worker = &mut sep.workers[0];
+        worker.load(&master, &sep.ct);
+        let stats = worker.move_items();
+        let best = worker.prob.save();
+        sep.prob.restore(&best);
+        sep.ct = worker.ct.clone();
+        stats
+    }
+
+    #[test]
+    fn inline_moves_match_snapshot_reference() {
+        let ext: ExtSPInstance = serde_json::from_value(serde_json::json!({
+            "name": "inline-reference", "strip_height": 100.0,
+            "items": [{"id": 0, "demand": 4, "allowed_orientations": [0.0, 90.0],
+                "shape": {"type": "simple_polygon", "data": [[0,0],[20,0],[20,20],[0,20],[0,0]]}}]
+        })).unwrap();
+        let defaults = crate::config::DEFAULT_SPARROW_CONFIG;
+        let importer = Importer::new(defaults.cde_config, Some(0.001), None, Some((0.01, 0.01)));
+        let instance = import_instance(&importer, &ext).unwrap();
+        let mut prob = SPProblem::new(instance.clone());
+        prob.change_strip_width(120.0);
+        for x in [5.0, 10.0, 15.0, 20.0] {
+            prob.place_item(SPPlacement { item_id: 0, d_transf: DTransformation::new(0.0, (x, 5.0)) });
+        }
+        let mut cfg = defaults.expl_cfg.separator_config;
+        cfg.n_workers = 1;
+        let make = || Separator::new(instance.clone(), prob.clone(), Xoshiro256PlusPlus::seed_from_u64(42), cfg);
+        let mut inline = make();
+        let mut reference = make();
+        for _ in 0..4 {
+            let a = inline.move_items_multi();
+            let b = move_with_snapshots(&mut reference);
+            assert_eq!((a.total_moves, a.total_evals), (b.total_moves, b.total_evals));
+            assert_eq!(inline.ct.get_total_loss().to_bits(), reference.ct.get_total_loss().to_bits());
+            assert_eq!(inline.ct.get_total_weighted_loss().to_bits(), reference.ct.get_total_weighted_loss().to_bits());
+            assert_eq!(inline.prob.item_demand_qtys, reference.prob.item_demand_qtys);
+            let poses = |p: &SPProblem| p.layout.placed_items.iter()
+                .map(|(key, item)| (key, item.item_id, item.d_transf)).collect::<Vec<_>>();
+            assert_eq!(poses(&inline.prob), poses(&reference.prob));
+        }
     }
 }
