@@ -1,5 +1,5 @@
 /**
- * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.36.
+ * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.37.
  * Extraction des fiches avec workers/nesting/bench/densities_corpus.py.
  *
  * Méthode (reproductible) : chaque cas = un job standard du produit (BPP
@@ -13,7 +13,7 @@ export const BENCHMARKS = {
     meta: {
         runDate: '2026-12-21',
         // Les chiffres correspondent au premier passage de chaque cas sur cette image du worker.
-        version: '63c2cb0b',
+        version: '7d0da6bc',
         machine: {
             en: 'Docker worker on an AMD Ryzen 9 9900X (12 cores/24 threads), 4 vcores allocated per job, 90 s budget',
             fr: 'Worker Docker sur AMD Ryzen 9 9900X (12 cœurs/24 threads), 4 vcores alloués par job, budget 90 s',
@@ -143,7 +143,7 @@ export const BENCHMARKS = {
             requested: 90,
             layouts: 2,
             densityPct: 90.0,
-            smallestGapMm: 1.016,
+            smallestGapMm: 1.0,
             verdict: 'ok',
         },
         {
