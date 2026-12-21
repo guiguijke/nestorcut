@@ -1,7 +1,7 @@
 # Build context is ./workers (repo CI sets it) so the shared worker_common
 # package can be installed into the image.
-# nest-engine (nesting/engine/) uses Rust edition 2024, requiring Rust >= 1.88.
-FROM rust:1.88 AS builder
+# Match nesting/engine/rust-toolchain.toml. Geometry has its own toolchain.
+FROM rust:1.94.1 AS builder
 
 WORKDIR /app
 
@@ -9,7 +9,7 @@ WORKDIR /app
 COPY nesting/engine ./engine
 
 WORKDIR /app/engine
-RUN cargo build --release
+RUN cargo build --release --locked -p nest-engine
 
 FROM rust:1.88 AS geometry
 WORKDIR /src/geometry

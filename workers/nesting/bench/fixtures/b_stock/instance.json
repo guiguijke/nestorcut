@@ -1,0 +1,43 @@
+{
+  "name": "b_stock",
+  "items": [
+    {
+      "id": 0,
+      "demand": 3,
+      "allowed_orientations": [0, 90],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [30, 0], [30, 30], [0, 30]]
+      }
+    }
+  ],
+  "bins": [
+    {
+      "id": 0,
+      "cost": 0,
+      "stock": 1,
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [40, 0], [40, 40], [0, 40]]
+      }
+    },
+    {
+      "id": 1,
+      "cost": 1,
+      "stock": 1,
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [40, 0], [40, 40], [0, 40]]
+      }
+    },
+    {
+      "id": 2,
+      "cost": 200,
+      "stock": 3,
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [46, 0], [46, 45], [0, 45]]
+      }
+    }
+  ]
+}

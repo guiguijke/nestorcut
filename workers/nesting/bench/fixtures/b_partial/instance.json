@@ -1,0 +1,25 @@
+{
+  "name": "b_partial",
+  "items": [
+    {
+      "id": 0,
+      "demand": 2,
+      "allowed_orientations": [0, 90],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [30, 0], [30, 30], [0, 30]]
+      }
+    }
+  ],
+  "bins": [
+    {
+      "id": 0,
+      "cost": 1,
+      "stock": 1,
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [42, 0], [42, 42], [0, 42]]
+      }
+    }
+  ]
+}

@@ -48,7 +48,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.88.0
+          toolchain: 1.94.1
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -57,18 +57,21 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             workers/nesting/engine/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('workers/nesting/engine/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('workers/nesting/engine/Cargo.lock', 'workers/nesting/engine/rust-toolchain.toml') }}
 
       - name: Build nest-engine
-        run: cargo build --release --manifest-path engine/Cargo.toml
+        run: cargo build --locked --release --manifest-path engine/Cargo.toml -p nest-engine
 
       - name: Rust tests
-        run: cargo test --release --manifest-path engine/Cargo.toml
+        run: cargo test --locked --release --manifest-path engine/Cargo.toml
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
+
+      - name: Check native and browser engine determinism
+        run: python bench/determinism_lock.py --bin engine/target/release/nest-engine --golden
 
       - name: Install Python dependencies
         # worker_common (workers/common) holds the shared plumbing imported by

@@ -1,7 +1,9 @@
 use crate::entities::Item;
 use crate::probs::spp::entities::{SPProblem, SPSolution};
 use crate::util::assertions::snapshot_matches_layout;
+use std::sync::Arc;
 
+#[must_use]
 pub fn problem_matches_solution(spp: &SPProblem, sol: &SPSolution) -> bool {
     let SPSolution {
         strip,
@@ -10,15 +12,16 @@ pub fn problem_matches_solution(spp: &SPProblem, sol: &SPSolution) -> bool {
     } = sol;
 
     assert_eq!(*strip, spp.strip);
-    assert_eq!(spp.density(), sol.density(&spp.instance));
+    assert!((spp.density() - sol.density()).abs() <= f32::EPSILON);
     assert!(snapshot_matches_layout(&spp.layout, layout_snapshot));
 
     true
 }
 
-pub fn instance_item_ids_correct(items: &[(Item, usize)]) -> bool {
+#[must_use]
+pub fn instance_item_indices_correct(items: &[(Arc<Item>, usize)]) -> bool {
     items
         .iter()
         .enumerate()
-        .all(|(i, (item, _qty))| item.id == i)
+        .all(|(i, (item, _qty))| item.idx == i)
 }

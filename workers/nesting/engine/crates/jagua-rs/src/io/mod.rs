@@ -1,3 +1,5 @@
+#![doc = concat!(include_str!("reflections.md"), "\n", include_str!("reflection.svg"))]
+
 /// External (serializable) representations of the entities within the library.
 pub mod ext_repr;
 
@@ -9,3 +11,6 @@ pub mod export;
 
 /// All logic for creating SVG from [`Layout`](crate::entities::Layout)s
 pub mod svg;
+
+#[cfg(test)]
+mod tests;

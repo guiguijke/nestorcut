@@ -64,7 +64,7 @@ fn placed_guest(shape: &ExtShape, t: &ExtTransformation) -> Rings {
 fn at(item_id: u64, x: f32, y: f32) -> ExtPlacedItem {
     ExtPlacedItem {
         item_id,
-        transformation: ExtTransformation { rotation: 0.0, translation: (x, y) },
+        transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) },
     }
 }
 
@@ -77,7 +77,7 @@ fn real_case_pose_is_corrected() {
     raw.insert("0".to_string(), vec![hole.clone()]);
 
     // Pièce collée à la paroi gauche du trou (x = 40), à 1,887 mm.
-    let pose = ExtTransformation { rotation: 0.0, translation: (41.887, 100.0) };
+    let pose = ExtTransformation { reflected: false, rotation: 0.0, translation: (41.887, 100.0) };
     let before = ring_min_distance(&hole, &placed_guest(&guest_shape, &pose).outer);
     assert!(
         (before - 1.887).abs() < 1e-3,
@@ -114,6 +114,7 @@ fn twenty_poses_in_the_mouth_window_are_all_corrected() {
     for k in 0..20u32 {
         let d = 1.70 + 0.015 * k as f32; // 1,70 → 1,985
         let pose = ExtTransformation {
+            reflected: false,
             rotation: 0.0,
             translation: (40.0 + d, 90.0 + k as f32),
         };

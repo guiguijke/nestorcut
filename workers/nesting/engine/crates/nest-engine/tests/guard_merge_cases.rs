@@ -5,9 +5,10 @@
 //! 10 < 8 + 2 × space (space 2) : aucune translation légale, la garde retire
 //! la pièce nichée dans le trou.
 
-use jagua_rs::io::ext_repr::{ExtContainer, ExtItem, ExtLayout, ExtPlacedItem, ExtSPolygon, ExtShape, ExtTransformation};
-use jagua_rs::probs::bpp::io::ext_repr::{ExtBPInstance, ExtBPSolution, ExtBin, ExtItem as BpExtItem};
-use jagua_rs::probs::spp::io::ext_repr::{ExtItem as SpExtItem, ExtSPInstance, ExtSPSolution};
+use jagua_rs::io::ext_repr::{ExtContainer, ExtLayout, ExtPlacedItem, ExtSPolygon, ExtShape, ExtTransformation};
+use jagua_rs::probs::bpp::io::ext_repr::{ExtBPSolution, ExtBin};
+use nest_engine::adapter::{ExtItem, DemandItem, ExtBPInstance, ExtSPInstance};
+use jagua_rs::probs::spp::io::ext_repr::ExtSPSolution;
 use nest_engine::bpp::constructive::DirBias;
 use nest_engine::bpp::sa::Cost;
 use nest_engine::config::EngineConfig;
@@ -41,7 +42,7 @@ fn config() -> EngineConfig {
 fn placed(item_id: u64, x: f32, y: f32) -> ExtPlacedItem {
     ExtPlacedItem {
         item_id,
-        transformation: ExtTransformation { rotation: 0.0, translation: (x, y) },
+        transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) },
     }
 }
 
@@ -53,8 +54,8 @@ fn bp_instance() -> ExtBPInstance {
     ExtBPInstance {
         name: "guard-merge-bp".to_owned(),
         items: vec![
-            BpExtItem { base: base_item(0, rect(0.0, 0.0, 100.0, 100.0)), demand: 1 },
-            BpExtItem { base: base_item(1, rect(0.0, 0.0, 8.0, 8.0)), demand: 1 },
+            DemandItem { base: base_item(0, rect(0.0, 0.0, 100.0, 100.0)), demand: 1 },
+            DemandItem { base: base_item(1, rect(0.0, 0.0, 8.0, 8.0)), demand: 1 },
         ],
         bins: vec![ExtBin {
             base: ExtContainer { id: 0, shape: rect(0.0, 0.0, 200.0, 200.0), zones: vec![] },
@@ -79,8 +80,8 @@ fn sp_instance() -> ExtSPInstance {
     ExtSPInstance {
         name: "guard-merge-spp".to_owned(),
         items: vec![
-            SpExtItem { base: base_item(0, rect(0.0, 0.0, 100.0, 100.0)), demand: 1 },
-            SpExtItem { base: base_item(1, rect(0.0, 0.0, 8.0, 8.0)), demand: 1 },
+            DemandItem { base: base_item(0, rect(0.0, 0.0, 100.0, 100.0)), demand: 1 },
+            DemandItem { base: base_item(1, rect(0.0, 0.0, 8.0, 8.0)), demand: 1 },
         ],
         strip_height: 200.0,
     }

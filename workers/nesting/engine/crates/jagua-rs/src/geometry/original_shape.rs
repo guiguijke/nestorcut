@@ -21,8 +21,10 @@ pub struct OriginalShape {
 
 impl OriginalShape {
     pub fn convert_to_internal(&self) -> Result<SPolygon> {
-        // Apply the transformation
-        let mut internal = self.shape.transform_clone(&self.pre_transform.compose());
+        // Apply the transformation.
+        // Rounding can shorten edges slightly, so the polygon is rebuilt to uphold its minimum edge length.
+        let transformed = self.shape.transform_clone(&self.pre_transform.compose());
+        let mut internal = SPolygon::new(transformed.vertices)?;
 
         if let Some(offset) = self.modify_config.offset {
             // Offset the shape
@@ -37,7 +39,7 @@ impl OriginalShape {
             if let Some(narrow_concavity_cutoff) = self.modify_config.narrow_concavity_cutoff {
                 // Close narrow concavities
                 internal =
-                    close_narrow_concavities(&internal, self.modify_mode, narrow_concavity_cutoff);
+                    close_narrow_concavities(&internal, self.modify_mode, narrow_concavity_cutoff)?;
                 // Do another simplification after closing concavities
                 internal = simplify_shape(&internal, self.modify_mode, tolerance / 10.0)?;
             }
@@ -51,18 +53,22 @@ impl OriginalShape {
         Ok(internal)
     }
 
+    #[must_use]
     pub fn centroid(&self) -> Point {
         self.shape.centroid()
     }
 
+    #[must_use]
     pub fn area(&self) -> f32 {
         self.shape.area
     }
 
+    #[must_use]
     pub fn bbox(&self) -> Rect {
         self.shape.bbox
     }
 
+    #[must_use]
     pub fn diameter(&self) -> f32 {
         self.shape.diameter
     }

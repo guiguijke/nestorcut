@@ -17,10 +17,9 @@
 //! En release (`cargo test --release -p nest-engine`) : en debug,
 //! `qt_hazard.rs:111` peut déclencher un `debug_assert` étranger au sujet.
 
-use jagua_rs::io::ext_repr::{ExtItem as ExtBaseItem, ExtShape, ExtSPolygon};
+use jagua_rs::io::ext_repr::{ExtShape, ExtSPolygon};
 use jagua_rs::io::import::Importer;
-use jagua_rs::probs::spp::io::ext_repr::{ExtItem as ExtSPItem, ExtSPInstance};
-use jagua_rs::probs::spp::io::import_instance;
+use nest_engine::adapter::{ExtItem as ExtBaseItem, DemandItem as ExtSPItem, ExtSPInstance, import_sp as import_instance};
 use nest_engine::merge::merge_alternatives_json;
 
 fn fixture() -> serde_json::Value {
@@ -83,9 +82,8 @@ fn importer(separation: f32) -> Importer {
     Importer::new(
         sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
         Some(0.001),
-        Some(separation),
         None,
-    )
+    ).with_min_item_separation(separation).unwrap()
 }
 
 /// Reproductions de l'audit : l'import de la bande ne panique plus quand
@@ -115,9 +113,9 @@ fn import_de_bande_sous_l_espacement_ne_panique_plus() {
     }
 }
 
-/// Un job qui passait déjà garde EXACTEMENT sa largeur initiale aire / H.
+/// Sans dégénérescence, jagua 2 réserve les bords et remplit la hauteur utile.
 #[test]
-fn la_largeur_initiale_est_inchangee_hors_cas_degenere() {
+fn largeur_initiale_sur_la_hauteur_utile_hors_cas_degenere() {
     let inst = ExtSPInstance {
         name: "temoin".into(),
         items: vec![square_item(46.0, 2)],
@@ -125,7 +123,7 @@ fn la_largeur_initiale_est_inchangee_hors_cas_degenere() {
     };
     let sp = import_instance(&importer(2.0), &inst).unwrap();
     let total: f32 = sp.items.iter().map(|(it, d)| it.area() * *d as f32).sum();
-    assert_eq!(sp.base_strip.width.to_bits(), (total / 2000.0).to_bits());
+    assert_eq!(sp.base_strip.width.to_bits(), (2.0 + total / (2000.0 - 2.0)).to_bits());
 }
 
 /// H ≤ espacement : erreur typée, jamais une panique.

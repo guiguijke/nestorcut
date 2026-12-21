@@ -4,6 +4,7 @@ use crate::geometry::geo_traits::{
     CollidesWith, DistanceTo, SeparationDistance, Transformable, TransformableFrom,
 };
 use crate::geometry::primitives::Edge;
+use crate::geometry::primitives::GeometryError;
 use crate::geometry::primitives::Point;
 use crate::geometry::primitives::Rect;
 use anyhow::Result;
@@ -21,12 +22,8 @@ pub struct Circle {
 impl Circle {
     pub fn try_new(center: Point, radius: f32) -> Result<Self> {
         ensure!(
-            radius.is_finite() && radius >= 0.0,
-            "invalid circle radius: {radius}",
-        );
-        ensure!(
-            center.0.is_finite() && center.1.is_finite(),
-            "invalid circle center: {center:?}",
+            radius.is_finite() && radius >= 0.0 && center.0.is_finite() && center.1.is_finite(),
+            GeometryError::InvalidCircle { center, radius }
         );
 
         Ok(Self { center, radius })
@@ -57,10 +54,12 @@ impl Circle {
         bounding_circle
     }
 
+    #[must_use]
     pub fn area(&self) -> f32 {
         self.radius * self.radius * PI
     }
 
+    #[must_use]
     pub fn bbox(&self) -> Rect {
         let (r, x, y) = (self.radius, self.center.0, self.center.1);
         Rect {
@@ -71,6 +70,7 @@ impl Circle {
         }
     }
 
+    #[must_use]
     pub fn diameter(&self) -> f32 {
         self.radius * 2.0
     }

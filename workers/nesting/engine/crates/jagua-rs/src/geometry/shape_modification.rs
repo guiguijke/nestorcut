@@ -7,14 +7,16 @@ use std::cmp::Ordering;
 use crate::geometry::geo_traits::{CollidesWith, DistanceTo};
 use crate::geometry::primitives::Edge;
 use crate::geometry::primitives::Point;
+use crate::geometry::primitives::Rect;
 use crate::geometry::primitives::SPolygon;
+use crate::geometry::short_edges::has_short_edges;
 
+use anyhow::{Result, bail};
 use crate::io::ext_repr::ExtSPolygon;
 use crate::io::import;
-use anyhow::{Result, bail};
 
 /// Whether to strictly inflate or deflate when making any modifications to shape.
-/// Depends on the [`position`](crate::collision_detection::hazards::HazardEntity::scope) of the [`HazardEntity`](crate::collision_detection::hazards::HazardEntity) that the shape represents.
+/// Depends on the [`scope`](crate::collision_detection::hazards::HazardEntity::scope) of the [`HazardEntity`](crate::collision_detection::hazards::HazardEntity) that the shape represents.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShapeModifyMode {
     /// Modify the shape to be strictly larger than the original (superset).
@@ -24,6 +26,7 @@ pub enum ShapeModifyMode {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+/// Shape modification settings. Supplied distances and ratios must be finite and nonnegative.
 pub struct ShapeModifyConfig {
     /// Maximum deviation of the simplified polygon with respect to the original polygon area as a ratio.
     /// If undefined, no simplification is performed.
@@ -34,9 +37,9 @@ pub struct ShapeModifyConfig {
     /// See [`offset_shape`]
     pub offset: Option<f32>,
     /// Definition for narrow concavities that can be closed by a straight edge.
-    /// Defined as a tuple of (max_distance_ratio, max_area_ratio) where:
-    /// - max_distance_ratio: maximum distance between two vertices of a polygon to consider it a narrow concavity, defined as a fraction of the item's diameter.
-    /// - max_area_ratio: maximum area of the sub-shape formed by the vertices between the two vertices, defined as a fraction of the item's area.
+    /// Defined as a tuple of (`max_distance_ratio`, `max_area_ratio`) where:
+    /// - `max_distance_ratio`: maximum distance between two vertices of a polygon to consider it a narrow concavity, defined as a fraction of the item's diameter.
+    /// - `max_area_ratio`: maximum area of the sub-shape formed by the vertices between the two vertices, defined as a fraction of the item's area.
     ///
     /// If undefined, no narrow concavities will be closed.
     /// See [`close_narrow_concavities`]
@@ -46,6 +49,7 @@ pub struct ShapeModifyConfig {
 /// Simplifies a [`SPolygon`] by reducing the number of edges.
 ///
 /// The simplified shape will either be a subset or a superset of the original shape, depending on the [`ShapeModifyMode`].
+/// Its bounding box never exceeds that of the original shape.
 /// The procedure sequentially eliminates edges until either the change in area (ratio)
 /// exceeds `max_area_delta` or the number of edges < 4.
 pub fn simplify_shape(
@@ -58,7 +62,7 @@ pub fn simplify_shape(
     let mut ref_points = shape.vertices.clone();
 
     for _ in 0..shape.n_vertices() {
-        let n_points = ref_points.len() as isize;
+        let n_points = ref_points.len().cast_signed();
         if n_points < 4 {
             //can't simplify further
             break;
@@ -68,7 +72,11 @@ pub fn simplify_shape(
             .map(|i| {
                 let i_prev = (i - 1).rem_euclid(n_points);
                 let i_next = (i + 1).rem_euclid(n_points);
-                Corner(i_prev as usize, i as usize, i_next as usize)
+                Corner(
+                    i_prev.cast_unsigned(),
+                    i.cast_unsigned(),
+                    i_next.cast_unsigned(),
+                )
             })
             .collect_vec();
 
@@ -77,7 +85,7 @@ pub fn simplify_shape(
             //reverse the order of the corners
             corners.reverse();
             //reverse each corner
-            corners.iter_mut().for_each(|c| c.flip());
+            corners.iter_mut().for_each(Corner::flip);
         }
 
         let mut candidates = vec![];
@@ -86,7 +94,7 @@ pub fn simplify_shape(
         let mut prev_corner_type = CornerType::from(prev_corner.to_points(&ref_points));
 
         //Go over all corners and generate candidates
-        for corner in corners.iter() {
+        for corner in &corners {
             let corner_type = CornerType::from(corner.to_points(&ref_points));
 
             //Generate a removal candidate (or not)
@@ -94,24 +102,27 @@ pub fn simplify_shape(
                 (CornerType::Concave, _) => candidates.push(Candidate::Concave(*corner)),
                 (CornerType::Collinear, _) => candidates.push(Candidate::Collinear(*corner)),
                 (CornerType::Convex, CornerType::Convex) => {
-                    candidates.push(Candidate::ConvexConvex(*prev_corner, *corner))
+                    candidates.push(Candidate::ConvexConvex(*prev_corner, *corner));
                 }
                 (_, _) => {}
-            };
+            }
             (prev_corner, prev_corner_type) = (corner, corner_type);
         }
 
         //search the candidate with the smallest change in area that is valid
+        //and does not leave edges that SPolygon::new would remove.
+        //The minimum edge length depends on the diameter of the result, which a replacing vertex can grow.
         let best_candidate = candidates
             .iter()
             .sorted_by_cached_key(|c| {
                 OrderedFloat(calculate_area_delta(&ref_points, c).unwrap_or(f32::INFINITY))
             })
-            .find(|c| candidate_is_valid(&ref_points, c));
+            .filter(|c| candidate_is_valid(&ref_points, c, &shape.bbox))
+            .map(|c| (c, execute_candidate(&ref_points, c)))
+            .find(|(_, new_shape)| !has_short_edges(new_shape));
 
         //if it is within the area change constraints, execute the candidate
-        if let Some(best_candidate) = best_candidate {
-            let new_shape = execute_candidate(&ref_points, best_candidate);
+        if let Some((best_candidate, new_shape)) = best_candidate {
             let new_shape_area = SPolygon::calculate_area(&new_shape);
             let area_delta = (new_shape_area - original_area).abs() / original_area;
             if area_delta <= max_area_change_ratio {
@@ -129,8 +140,7 @@ pub fn simplify_shape(
         }
     }
 
-    //Convert it back to a simple polygon. Une pièce si fine qu'elle n'a plus de
-    //pôle une fois centrée remonte l'erreur (`item_geometry`) au lieu de paniquer.
+    //Convert it back to a simple polygon
     let simpl_shape = SPolygon::new(ref_points)?;
 
     if simpl_shape.n_vertices() < shape.n_vertices() {
@@ -177,12 +187,14 @@ fn calculate_area_delta(shape: &[Point], candidate: &Candidate) -> Result<f32, I
     Ok(area)
 }
 
-fn candidate_is_valid(shape: &[Point], candidate: &Candidate) -> bool {
-    //ensure the removal/replacement does not create any self intersections
+fn candidate_is_valid(shape: &[Point], candidate: &Candidate, bbox: &Rect) -> bool {
+    //ensure the removal/replacement does not create any self intersections, degenerate edges or grow the bounding box
     match candidate {
         Candidate::Collinear(_) => true,
         Candidate::Concave(c) => {
-            let new_edge = Edge::try_new(shape[c.0], shape[c.2]).unwrap();
+            let Ok(new_edge) = Edge::try_new(shape[c.0], shape[c.2]) else {
+                return false;
+            };
             let affected_points = [shape[c.0], shape[c.1], shape[c.2]];
 
             //check for self-intersections
@@ -194,9 +206,16 @@ fn candidate_is_valid(shape: &[Point], candidate: &Candidate) -> bool {
         Candidate::ConvexConvex(c1, c2) => {
             match replacing_vertex_convex_convex_candidate(shape, (*c1, *c2)) {
                 Err(_) => false,
+                //a replacing vertex outside the bounding box would make the shape larger in some dimension,
+                //which can prevent an item from fitting in a container it fits in originally
+                Ok(new_vertex) if !bbox.collides_with(&new_vertex) => false,
                 Ok(new_vertex) => {
-                    let new_edge_1 = Edge::try_new(shape[c1.0], new_vertex).unwrap();
-                    let new_edge_2 = Edge::try_new(new_vertex, shape[c2.2]).unwrap();
+                    let (Ok(new_edge_1), Ok(new_edge_2)) = (
+                        Edge::try_new(shape[c1.0], new_vertex),
+                        Edge::try_new(new_vertex, shape[c2.2]),
+                    ) else {
+                        return false;
+                    };
 
                     let affected_points = [shape[c1.1], shape[c1.0], shape[c2.1], shape[c2.2]];
 
@@ -211,6 +230,7 @@ fn candidate_is_valid(shape: &[Point], candidate: &Candidate) -> bool {
     }
 }
 
+//only used on points without short edges (see `simplify_shape`), so every edge is valid
 fn edge_iter(points: &[Point]) -> impl Iterator<Item = Edge> + '_ {
     let n_points = points.len();
     (0..n_points).map(move |i| {
@@ -220,7 +240,7 @@ fn edge_iter(points: &[Point]) -> impl Iterator<Item = Edge> + '_ {
 }
 
 fn execute_candidate(shape: &[Point], candidate: &Candidate) -> Vec<Point> {
-    let mut points = shape.iter().cloned().collect_vec();
+    let mut points = shape.iter().copied().collect_vec();
     match candidate {
         Candidate::Collinear(c) | Candidate::Concave(c) => {
             points.remove(c.1);
@@ -269,9 +289,9 @@ fn calculate_intersection_in_front(l1: &Edge, l2: &Edge) -> Option<Point> {
     let u_nom = (x2 - x4) * (y2 - y1) - (y2 - y4) * (x2 - x1);
     let u_denom = (x2 - x1) * (y4 - y3) - (y2 - y1) * (x4 - x3);
 
-    let t = if t_denom != 0.0 { t_nom / t_denom } else { 0.0 };
+    let t = if t_denom == 0.0 { 0.0 } else { t_nom / t_denom };
 
-    let u = if u_denom != 0.0 { u_nom / u_denom } else { 0.0 };
+    let u = if u_denom == 0.0 { 0.0 } else { u_nom / u_denom };
 
     if t < 0.0 && u < 0.0 {
         //intersection is in front both vectors
@@ -332,7 +352,7 @@ impl CornerType {
 }
 
 /// Offsets a [`SPolygon`] by a certain `distance` either inwards or outwards depending on the [`ShapeModifyMode`].
-/// Relies on the [`geo_offset`](https://crates.io/crates/geo_offset) crate.
+/// NestorCut: geo-buffer, with a checked fallback for inflation.
 pub fn offset_shape(sp: &SPolygon, mode: ShapeModifyMode, distance: f32) -> Result<SPolygon> {
     offset_shape_with(sp, mode, distance, &robust_inflate_ring)
 }
@@ -451,13 +471,16 @@ pub fn offset_shape_with_limits(
             note_fallback();
             return Ok(geo_ring);
         }
-        // PROCHE : repli silencieux ; s'il échoue, l'anneau de `geo_buffer`
-        // reste (comportement d'avant) mais l'espacement n'est plus tenu :
-        // la pièce est nommée.
-        return Ok(run_fallback().unwrap_or_else(|_| {
-            note_fallback();
-            geo_ring
-        }));
+        // Le réimport peut retirer une arête courte et rogner la marge.
+        // Seul le verdict sur la géométrie effectivement utilisée permet
+        // de rendre le repli sans signaler la pièce.
+        if let Ok(ring) = run_fallback() {
+            if inflate_verdict(sp, &ring, distance) == InflateVerdict::Good {
+                return Ok(ring);
+            }
+        }
+        note_fallback();
+        return Ok(geo_ring);
     }
 
     note_fallback();
@@ -1032,12 +1055,14 @@ pub fn robust_inflate_ring(vertices: &[Point], distance: f32) -> Result<Vec<(f32
     }
 }
 
+#[allow(clippy::too_many_lines)]
 /// Closes narrow concavities in a [`SPolygon`] by replacing them with a straight edge, eliminating the vertices in between.
+#[must_use]
 pub fn close_narrow_concavities(
     orig_shape: &SPolygon,
     mode: ShapeModifyMode,
     (cutoff_distance_ratio, cutoff_area_ratio): (f32, f32),
-) -> SPolygon {
+) -> Result<SPolygon> {
     let mut n_concav_closed = 0;
     let mut shape = orig_shape.clone();
 
@@ -1068,12 +1093,19 @@ pub fn close_narrow_concavities(
                     continue;
                 }
 
+                if c_edge.length() < SPolygon::MIN_EDGE_LENGTH_RATIO * shape.diameter {
+                    //If the edge is too short, SPolygon::new would remove one of its vertices, skip it
+                    continue;
+                }
+
                 if mode == ShapeModifyMode::Inflate
                     && (shape.collides_with(&c_edge.start) || shape.collides_with(&c_edge.end))
                 {
                     //If we are only allowed to inflate the shape and any end point is inside the shape, skip it
                     continue;
-                } else if mode == ShapeModifyMode::Deflate
+                }
+
+                if mode == ShapeModifyMode::Deflate
                     && !(shape.collides_with(&c_edge.start) && shape.collides_with(&c_edge.end))
                 {
                     //If we are only allowed to deflate the shape and both end points are not inside the shape, skip it
@@ -1084,17 +1116,22 @@ pub fn close_narrow_concavities(
                     //If the edge collides with any edge of the shape, reject always
                     continue;
                 }
-                //the eliminated vertices should form a negative area (in inflation mode) or positive area (in deflation mode)
+                //the region cut off by the edge (from i to j, closed by the edge from j back to i)
+                //should have a negative area (in inflation mode) or positive area (in deflation mode)
                 let sub_shape_area = {
                     let sub_shape_points = if j > i {
-                        shape.vertices[i..j].to_vec()
+                        shape.vertices[i..=j].to_vec()
                     } else {
-                        [&shape.vertices[i..], &shape.vertices[..j]].concat()
+                        [&shape.vertices[i..], &shape.vertices[..=j]].concat()
                     };
                     SPolygon::calculate_area(&sub_shape_points)
                 };
-                if sub_shape_area >= 0.0 {
-                    //if the area is not negative, skip it
+                let wrong_side = match mode {
+                    ShapeModifyMode::Inflate => sub_shape_area >= 0.0,
+                    ShapeModifyMode::Deflate => sub_shape_area <= 0.0,
+                };
+                if wrong_side {
+                    //if the region lies on the wrong side of the edge, skip it
                     continue;
                 }
                 if sub_shape_area.abs() > cutoff_area_ratio * shape.area {
@@ -1119,8 +1156,8 @@ pub fn close_narrow_concavities(
         }
         if let Some((i, j)) = best_candidate {
             let mut ref_points = shape.vertices.clone();
-            let start = i as isize + 1;
-            let end = j as isize - 1;
+            let start = i.cast_signed() + 1;
+            let end = j.cast_signed() - 1;
             debug!(
                 "[PS] closing concavity between points (idx: {}, {:?}) and (idx: {}, {:?}) with edge length {:.3} ({} vertices eliminated)",
                 i,
@@ -1134,19 +1171,19 @@ pub fn close_narrow_concavities(
             );
             if start <= end {
                 // if j does not wrap around the shape
-                ref_points.drain((start as usize)..=(end as usize));
+                ref_points.drain(start.cast_unsigned()..=end.cast_unsigned());
             } else {
                 // if j wraps around the shape
-                if (start as usize) < n_points {
+                if start.cast_unsigned() < n_points {
                     //remove from `start` to back
-                    ref_points.drain(start as usize..);
+                    ref_points.drain(start.cast_unsigned()..);
                 }
                 if end >= 0 {
                     //remove from front to `end`
-                    ref_points.drain(0..=(end as usize));
+                    ref_points.drain(0..=end.cast_unsigned());
                 }
             }
-            shape = SPolygon::new(ref_points).expect("invalid shape after closing concavity");
+            shape = SPolygon::new(ref_points)?;
             n_concav_closed += 1;
         } else {
             //no more candidates found, break the loop
@@ -1165,9 +1202,10 @@ pub fn close_narrow_concavities(
         );
     }
 
-    shape
+    Ok(shape)
 }
 
+#[must_use]
 pub fn shape_modification_valid(orig: &SPolygon, simpl: &SPolygon, mode: ShapeModifyMode) -> bool {
     //make sure each point of the original shape is either in the new shape or included (in case of inflation)/excluded (in case of deflation) in the new shape
     let on_edge = |p: &Point| {

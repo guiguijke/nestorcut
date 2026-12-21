@@ -9,24 +9,24 @@
 use jagua_rs::entities::Item;
 use jagua_rs::geometry::fail_fast::SPSurrogateConfig;
 use jagua_rs::geometry::geo_enums::RotationRange;
-use jagua_rs::geometry::shape_modification::{
-    offset_shape, ShapeModifyConfig, ShapeModifyMode,
-};
-use jagua_rs::geometry::OriginalShape;
+use jagua_rs::geometry::shape_modification::{ShapeModifyConfig, ShapeModifyMode, offset_shape};
+use jagua_rs::geometry::{AllowedOrientations, OriginalShape};
 use jagua_rs::io::ext_repr::ExtSPolygon;
 use jagua_rs::io::import::import_simple_polygon;
 
 const SURROGATE: SPSurrogateConfig = SPSurrogateConfig {
     n_pole_limits: [(64, 0.0), (16, 0.8), (8, 0.9)],
-    n_ff_poles: 1,
-    n_ff_piers: 0,
+    ff_pole_area_ratio: 0.5,
 };
 
 fn offset_of(ring: &[(f32, f32)], distance: f32) -> String {
     let sp = import_simple_polygon(&ExtSPolygon(ring.to_vec())).unwrap();
     match offset_shape(&sp, ShapeModifyMode::Inflate, distance) {
-        Ok(s) => format!("OK area={:.1} vertices={}", s.area, s.vertices.len()),
-        Err(e) => format!("ERR {e}"),
+        Ok(s) => {
+            assert!(s.area() > sp.area());
+            format!("OK area={:.1} vertices={}", s.area(), s.vertices().len())
+        }
+        Err(e) => panic!("bar import failed: {e}"),
     }
 }
 
@@ -42,9 +42,19 @@ fn item_new_of(ring: &[(f32, f32)], separation: f32) -> String {
             narrow_concavity_cutoff: None,
         },
     };
-    match Item::new(0, orig, RotationRange::None, None, SURROGATE) {
-        Ok(_) => "OK".to_string(),
-        Err(e) => format!("ERR {e}"),
+    match Item::new(
+        0,
+        0,
+        orig,
+        AllowedOrientations::new(RotationRange::None, vec![]).unwrap(),
+        None,
+        SURROGATE,
+    ) {
+        Ok(item) => {
+            assert!(item.shape_cd().area() > item.area());
+            "OK".to_string()
+        }
+        Err(e) => panic!("bar import failed: {e}"),
     }
 }
 
@@ -73,7 +83,10 @@ fn cw_bar_15x80_item_new() {
         (0.0, 0.0),
     ];
     for separation in [0.5f32, 1.0, 2.0, 3.0] {
-        println!("bar item::new separation {separation}: {}", item_new_of(&ring, separation));
+        println!(
+            "bar item::new separation {separation}: {}",
+            item_new_of(&ring, separation)
+        );
     }
 }
 

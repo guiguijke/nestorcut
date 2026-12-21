@@ -1,0 +1,14 @@
+{
+  "time_budget_sec": 3600,
+  "prng_seed": 42,
+  "n_alternatives": 1,
+  "poly_simpl_tolerance": 0.001,
+  "min_item_separation": 1,
+  "narrow_concavity_cutoff": null,
+  "live_events": false,
+  "n_workers": 1,
+  "separator_workers": 1,
+  "biases": ["balanced"],
+  "sa_max_iterations": 3,
+  "finish_partial_sheet": false
+}

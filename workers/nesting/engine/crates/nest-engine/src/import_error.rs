@@ -13,7 +13,7 @@
 
 use crate::progress::EventSink;
 use anyhow::anyhow;
-use jagua_rs::io::ext_repr::ExtItem;
+use crate::adapter::ExtItem;
 use jagua_rs::io::import::Importer;
 
 /// Longueur retenue de la raison brute de jagua : son message embarque
@@ -38,7 +38,7 @@ fn json_escape(s: &str) -> String {
 /// qui échoue. L'identifiant rendu est l'`id` DÉCLARÉ de l'item (la clé de
 /// l'`itemMap` du worker et du navigateur), pas son rang dans le tableau.
 pub fn locate_failing_item(importer: &Importer, items: &[&ExtItem]) -> Option<(u64, String)> {
-    items.iter().find_map(|it| match importer.import_item(it) {
+    items.iter().enumerate().find_map(|(idx, it)| match it.to_jagua().and_then(|base| importer.import_item(&base, idx)) {
         Ok(_) => None,
         Err(e) => Some((it.id, format!("{e:#}"))),
     })
@@ -76,7 +76,7 @@ pub fn item_import_error(
 }
 
 /// Une pièce ne se place nulle part (lot A) : le constructif SPP n'a trouvé de
-/// place dans AUCUNE largeur de bande (`sparrow::optimizer::lbf::ItemDoesNotFit`,
+/// place dans AUCUNE largeur de bande (`sparrow::optimizer::lbf::ConstructionError`,
 /// avant le lot une assertion tuait le moteur : `panic = "abort"`,
 /// « unreachable » en navigateur), ou le BPP n'a posé aucune pièce parce
 /// qu'une pièce ne tient dans aucune tôle vide.
@@ -85,7 +85,7 @@ pub fn item_import_error(
 /// `{"type":"error","kind":"item_unplaceable","item":…,"reason":…}` pour le
 /// worker Python, et un message préfixé `item_unplaceable:<id>:` pour le
 /// navigateur, dont le seul canal est le message de l'exception wasm.
-pub fn item_unplaceable_error(sink: &EventSink, item_id: usize, reason: &str) -> anyhow::Error {
+pub fn item_unplaceable_error(sink: &EventSink, item_id: u64, reason: &str) -> anyhow::Error {
     let short: String = reason.chars().take(REASON_MAX_CHARS).collect();
     sink(&format!(
         "{{\"type\":\"error\",\"kind\":\"item_unplaceable\",\"item\":{},\"reason\":\"{}\"}}",
@@ -102,12 +102,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn importer() -> Importer {
-        Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(1.0),
-            None,
-        )
+        Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(1.0).unwrap()
     }
 
     fn square(id: u64, size: f32) -> ExtItem {

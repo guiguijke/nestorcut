@@ -5,7 +5,7 @@
 //! both the lbf CLI subprocess and the Python racing tournament.
 
 use jagua_rs::collision_detection::hazards::filter::NoFilter;
-use jagua_rs::entities::{Instance, Layout};
+use jagua_rs::entities::Layout;
 use jagua_rs::geometry::DTransformation;
 use jagua_rs::geometry::geo_traits::TransformableFrom;
 use jagua_rs::geometry::primitives::{Rect, SPolygon};
@@ -143,9 +143,9 @@ pub struct HoleFillEvaluator<'a> {
 impl<'a> HoleFillEvaluator<'a> {
     pub fn new(layout: &'a Layout, item: &'a jagua_rs::entities::Item, bias: DirBias) -> Self {
         let used_bbox = layout
-            .placed_items
+            .placed_items()
             .values()
-            .map(|pi| pi.shape.bbox)
+            .map(|pi| pi.shape().bbox())
             .reduce(|acc, b| merge_rect(&acc, &b))
             // Empty layout: degenerate bbox at the origin, so the first
             // placement is pushed to the bottom-left corner.
@@ -156,11 +156,11 @@ impl<'a> HoleFillEvaluator<'a> {
                 y_max: 0.0,
             });
         let used_area = rect_area(&used_bbox);
-        let bin_bbox = layout.container.outer_cd.bbox;
+        let bin_bbox = layout.container().outer_cd().bbox();
         Self {
             layout,
             item,
-            shape_buff: item.shape_cd.as_ref().clone(),
+            shape_buff: item.shape_cd().as_ref().clone(),
             used_bbox,
             used_area,
             bias,
@@ -176,18 +176,18 @@ impl<'a> SampleEvaluator for HoleFillEvaluator<'a> {
         self.n_evals += 1;
         let cde = self.layout.cde();
         let transf = dt.into();
-        if cde.detect_surrogate_collision(self.item.shape_cd.surrogate(), &transf, &NoFilter) {
+        if cde.detect_surrogate_collision(self.item.shape_cd().surrogate(), &transf, &NoFilter) {
             return SampleEval::Invalid;
         }
-        self.shape_buff.transform_from(&self.item.shape_cd, &transf);
+        self.shape_buff.transform_from(self.item.shape_cd(), &transf);
         if cde.detect_poly_collision(&self.shape_buff, &NoFilter) {
             return SampleEval::Invalid;
         }
-        let b = self.shape_buff.bbox;
+        let b = self.shape_buff.bbox();
         let merged = merge_rect(&self.used_bbox, &b);
         let growth = (rect_area(&merged) - self.used_area).max(0.0);
         let corner = b.corners()[0];
-        let poi = self.shape_buff.poi.center;
+        let poi = self.shape_buff.poi().center;
         let bottom_left = BL_X * (poi.0 + corner.0) + (poi.1 + corner.1);
         // C2 : steer MARGINAL — ne pénalise que la poussée du front dans
         // la direction découragée, pas le niveau déjà atteint.
@@ -211,9 +211,9 @@ impl<'a> SampleEvaluator for HoleFillEvaluator<'a> {
 /// trou/poche interne, elle n'étend pas le front.
 fn marginal_growth(layout: &Layout, item: &jagua_rs::entities::Item, dt: &DTransformation) -> f32 {
     let used = layout
-        .placed_items
+        .placed_items()
         .values()
-        .map(|pi| pi.shape.bbox)
+        .map(|pi| pi.shape().bbox())
         .reduce(|acc, b| merge_rect(&acc, &b))
         .unwrap_or(Rect {
             x_min: 0.0,
@@ -221,10 +221,10 @@ fn marginal_growth(layout: &Layout, item: &jagua_rs::entities::Item, dt: &DTrans
             x_max: 0.0,
             y_max: 0.0,
         });
-    let mut buff = item.shape_cd.as_ref().clone();
+    let mut buff = item.shape_cd().as_ref().clone();
     let transf: jagua_rs::geometry::Transformation = (*dt).into();
-    buff.transform_from(&item.shape_cd, &transf);
-    (rect_area(&merge_rect(&used, &buff.bbox)) - rect_area(&used)).max(0.0)
+    buff.transform_from(item.shape_cd(), &transf);
+    (rect_area(&merge_rect(&used, &buff.bbox())) - rect_area(&used)).max(0.0)
 }
 
 /// Picks a "host" reference item in the layout for focussed sampling: the
@@ -235,12 +235,12 @@ fn pick_host<'a>(
     layout: &'a Layout,
     item: &jagua_rs::entities::Item,
 ) -> Option<jagua_rs::entities::PItemKey> {
-    let item_area = item.shape_cd.area;
+    let item_area = item.shape_cd().area();
     layout
-        .placed_items
+        .placed_items()
         .iter()
-        .filter(|(_, pi)| pi.shape.area > item_area * 1.5)
-        .max_by(|(_, a), (_, b)| a.shape.area.total_cmp(&b.shape.area))
+        .filter(|(_, pi)| pi.shape().area() > item_area * 1.5)
+        .max_by(|(_, a), (_, b)| a.shape().area().total_cmp(&b.shape().area()))
         .map(|(pk, _)| pk)
 }
 
@@ -319,7 +319,7 @@ pub fn construct(
         let item = instance.item(item_id);
 
         let open_layouts: Vec<BPLayoutType> =
-            problem.layouts.keys().map(BPLayoutType::Open).collect();
+            problem.layouts().keys().map(BPLayoutType::Open).collect();
 
         // C1 : décision PAR TÔLE — (1) première tôle à growth == 0
         // (trou/poche) ; (2) sinon FIRST-FIT. NB V3 (vérif 2026-09-04) :
@@ -336,11 +336,11 @@ pub fn construct(
             let BPLayoutType::Open(lkey) = layout_id else {
                 unreachable!()
             };
-            let layout = &problem.layouts[lkey];
+            let layout = &problem.layouts()[lkey];
             if let Some((d_transf, _loss)) = search_layout(layout, item, bias, rng) {
                 let placement = BPPlacement {
                     layout_id,
-                    item_id,
+                    item_idx: item_id,
                     d_transf,
                 };
                 if first_fit.is_none() {
@@ -361,12 +361,12 @@ pub fn construct(
         // adéquation ignorés, et le SA ne peut pas corriger une ouverture.
         if best.is_none() {
             let mut best_bin: Option<((u64, f32), BPPlacement)> = None;
-            for (bin_id, qty) in problem.bin_stock_qtys.iter().enumerate() {
+            for (bin_id, qty) in problem.bin_stock_qtys().iter().enumerate() {
                 if *qty == 0 {
                     continue;
                 }
-                let bin_cost = problem.instance.bins[bin_id].cost;
-                let container = problem.instance.container(bin_id).clone();
+                let bin_cost = instance.bins[bin_id].cost;
+                let container = instance.bins[bin_id].container.clone();
                 let layout = Layout::new(container);
                 if let Some((d_transf, loss)) = search_layout(&layout, item, bias, rng) {
                     let key = (bin_cost, loss);
@@ -375,7 +375,7 @@ pub fn construct(
                             key,
                             BPPlacement {
                                 layout_id: BPLayoutType::Closed { bin_id },
-                                item_id,
+                                item_idx: item_id,
                                 d_transf,
                             },
                         ));
@@ -404,8 +404,8 @@ mod tests {
     use super::*;
     use crate::bpp::sa;
     use jagua_rs::io::import::Importer;
-    use jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance;
-    use jagua_rs::probs::bpp::io::import_instance;
+    use crate::adapter::ExtBPInstance;
+    use crate::adapter::import_bp as import_instance;
     use rand::SeedableRng;
     use rand::rngs::Xoshiro256PlusPlus;
     use std::time::Duration;
@@ -429,12 +429,7 @@ mod tests {
             }]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         import_instance(&importer, &ext).unwrap()
     }
 
@@ -445,7 +440,7 @@ mod tests {
         let seq = sa::initial_sequence(&instance);
         let result = construct(&instance, &seq, 200, DirBias::LeftFirst, &mut rng);
         assert_eq!(result.unplaced, 0, "all 10 rectangles must fit");
-        assert_eq!(result.solution.layout_snapshots.len(), 1, "one sheet suffices");
+        assert_eq!(result.solution.layout_snapshots().len(), 1, "one sheet suffices");
     }
 
     #[test]
@@ -456,12 +451,12 @@ mod tests {
             for seed in [11u64, 12, 13] {
                 let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
                 let result = construct(&instance, &seq, 200, bias, &mut rng);
-                let ls = result.solution.layout_snapshots.values().next().unwrap();
+                let ls = result.solution.layout_snapshots().values().next().unwrap();
                 let mut r: Option<Rect> = None;
-                for pi in ls.placed_items.values() {
+                for pi in ls.placed_items().values() {
                     r = Some(match r {
-                        None => pi.shape.bbox,
-                        Some(acc) => merge_rect(&acc, &pi.shape.bbox),
+                        None => pi.shape().bbox(),
+                        Some(acc) => merge_rect(&acc, &pi.shape().bbox()),
                     });
                 }
                 let r = r.unwrap();
@@ -490,12 +485,12 @@ mod tests {
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
             let result = construct(&instance, &seq, 200, bias, &mut rng);
             assert_eq!(result.unplaced, 0);
-            let ls = result.solution.layout_snapshots.values().next().unwrap();
+            let ls = result.solution.layout_snapshots().values().next().unwrap();
             let mut r: Option<Rect> = None;
-            for pi in ls.placed_items.values() {
+            for pi in ls.placed_items().values() {
                 r = Some(match r {
-                    None => pi.shape.bbox,
-                    Some(acc) => merge_rect(&acc, &pi.shape.bbox),
+                    None => pi.shape().bbox(),
+                    Some(acc) => merge_rect(&acc, &pi.shape().bbox()),
                 });
             }
             r.unwrap()
@@ -561,10 +556,6 @@ mod tests {
         assert!(report.iterations > 0);
     }
 
-    /// With a plateau patience, a converged walk stops long before its
-    /// deadline: the tiny instance reaches its optimum (1 bin) almost
-    /// immediately, so a 0.5s patience must cut a 30s budget short.
-    #[test]
     /// P3 (décision 2026-09-05) : arrêt par ITERATIONS — un walk convergé
     /// s'arrête à ~30 itérations de la dernière amélioration (plancher),
     /// SANS horloge : deux exécutions du même seed s'arrêtent à la MÊME
@@ -599,6 +590,10 @@ mod tests {
         assert!(runs[0] >= 30, "jamais avant le plancher : {}", runs[0]);
     }
 
+    /// With a plateau patience, a converged walk stops long before its
+    /// deadline: the tiny instance reaches its optimum (1 bin) almost
+    /// immediately, so a 0.5s patience must cut a 30s budget short.
+    #[test]
     fn plateau_stops_converged_walk_early() {
         let instance = tiny_instance();
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(4);
@@ -632,8 +627,8 @@ mod scale_tests {
     use super::*;
     use crate::bpp::sa;
     use jagua_rs::io::import::Importer;
-    use jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance;
-    use jagua_rs::probs::bpp::io::import_instance;
+    use crate::adapter::ExtBPInstance;
+    use crate::adapter::import_bp as import_instance;
     use rand::SeedableRng;
     use rand::rngs::Xoshiro256PlusPlus;
     use std::time::Duration;
@@ -644,19 +639,19 @@ mod scale_tests {
     fn nested_sectors(solution: &BPSolution) -> (usize, usize) {
         let mut nested = 0usize;
         let mut total_sectors = 0usize;
-        for ls in solution.layout_snapshots.values() {
+        for ls in solution.layout_snapshots().values() {
             let mut square_centres = Vec::new();
-            for pi in ls.placed_items.values() {
-                if pi.item_id == 0 {
-                    square_centres.push(pi.d_transf.translation());
+            for pi in ls.placed_items().values() {
+                if pi.item().idx() == 0 {
+                    square_centres.push(pi.d_transf().translation());
                 }
             }
-            for pi in ls.placed_items.values() {
-                if pi.item_id != 1 {
+            for pi in ls.placed_items().values() {
+                if pi.item().idx() != 1 {
                     continue;
                 }
                 total_sectors += 1;
-                let c = pi.shape.poi.center;
+                let c = pi.shape().poi().center;
                 if square_centres.iter().any(|&(sx, sy)| {
                     let dx = c.0 - sx;
                     let dy = c.1 - sy;
@@ -705,12 +700,7 @@ mod scale_tests {
                       "shape": {"type": "polygon", "data": {"outer": [[0,0],[400,0],[400,560],[0,560],[0,0]]}}}]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(1.5),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(1.5).unwrap();
         import_instance(&importer, &ext).unwrap()
     }
 
@@ -721,19 +711,19 @@ mod scale_tests {
         let seq = sa::initial_sequence(&instance);
         let result = construct(&instance, &seq, 300, DirBias::LeftFirst, &mut rng);
         eprintln!("unplaced: {}", result.unplaced);
-        for (k, ls) in result.solution.layout_snapshots.iter() {
-            let n_squares = ls.placed_items.values().filter(|pi| pi.item_id == 0).count();
-            let n_sectors = ls.placed_items.values().filter(|pi| pi.item_id == 1).count();
+        for (k, ls) in result.solution.layout_snapshots().iter() {
+            let n_squares = ls.placed_items().values().filter(|pi| pi.item().idx() == 0).count();
+            let n_sectors = ls.placed_items().values().filter(|pi| pi.item().idx() == 1).count();
             eprintln!("layout {:?}: {} squares, {} sectors, density {:.3}",
-                k, n_squares, n_sectors, ls.density(&instance));
+                k, n_squares, n_sectors, ls.placed_item_area() / crate::bpp::net_container_area(ls.container()));
         }
-        eprintln!("total bins: {}", result.solution.layout_snapshots.len());
+        eprintln!("total bins: {}", result.solution.layout_snapshots().len());
         assert_eq!(result.unplaced, 0);
 
         // The 160-piece production target: 2 sheets (area bound), with the
         // sectors filling the squares' holes (4 slots each).
         assert_eq!(
-            result.solution.layout_snapshots.len(),
+            result.solution.layout_snapshots().len(),
             2,
             "expected 2 sheets for the 160-piece case"
         );
@@ -762,20 +752,20 @@ mod scale_tests {
             let result = construct(&instance, &seq, 300, bias, &mut rng);
             assert_eq!(result.unplaced, 0, "{bias:?} must place all 160 items");
             assert_eq!(
-                result.solution.layout_snapshots.len(),
+                result.solution.layout_snapshots().len(),
                 2,
                 "{bias:?} must stay on 2 sheets"
             );
             // Signature: sorted (item, rounded x, rounded y) of every placement.
             let mut sig: Vec<(usize, i64, i64)> = result
                 .solution
-                .layout_snapshots
+                .layout_snapshots()
                 .values()
                 .flat_map(|ls| {
-                    ls.placed_items.values().map(|pi| {
-                        let t = pi.d_transf.translation();
+                    ls.placed_items().values().map(|pi| {
+                        let t = pi.d_transf().translation();
                         (
-                            pi.item_id,
+                            pi.item().idx(),
                             (t.0 * 10.0).round() as i64,
                             (t.1 * 10.0).round() as i64,
                         )
@@ -784,12 +774,12 @@ mod scale_tests {
                 .collect();
             sig.sort_unstable();
             layouts_sig.push((bias, sig));
-            for (k, ls) in result.solution.layout_snapshots.iter() {
+            for (k, ls) in result.solution.layout_snapshots().iter() {
                 let mut r: Option<Rect> = None;
-                for pi in ls.placed_items.values() {
+                for pi in ls.placed_items().values() {
                     r = Some(match r {
-                        None => pi.shape.bbox,
-                        Some(acc) => merge_rect(&acc, &pi.shape.bbox),
+                        None => pi.shape().bbox(),
+                        Some(acc) => merge_rect(&acc, &pi.shape().bbox()),
                     });
                 }
                 let r = r.unwrap();
@@ -893,12 +883,7 @@ mod scale_tests {
             }]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         import_instance(&importer, &ext).unwrap()
     }
 
@@ -914,24 +899,24 @@ mod scale_tests {
         let seq = sa::initial_sequence(&instance);
         let result = construct(&instance, &seq, 200, DirBias::LeftFirst, &mut rng);
         assert_eq!(result.unplaced, 0);
-        assert_eq!(result.solution.layout_snapshots.len(), 2);
+        assert_eq!(result.solution.layout_snapshots().len(), 2);
         // Tôle 1 (premier layout ouvert) : 81 carrés + ≥ 150 fans.
         let first = result
             .solution
-            .layout_snapshots
+            .layout_snapshots()
             .iter()
             .min_by_key(|(k, _ls)| *k)
             .unwrap()
             .1;
         let squares = first
-            .placed_items
+            .placed_items()
             .values()
-            .filter(|pi| pi.item_id == 0)
+            .filter(|pi| pi.item().idx() == 0)
             .count();
         let fans = first
-            .placed_items
+            .placed_items()
             .values()
-            .filter(|pi| pi.item_id == 1)
+            .filter(|pi| pi.item().idx() == 1)
             .count();
         // 150 au banc réel (audit_bpp_replay) ; le synthétique sans trous
         // a un peu moins de bande : ≥ 100 prouve C1 (l'ancien best-fit
@@ -988,23 +973,18 @@ mod scale_tests {
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
         // L'ordre des args Importer::new : (cde, simplification tol,
         // MIN_ITEM_SEPARATION, concavity cutoff) — piège #2 : cutoff None.
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(space),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(space).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(5);
         let seq = sa::initial_sequence(&instance);
         let result = construct(&instance, &seq, 200, DirBias::LeftFirst, &mut rng);
         assert_eq!(result.unplaced, 0);
-        let ls = result.solution.layout_snapshots.values().next().unwrap();
+        let ls = result.solution.layout_snapshots().values().next().unwrap();
         let centers: Vec<(f32, f32)> = ls
-            .placed_items
+            .placed_items()
             .values()
             .map(|pi| {
-                let c = pi.shape.bbox;
+                let c = pi.shape().bbox();
                 (((c.x_min + c.x_max) * 0.5), ((c.y_min + c.y_max) * 0.5))
             })
             .collect();
@@ -1045,12 +1025,7 @@ mod scale_tests {
             ]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(3);
         let seq = sa::initial_sequence(&instance);
@@ -1060,9 +1035,9 @@ mod scale_tests {
         // (coût 10, déclarée en premier).
         let used_bins: Vec<_> = result
             .solution
-            .layout_snapshots
+            .layout_snapshots()
             .values()
-            .map(|ls| (ls.container.outer_cd.bbox.width(), ls.container.outer_cd.bbox.height()))
+            .map(|ls| (ls.container().outer_cd().bbox().width(), ls.container().outer_cd().bbox().height()))
             .collect();
         assert_eq!(used_bins.len(), 1);
         assert!(
@@ -1094,19 +1069,14 @@ mod scale_tests {
             }]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.1),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.1).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(21);
         let seq = sa::initial_sequence(&instance);
         let result = construct(&instance, &seq, 200, DirBias::LeftFirst, &mut rng);
         assert_eq!(result.unplaced, 0, "les 81 carrés doivent être posés");
         assert_eq!(
-            result.solution.layout_snapshots.len(),
+            result.solution.layout_snapshots().len(),
             1,
             "81 carrés 100 à space 0,1 = une seule tôle (grille 9×9)"
         );

@@ -14,15 +14,11 @@ pub struct SparrowConfig {
     pub cde_config: CDEConfig,
     /// Defines the polygon simplification tolerance: maximum allowable inflation of items when simplifying their shape.
     /// Disabled if `None`.
-    /// See [`jagua_rs::io::parser::Parser::new`] for more details.
+    /// See [`jagua_rs::io::import::Importer::new`] for more details.
     pub poly_simpl_tolerance: Option<f32>,
-    /// Defines the minimum distance between items and other hazards.
-    /// Disabled if `None`.
-    /// See [`jagua_rs::io::parser::Parser::new`] for more details.
-    pub min_item_separation: Option<f32>,
     /// Defines a maximum distance and area of a concavity to be considered "narrow" (which will be closed).
     /// Disabled if `None`.
-    /// See [`jagua_rs::io::parser::Parser::new`] for more details.
+    /// See [`jagua_rs::io::import::Importer::new`] for more details.
     pub narrow_concavity_cutoff_ratio: Option<(f32, f32)>,
 }
 
@@ -64,7 +60,6 @@ pub const DEFAULT_SPARROW_CONFIG: SparrowConfig = SparrowConfig {
             strike_limit: 3,
             log_level: log::Level::Info,
             n_workers: 3,
-            eject_area_bias: 0.0,
             sample_config: SampleConfig {
                 n_container_samples: 50,
                 n_focussed_samples: 25,
@@ -82,7 +77,6 @@ pub const DEFAULT_SPARROW_CONFIG: SparrowConfig = SparrowConfig {
             strike_limit: 5,
             log_level: log::Level::Debug,
             n_workers: 3,
-            eject_area_bias: 0.0,
             sample_config: SampleConfig {
                 n_container_samples: 50,
                 n_focussed_samples: 25,
@@ -91,15 +85,11 @@ pub const DEFAULT_SPARROW_CONFIG: SparrowConfig = SparrowConfig {
         },
     },
     cde_config: CDEConfig {
-        quadtree_depth: 4,
-        cd_threshold: 16,
         item_surrogate_config: SPSurrogateConfig {
             n_pole_limits: [(64, 0.0), (16, 0.8), (8, 0.9)],
-            n_ff_poles: 1,
-            n_ff_piers: 0,
+            ff_pole_area_ratio: 0.5,
         },
     },
     poly_simpl_tolerance: Some(0.001),
     narrow_concavity_cutoff_ratio: Some((0.01, 0.01)),
-    min_item_separation: None,
 };

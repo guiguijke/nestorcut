@@ -1,20 +1,24 @@
 // Runs the browser-target wasm artifact on a fixture and prints the canonical
 // SHA-256 of the alternatives (cross-target determinism lock).
-//   node workers/nesting/bench/wasm_canon_hash.mjs [fixture] [--alternatives]
+//   node workers/nesting/bench/wasm_canon_hash.mjs [fixture] [--alternatives] [--wasm FILE]
 // Fixture par défaut : b_demo. Les autres : e0_volute (SPP, repli du
 // gonflement robuste du lot E0), j7a_defaut (chemin par défaut d'un petit job,
 // par `merge_alternatives` — lot A) et j7a_limite (job à la limite de la bascule
 // J7-a, largeur initiale dans la fenêtre sans conteneur), et t_f / t_d (BPP).
 import { existsSync, readFileSync } from 'node:fs';
-import init, { run_nesting, merge_alternatives } from '../../../public/engine/nest_wasm.js';
+import { pathToFileURL } from 'node:url';
 
 const root = new URL('.', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
 
-const wasmBytes = readFileSync(new URL('../../../public/engine/nest_wasm_bg.wasm', root));
-await init(wasmBytes);
+const arg = process.argv.indexOf('--wasm');
+const binary = arg < 0
+  ? new URL('../../../public/engine/nest_wasm_bg.wasm', root)
+  : pathToFileURL(process.argv[arg + 1]);
+const { default: init, run_nesting, merge_alternatives } = await import(new URL('nest_wasm.js', binary));
+await init({ module_or_path: readFileSync(binary) });
 
-const fixture = process.argv[2] || 'b_demo';
+const fixture = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : 'b_demo';
 // Fixture de FUSION : l'entrée de `merge_alternatives` est figée en JSON.
 const mergePath = new URL(`fixtures/${fixture}/merge_input.json`, root);
 let out;
@@ -29,13 +33,20 @@ if (existsSync(mergePath)) {
 
 // Canonical form shared with determinism_lock.py (numbers via String()).
 const num = (x) => String(x);
-const altStr = out.alternatives.map((alt) => {
-  const head = [alt.rank, num(alt.cost ?? alt.strip_width), num(alt.density),
+const thin = existsSync(mergePath) ? [] : out.thin_items;
+if (fixture === 'b_mouth_guard' && out.mouth_guard?.removed !== 1) {
+  throw new Error('Expected one removal by the mouth guard');
+}
+const altStr = 'thin=' + thin.join(',') + '\n' + out.alternatives.map((alt) => {
+  const head = [alt.rank, alt.bias ?? '', alt.cost_detail?.unplaced ?? '', num(alt.cost ?? alt.strip_width), num(alt.density),
     num(alt.iterations ?? alt.evaluations)].join(',');
   const layouts = (alt.solution.layouts || [alt.solution.layout]).map((l) =>
-    l.placed_items
-      .map((pi) => [pi.item_id, num(pi.transformation.rotation),
-        num(pi.transformation.translation[0]), num(pi.transformation.translation[1])].join(','))
+    l.container_id + ':' + l.placed_items
+      .map((pi) => {
+        if (pi.transformation.reflected) throw new Error('Mirrored placement');
+        return [pi.item_id, num(pi.transformation.rotation),
+          num(pi.transformation.translation[0]), num(pi.transformation.translation[1])].join(',');
+      })
       .sort()
       .join(';')
   ).join('|');

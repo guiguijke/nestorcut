@@ -42,14 +42,14 @@ fn import_ring(ring: &[(f32, f32)]) -> Option<SPolygon> {
 }
 
 fn verts(sp: &SPolygon) -> Vec<(f32, f32)> {
-    sp.vertices.iter().map(|p| (p.0, p.1)).collect()
+    sp.vertices().iter().map(|p| (p.0, p.1)).collect()
 }
 
 /// Ce que `geo_buffer` rend pour la pièce : (nombre de polygones, premier
 /// polygone importé).
 fn geo_first(part: &SPolygon, d: f32) -> (usize, Option<Vec<(f32, f32)>>) {
     let poly = geo_types::Polygon::new(
-        part.vertices.iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
+        part.vertices().iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
         vec![],
     );
     let res = geo_buffer::buffer_polygon_rounded(&poly, d as f64).0;
@@ -215,7 +215,7 @@ fn proche_au_dessus_de_la_borne_garde_l_anneau_sans_appeler_le_repli() {
         calls.set(calls.get() + 1);
         robust_inflate_ring(v, d)
     };
-    let work = inflate_fallback_work(&part.vertices, 1.0, f64::INFINITY);
+    let work = inflate_fallback_work(part.vertices(), 1.0, f64::INFINITY);
     assert!(work > 0.0 && work < INFLATE_FALLBACK_MAX_WORK, "la pièce réelle est sous la borne ({work})");
 
     take_fallback_items();
@@ -263,14 +263,52 @@ fn la_borne_separe_le_pathologique_du_reel() {
     let _g = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     let pire = cercle_ondule(500, 0.5);
     let t = std::time::Instant::now();
-    let w = inflate_fallback_work(&pire.vertices, 5.0, INFLATE_FALLBACK_MAX_WORK);
+    let w = inflate_fallback_work(pire.vertices(), 5.0, INFLATE_FALLBACK_MAX_WORK);
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("500 sommets r=0,5 d=5 : travail {w} en {ms:.2} ms");
     assert!(w > INFLATE_FALLBACK_MAX_WORK, "pathologique accepté : {w}");
     assert!(ms < 50.0, "le compte doit rester bon marché : {ms:.1} ms");
 
     let long = cercle_ondule(2000, 50.0);
-    let w = inflate_fallback_work(&long.vertices, 5.0, INFLATE_FALLBACK_MAX_WORK);
+    let w = inflate_fallback_work(long.vertices(), 5.0, INFLATE_FALLBACK_MAX_WORK);
     println!("2000 sommets r=50 d=5 : travail {w}");
     assert!(w < INFLATE_FALLBACK_MAX_WORK, "bord long refusé : {w}");
+}
+
+/// Sur une pièce de 3 m, jagua 2 enlève les arêtes de moins de 0,03 mm.
+/// Les deux anneaux bruts délimitent exactement le même rectangle. Si le
+/// coin disparaît, le bord bas reconstruit passe à 0,98 mm de la pièce.
+#[test]
+fn verdict_apres_retrait_des_aretes_courtes() {
+    use jagua_rs::geometry::shape_modification::{InflateVerdict, inflate_verdict};
+    let part = import_ring(&[(0., 0.), (3000., 0.), (3000., 100.), (0., 100.)]).unwrap();
+    let ring = |y| {
+        import_ring(&[(-1., y), (-1., -1.), (3001., -1.), (3001., 101.), (-1., 101.)]).unwrap()
+    };
+    let intact = ring(-0.95);
+    let cut = ring(-0.98);
+    assert_eq!(intact.vertices().len(), 5);
+    assert_eq!(cut.vertices().len(), 4);
+    assert_eq!(inflate_verdict(&part, &intact, 1.), InflateVerdict::Good);
+    assert!(matches!(inflate_verdict(&part, &cut, 1.), InflateVerdict::Close(_)));
+}
+
+#[test]
+fn proche_repli_ampute_a_import_garde_anneau_et_nomme() {
+    use jagua_rs::geometry::shape_modification::{InflateVerdict, inflate_verdict};
+    let _g = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    let part = b_demo_piece(11);
+    let primary = geo_first(&part, 1.0).1.expect("anneau primaire");
+    // Ce rectangle laisse 1 mm de marge avant le réimport. Le retrait
+    // du deuxième sommet raccourcit cette marge sur le bord inférieur.
+    let fallback = |_: &[Point], _: f32| {
+        Ok(vec![(-1., -0.98), (-1., -1.), (3001., -1.), (3001., 141.), (-1., 141.)])
+    };
+    let imported = import_ring(&fallback(part.vertices(), 1.).unwrap()).unwrap();
+    assert_eq!(imported.vertices().len(), 4);
+    assert!(matches!(inflate_verdict(&part, &imported, 1.), InflateVerdict::Close(_)));
+    let (out, nommes, appels) = run(&part, 1., &fallback);
+    assert_eq!(appels, 1);
+    assert_eq!(nommes, vec![7]);
+    assert_eq!(verts(&out.unwrap()), primary);
 }

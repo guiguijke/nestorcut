@@ -31,7 +31,7 @@ workers/fileprocessing (DXF → polygonParts)
 workers/nesting        (orchestrateur Python → nest-engine (Rust) → DXF/SVG)
 workers/common         (worker_common: mongo, crypto, worker_loop, tokens)
 workers/nesting/engine (Rust workspace: nest-engine + sparrow vendorisé,
-                        jagua-rs = dep crates.io 0.7.2)
+                        jagua-rs 2.0.0 vendorisé, Rust 1.94.1)
 workers/geometry       (workspace Rust dual-target: import/export/métriques
                         wasm = chemin navigateur, parité : note PIPELINE-MAP.md, coffre privé)
 admin/                 (back-office Nuxt)
@@ -329,8 +329,10 @@ DÉPLOIEMENT (schéma : ARCHITECTURE.md §1, coffre privé) :
     left/bottom/balanced) PUIS fallback qualité ; le tri Python final doit
     respecter cet ordre quand les tags existent (pas de re-tri global par
     densité).
-13. **`import_solution` BPP = `unimplemented!()`** dans jagua 0.7.2 : pas
-    de warm-start par placements en BPP. SPP OK.
+13. **Pas de reprise par placements en BPP.** Jagua 2 ne fournit
+    `import_solution` que pour SPP. Le format externe NestorCut est
+    converti dans `nest-engine/src/adapter.rs`. Conserver les identifiants
+    externes, interdire les réflexions et vérifier le coût sur l'aire nette.
 14. **Plateau = vraies améliorations globales seulement** (nouveau best
     width / compression réussie). Les états de travail (ExplImproving /
     ExplInfeas pendant la séparation) ne doivent PAS réarmer l'horloge,
@@ -1675,14 +1677,10 @@ Procédure complète : runbook privé DEPLOY-HETZNER.md (coffre privé).
 ### Règle suites moteur (vérif phase A / P9)
 
 Les suites cargo du moteur se lancent **en release** (le mode de
-livraison et de vérification). En debug, les `debug_assert!` de jagua-rs
-peuvent se déclencher sur des états limites du quadtree sans impact en
-release (constat P9 : `qt_hazard.rs:111`,
-`constricted_hazards.iter().filter(|h| h.is_some()).count() > 0`, tests
-`progress::tests::live_frame_phase2_metrics_in_original_frame`,
-`live_frame_map_back_matches_phase2_export` et
-`bpp::live_frame_tests::bpp_live_frame_matches_final_export_off_center`
-sur un poste, verts partout en release). **Toute assertion de débogage
+livraison et de vérification). Le quadtree de jagua 0.7.2 a disparu.
+Contrôler la parité avec `python bench/determinism_lock.py --golden`
+depuis `workers/nesting` après compilation des deux cibles. Ne réenregistrer
+les références qu'après examen des changements. **Toute assertion de débogage
 déclenchée se documente** (texte exact + test déclencheur) ; aucun test
 n'est étiqueté « préexistant » sans reproduction à HEAD sur un arbre
 propre.

@@ -6,19 +6,9 @@
 //! de pièces posées pour une livraison, la largeur de bande en SPP, la cause pour
 //! un refus.
 //!
-//! - `column_fill.rs` `try_change_strip_width` (rebalance « balanced ») : une
-//!   bande de 1e-5 mm n'a pas de conteneur à la largeur de tôle, le passage est
-//!   sauté, les 4 pièces sont livrées ; retiré, `change_strip_width` panique
-//!   (`problem.rs:35`).
-//! - `container.rs` `can_split` : une tôle BPP de 5e-4 mm posée à (1000, 1000)
-//!   n'a plus de quadtree constructible, le moteur la REFUSE ; retiré, il panique
-//!   (`rect.rs:145`).
-//! - `pole.rs` `try_quadrants` : tôle BPP de 0,002 mm au même endroit, le moteur
-//!   LIVRE sa pièce ; retiré, il panique (`rect.rs:146`).
-//! - `import.rs` `first_buildable_strip` : sans espacement, la largeur de bande
-//!   de départ est cherchée par doublement à partir d'un plancher ; un seul essai
-//!   (2000 / 1e-3 mm) ou pas de plancher (6000 / 1e-5 mm) REFUSE le job que HEAD
-//!   livre.
+//! Jagua 2 ne construit plus de quadtree. Les deux petites tôles décalées
+//! doivent désormais livrer leur pièce. Sur une bande très haute, la largeur
+//! minimale du conteneur peut dépasser celle des pièces. On contrôle les deux.
 //!
 //! En release (`cargo test --release -p nest-engine`), `panic = "abort"` n'étant
 //! pas appliqué aux tests : la panique est attrapée et rendue en échec nommé.
@@ -53,6 +43,7 @@ fn exige_livre(issue: Issue, attendu: usize) -> Option<f64> {
             assert_eq!(posees, attendu, "pièces posées");
             largeur
         }
+        Issue::Refuse(message) => panic!("livraison attendue, refus : {message}"),
         autre => panic!("attendu : livré, obtenu {autre:?}"),
     }
 }
@@ -135,14 +126,17 @@ fn bande_de_1e_5_balanced_une_phase_aboutit() {
 }
 
 #[test]
-fn tole_bpp_de_5e_4_loin_de_l_origine_est_refusee_proprement() {
-    let issue = run("bpp", &bpp(5e-4, 1000.0), &config(0.0, "left", false, None));
-    match issue {
-        Issue::Refuse(msg) => assert!(
-            msg.contains("container too small for a quadtree"),
-            "refus pour une autre cause : {msg}"
-        ),
-        autre => panic!("attendu : refus propre, obtenu {autre:?}"),
+fn tole_bpp_de_5e_4_loin_de_l_origine_aboutit_sans_quadtree() {
+    let sink: EventSink = Arc::new(|_| {});
+    let out = run_json_with_sink("bpp", &bpp(5e-4, 1000.0), &config(0.0, "left", false, None), sink).unwrap();
+    let alt = &out.alternatives[0];
+    assert_eq!(pieces_posees(alt), 1);
+    let pose = &alt["solution"]["layouts"][0]["placed_items"][0];
+    assert_eq!(pose["item_id"], 0);
+    assert_eq!(pose["transformation"]["rotation"].as_f64(), Some(0.0));
+    for axis in 0..2 {
+        let start = pose["transformation"]["translation"][axis].as_f64().unwrap();
+        assert!(start >= 1000.0 && start + 0.000125 <= 1000.0005, "axis {axis}, origin {start}");
     }
 }
 
@@ -152,20 +146,37 @@ fn tole_bpp_de_0_002_loin_de_l_origine_aboutit() {
     exige_livre(issue, 1);
 }
 
-/// H = 2000, deux pièces de 1e-3 mm : la largeur de départ n'existe qu'à partir
-/// du deuxième essai. Un seul essai refuse (`strip_height_below_separation`).
-#[test]
-fn sans_espacement_h_2000_pieces_de_1e_3_est_livre() {
-    let issue = run("spp", &spp(2000.0, 1e-3, 2), &config(0.0, "left", false, Some(1000.0)));
-    let w = exige_livre(issue, 2).expect("largeur de bande");
-    assert!((w - 0.00100001).abs() < 1e-7, "largeur {w}");
+fn check_tall_strip(height: f64, side: f64) {
+    let sink: EventSink = Arc::new(|_| {});
+    let out = run_json_with_sink(
+        "spp", &spp(height, side, 2), &config(0.0, "left", false, Some(1000.0)), sink,
+    ).unwrap();
+    let alt = &out.alternatives[0];
+    assert_eq!(pieces_posees(alt), 2);
+    // Below 1e-5 of its diameter the container loses an edge. Demand
+    // the smallest constructible strip AND check the occupied width.
+    let width = alt["strip_width"].as_f64().unwrap();
+    assert!((width / (height * 1e-5) - 1.0).abs() < 1e-4, "width {width}");
+    let mut ys = Vec::new();
+    for pose in alt["solution"]["layout"]["placed_items"].as_array().unwrap() {
+        assert_eq!(pose["item_id"], 0);
+        let t = &pose["transformation"];
+        assert_eq!(t["rotation"].as_f64(), Some(0.0));
+        let x = t["translation"][0].as_f64().unwrap();
+        let y = t["translation"][1].as_f64().unwrap();
+        assert!(x >= 0.0 && x + side <= side * 1.0001, "x={x}");
+        assert!(y >= 0.0 && y + side <= height, "y={y}");
+        ys.push(y);
+    }
+    assert!((ys[0] - ys[1]).abs() >= side as f32 as f64, "overlap {ys:?}");
 }
 
-/// H = 6000, deux pièces de 1e-5 mm : sous le plancher de doublement, la
-/// largeur ne grandit jamais assez vite ; sans plancher, le job est refusé.
+#[test]
+fn sans_espacement_h_2000_pieces_de_1e_3_est_livre() {
+    check_tall_strip(2000.0, 1e-3);
+}
+
 #[test]
 fn sans_espacement_h_6000_pieces_de_1e_5_est_livre() {
-    let issue = run("spp", &spp(6000.0, 1e-5, 2), &config(0.0, "left", false, Some(1000.0)));
-    let w = exige_livre(issue, 2).expect("largeur de bande");
-    assert!((w - 0.000122).abs() < 1e-6, "largeur {w}");
+    check_tall_strip(6000.0, 1e-5);
 }

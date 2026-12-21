@@ -3,7 +3,7 @@ through the native nest-engine binary and through the browser-target wasm
 artifact (in Node/V8) must produce BIT-IDENTICAL alternatives — SHA-256 of
 the canonical form, tolerance 0.
 
-Six fixtures, toutes verrouillées :
+Fixtures historiques, toutes verrouillées :
   - `b_demo`      (BPP) : le job de démo, pièces convexes.
   - `e0_volute`   (SPP) : trois volutes synthétiques dont le gonflement passe
     par le REPLI robuste de `offset_shape` (lot E0) — le repli tourne aussi
@@ -29,16 +29,29 @@ Six fixtures, toutes verrouillées :
   - `t_d`        (BPP) : cas D du corpus, 30 rectangles 900 × 40 et
     300 rectangles 60 × 40 sur deux tôles 1000 × 1000.
 
+Additional synthetic fixtures cover two-phase searches, non-orthogonal rotations,
+a single tiny part, a narrow concavity, partial orders, stock priority, imported
+sheets with defects (zero and positive clearance) and the raw-hole mouth guard.
+The fallback item IDs emitted during import are part of the canonical form.
+
 The fixture config is work-bounded (sa_max_iterations), so both targets do
 exactly the same work regardless of machine speed (AGENTS.md moteur — libm).
 
 Usage:
     python workers/nesting/bench/determinism_lock.py [nest-engine-bin]
+    python workers/nesting/bench/determinism_lock.py --bin FILE --wasm FILE --record [JSON]
+    python workers/nesting/bench/determinism_lock.py --golden [JSON]
+
+Record only after every fixture passed on both targets. The default reference
+file is fixtures/golden.json. The JS binding must sit next to its .wasm file.
 
 Requires: the release binary built (cargo build --release) and the wasm
 artifact installed (bash workers/nesting/engine/build-wasm.sh), plus node.
 """
+import argparse
 import hashlib
+from decimal import Decimal
+from pathlib import Path
 import itertools
 import json
 import math
@@ -56,6 +69,14 @@ FIXTURES = [
     ("j7a_limite", "spp"),
     ("t_f", "bpp"),
     ("t_d", "bpp"),
+    ("s_asymmetric", "spp"),
+    ("s_concavity", "spp"),
+    ("s_tiny", "spp"),
+    ("b_partial", "bpp"),
+    ("b_stock", "bpp"),
+    ("b_sheet_0", "bpp"),
+    ("b_sheet_2", "bpp"),
+    ("b_mouth_guard", "merge"),
 ]
 
 
@@ -64,16 +85,24 @@ def jsnum(x):
     f = float(x)
     if f.is_integer() and abs(f) < 1e15:
         return str(int(f))
-    return repr(f)
+    if not math.isfinite(f):
+        raise ValueError(f"non-finite output: {x}")
+    if 1e-6 <= abs(f) < 1e21:
+        return format(Decimal(repr(f)), "f").removesuffix(".0")
+    return repr(f).replace("e-0", "e-")
 
 
-def canon(alternatives):
-    lines = []
+def canon(alternatives, thin_items=()):
+    if not alternatives:
+        raise ValueError("empty alternative list")
+    lines = ["thin=" + ",".join(map(str, thin_items))]
     for alt in alternatives:
         cost = alt.get("cost")
         strip = alt.get("strip_width")
         head = ",".join([
             str(alt.get("rank")),
+            str(alt.get("bias") or ""),
+            str((alt.get("cost_detail") or {}).get("unplaced", "")),
             jsnum(cost) if cost is not None else jsnum(strip),
             jsnum(alt.get("density")),
             str(alt.get("iterations") if alt.get("iterations") is not None else alt.get("evaluations")),
@@ -85,15 +114,31 @@ def canon(alternatives):
             items = []
             for pi in l["placed_items"]:
                 t = pi["transformation"]
+                if t.get("reflected", False):
+                    raise ValueError("mirrored placement")
                 items.append(",".join([
                     str(pi["item_id"]),
                     jsnum(t["rotation"]),
                     jsnum(t["translation"][0]),
                     jsnum(t["translation"][1]),
                 ]))
-            lay_lines.append(";".join(sorted(items)))
+            lay_lines.append(str(l["container_id"]) + ":" + ";".join(sorted(items)))
         lines.append(head + "#" + "|".join(lay_lines))
     return "\n".join(lines)
+
+
+def verify_fixture(fixture, alternatives, thin, guard=None):
+    if fixture == "e0_volute" and not thin:
+        raise ValueError("expected import fallback for the spiral fixture")
+    if fixture == "b_mouth_guard" and (guard or {}).get("removed") != 1:
+        raise ValueError("expected one removal by the mouth guard")
+    if fixture in ("b_partial", "b_mouth_guard"):
+        if alternatives[0]["cost_detail"]["unplaced"] != 1:
+            raise ValueError(f"{fixture}: expected one unplaced item")
+    if fixture == "b_stock":
+        sheets = sorted(l["container_id"] for l in alternatives[0]["solution"]["layouts"])
+        if sheets != [0, 1, 2]:
+            raise ValueError(f"{fixture}: expected stock before open format, got {sheets}")
 
 
 def native_hash(bin_path, fixture, problem):
@@ -104,28 +149,38 @@ def native_hash(bin_path, fixture, problem):
         with tempfile.TemporaryDirectory(prefix="nest_det_lock_") as tmp:
             subprocess.run(
                 [bin_path, "--merge", os.path.join(d, "merge_input.json"), "-s", tmp],
-                check=True, capture_output=True,
+                check=True, stdout=subprocess.PIPE,
             )
             merged = json.load(open(os.path.join(tmp, "merged.json")))
         alternatives = merged["alternatives"]
+        verify_fixture(fixture, alternatives, [], merged.get("mouth_guard"))
         return hashlib.sha256(canon(alternatives).encode()).hexdigest(), alternatives
     with tempfile.TemporaryDirectory(prefix="nest_det_lock_") as tmp:
-        subprocess.run(
+        result = subprocess.run(
             [bin_path, "-i", os.path.join(d, "instance.json"),
              "-c", os.path.join(d, "config_det.json"),
              "-s", tmp, "-p", problem],
-            check=True, capture_output=True,
+            check=True, stdout=subprocess.PIPE,
         )
         alternatives = json.load(open(os.path.join(tmp, "alternatives.json")))
-    return hashlib.sha256(canon(alternatives).encode()).hexdigest(), alternatives
+    thin_items = []
+    for line in result.stdout.splitlines():
+        if line.startswith(b"{"):
+            event = json.loads(line)
+            if event.get("type") == "import" and event.get("kind") == "thin_items":
+                thin_items.extend(event["items"])
+    verify_fixture(fixture, alternatives, thin_items)
+    return hashlib.sha256(canon(alternatives, thin_items).encode()).hexdigest(), alternatives
 
 
-def wasm_hash(fixture, include_alternatives=False):
+def wasm_hash(fixture, include_alternatives=False, wasm=None):
     args = ["node", os.path.join(HERE, "wasm_canon_hash.mjs"), fixture]
+    if wasm:
+        args += ["--wasm", wasm]
     if include_alternatives:
         args.append("--alternatives")
     r = subprocess.run(
-        args, check=True, capture_output=True, text=True,
+        args, check=True, stdout=subprocess.PIPE, text=True,
     )
     lines = r.stdout.strip().splitlines()
     return lines[-1], json.loads(lines[-2]) if include_alternatives else None
@@ -190,7 +245,26 @@ def check_t_d(alternatives):
 
 
 def main():
-    bin_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    if not __debug__:
+        raise RuntimeError("geometry checks require Python without -O")
+    parser = argparse.ArgumentParser(description="Compare native and browser engine outputs")
+    parser.add_argument("binary", nargs="?")
+    parser.add_argument("--bin", help="native executable")
+    parser.add_argument("--wasm", help="browser artifact (.wasm)")
+    default = Path(HERE) / "fixtures" / "golden.json"
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record", nargs="?", const=default, type=Path)
+    mode.add_argument("--golden", nargs="?", const=default, type=Path)
+    args = parser.parse_args()
+    if args.binary and args.bin:
+        parser.error("specify either the positional executable or --bin")
+    hashes = {}
+    golden = None
+    if args.golden:
+        golden = json.loads(args.golden.read_text(encoding="utf-8"))
+        if not isinstance(golden, dict) or set(golden) != {name for name, _ in FIXTURES}:
+            parser.error("reference must contain exactly the full fixture set")
+    bin_path = args.bin or args.binary or os.path.join(
         ENGINE, "target", "release",
         "nest-engine.exe" if os.name == "nt" else "nest-engine",
     )
@@ -198,7 +272,7 @@ def main():
     failed = []
     for fixture, problem in FIXTURES:
         nh, alts = native_hash(bin_path, fixture, problem)
-        wh, wasm_alts = wasm_hash(fixture, include_alternatives=fixture in ("t_f", "t_d"))
+        wh, wasm_alts = wasm_hash(fixture, include_alternatives=fixture in ("t_f", "t_d"), wasm=args.wasm)
         a = alts[0]
         print(f"[lock] {fixture} ({problem})")
         print(f"[lock]   native SHA-256: {nh}")
@@ -209,6 +283,10 @@ def main():
         fixture_failed = nh != wh
         if fixture_failed:
             print(f"[lock]   FAIL — alternatives diverge between native and wasm")
+        hashes[fixture] = nh
+        if golden is not None and (nh != golden[fixture] or wh != golden[fixture]):
+            print(f"[lock]   FAIL — expected SHA-256: {golden[fixture]}")
+            fixture_failed = True
         if fixture in ("t_f", "t_d"):
             for target, alternatives in (("native", alts), ("wasm", wasm_alts)):
                 try:
@@ -223,6 +301,9 @@ def main():
     if failed:
         print("[lock] FAIL — " + ", ".join(failed))
         sys.exit(1)
+    if args.record:
+        args.record.write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+        print(f"[lock] wrote {args.record}")
     print(f"[lock] OK — {len(FIXTURES)} fixtures bit-identical (tolerance 0)")
 
 

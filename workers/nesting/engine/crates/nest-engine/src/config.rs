@@ -1,5 +1,4 @@
 use crate::bpp::constructive::DirBias;
-use jagua_rs::collision_detection::CDEConfig;
 use serde::Deserialize;
 use sparrow::config::{
     CompressionConfig, ExplorationConfig, ShrinkDecayStrategy, SparrowConfig,
@@ -129,11 +128,7 @@ pub struct EngineConfig {
     /// (anciens payloads), jamais une erreur.
     #[serde(default)]
     pub raw_holes: Option<std::collections::HashMap<String, Vec<Vec<(f32, f32)>>>>,
-    /// P4 — exposant du biais d'éjection par aire du séparateur GLS
-    /// (0/absent = historique). La perte conteneur pondérée d'un item est
-    /// multipliée par (aire/médiane)^β, clampée [0.25, 4] : à pénétration
-    /// égale, une grosse pièce hors bande coûte plus cher — la séparation
-    /// éjecte d'abord les petites (intuition user 2026-08-28).
+    /// Accepted for compatibility with existing configs. Ignored since jagua 2.
     #[serde(default)]
     pub eject_area_bias: Option<f32>,
 }
@@ -235,15 +230,10 @@ impl EngineConfig {
         let sep_workers = self
             .separator_workers
             .unwrap_or(DEFAULT_SPARROW_CONFIG.expl_cfg.separator_config.n_workers);
-        let eject_bias = self.eject_area_bias.unwrap_or(0.0).clamp(0.0, 2.0);
         SparrowConfig {
             rng_seed: Some(self.prng_seed as usize),
-            cde_config: CDEConfig {
-                quadtree_depth: 5,
-                ..DEFAULT_SPARROW_CONFIG.cde_config
-            },
+            cde_config: DEFAULT_SPARROW_CONFIG.cde_config,
             poly_simpl_tolerance: self.poly_simpl_tolerance,
-            min_item_separation: self.min_item_separation,
             narrow_concavity_cutoff_ratio: self.narrow_concavity_cutoff,
             expl_cfg: ExplorationConfig {
                 time_limit: explore,
@@ -252,7 +242,6 @@ impl EngineConfig {
                     .or(DEFAULT_SPARROW_CONFIG.expl_cfg.max_conseq_failed_attempts),
                 separator_config: SeparatorConfig {
                     n_workers: sep_workers,
-                    eject_area_bias: eject_bias,
                     ..DEFAULT_SPARROW_CONFIG.expl_cfg.separator_config
                 },
                 ..DEFAULT_SPARROW_CONFIG.expl_cfg
@@ -265,7 +254,6 @@ impl EngineConfig {
                 },
                 separator_config: SeparatorConfig {
                     n_workers: sep_workers,
-                    eject_area_bias: eject_bias,
                     ..DEFAULT_SPARROW_CONFIG.cmpr_cfg.separator_config
                 },
                 ..DEFAULT_SPARROW_CONFIG.cmpr_cfg

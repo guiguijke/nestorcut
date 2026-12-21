@@ -1,9 +1,7 @@
 use crate::eval::lbf_evaluator::LBFEvaluator;
 use crate::eval::sample_eval::SampleEval;
 use crate::sample::search::{search_placement, SampleConfig};
-use crate::util::assertions;
 use itertools::Itertools;
-use jagua_rs::entities::Instance;
 use jagua_rs::probs::spp::entities::{SPInstance, SPPlacement, SPProblem};
 use jagua_rs::Instant;
 use log::debug;
@@ -12,28 +10,21 @@ use std::cmp::Reverse;
 use std::iter;
 use rand::rngs::Xoshiro256PlusPlus;
 
-/// Erreur TYPÉE du constructif : une pièce ne se place dans aucune largeur de
-/// bande raisonnable. Remplace l'assertion `strip_width_is_in_check` qui
-/// faisait mourir le moteur (`panic = "abort"` : « unreachable » en
-/// navigateur, job perdu). `item_id` est l'id de l'item de l'instance, le même
-/// que celui déclaré à l'import (ids consécutifs).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ItemDoesNotFit {
-    pub item_id: usize,
-    pub strip_width: f32,
+/// The initial-placement heuristic could not construct a solution.
+/// This is not a proof that the instance is infeasible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstructionError {
+    /// The item's ID in the input instance.
+    pub external_id: u64,
 }
 
-impl std::fmt::Display for ItemDoesNotFit {
+impl std::fmt::Display for ConstructionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "item {} does not seem to fit into the strip (strip-width running away, >{:.3})",
-            self.item_id, self.strip_width
-        )
+        write!(f, "could not construct an initial placement for item {}", self.external_id)
     }
 }
 
-impl std::error::Error for ItemDoesNotFit {}
+impl std::error::Error for ConstructionError {}
 
 pub struct LBFBuilder {
     pub instance: SPInstance,
@@ -47,77 +38,94 @@ impl LBFBuilder {
         instance: SPInstance,
         rng: Xoshiro256PlusPlus,
         sample_config: SampleConfig,
-    ) -> Self {
-        let prob = SPProblem::new(instance.clone());
+    ) -> anyhow::Result<Self> {
+        let prob = SPProblem::new(instance.clone())?;
 
-        Self {
+        Ok(Self {
             instance,
             prob,
             rng,
             sample_config,
-        }
+        })
     }
 
-    pub fn construct(mut self) -> Result<Self, ItemDoesNotFit> {
+    /// Builds a complete initial placement.
+    ///
+    /// Returns an error if strip growth reaches the heuristic limit.
+    pub fn construct(mut self) -> anyhow::Result<Self> {
         let start = Instant::now();
         let n_items = self.instance.items.len();
         let sorted_item_indices = (0..n_items)
             .sorted_by_cached_key(|id| {
-                let item_shape = self.instance.item(*id).shape_cd.as_ref();
+                let item_shape = self.instance.item(*id).shape_cd().as_ref();
                 let convex_hull_area = item_shape.surrogate().convex_hull_area;
-                let diameter = item_shape.diameter;
+                let diameter = item_shape.diameter();
                 Reverse(OrderedFloat(convex_hull_area * diameter))
             })
             .flat_map(|id| {
-                let missing_qty = self.prob.item_demand_qtys[id];
+                let missing_qty = self.prob.item_demand_qtys()[id];
                 iter::repeat_n(id, missing_qty)
             })
             .collect_vec();
 
         debug!("[CONSTR] placing items in order: {:?}",sorted_item_indices);
 
-        for item_id in sorted_item_indices {
-            self.place_item(item_id)?;
+        for item_idx in sorted_item_indices {
+            self.place_item(item_idx)?;
         }
 
-        self.prob.fit_strip();
+        // For a tiny part on a tall strip, tightening can collapse the
+        // container's short edges at f32 resolution. change_strip_width
+        // leaves the original strip intact in that case. Only keep a
+        // nonempty, verified placement; propagate all other failures.
+        if let Err(err) = self.prob.fit_strip() {
+            anyhow::ensure!(
+                self.prob.n_placed_items() > 0 && self.prob.layout().is_collision_free(),
+                err
+            );
+        }
         debug!("[CONSTR] placed all items in width: {:.3} (in {:?})",self.prob.strip_width(), start.elapsed());
         Ok(self)
     }
 
-    fn place_item(&mut self, item_id: usize) -> Result<(), ItemDoesNotFit> {
-        match self.find_placement(item_id) {
-            Some(p_opt) => {
-                self.prob.place_item(p_opt);
-                debug!("[CONSTR] placing item {}/{} with id {} at [{}]",self.prob.layout.placed_items.len(),self.instance.total_item_qty(),p_opt.item_id,p_opt.d_transf);
-                Ok(())
+    fn place_item(&mut self, item_idx: usize) -> anyhow::Result<()> {
+        loop {
+            if let Some(placement) = self.find_placement(item_idx) {
+                self.prob.place_item(placement);
+                debug!("[CONSTR] placing item {}/{} with idx {} at [{}]", self.prob.layout().placed_items().len(), self.instance.total_item_qty(), placement.item_idx, placement.d_transf);
+                return Ok(());
             }
-            None => {
-                debug!("[CONSTR] failed to place item with id {}, expanding strip width",item_id);
-                // Sur une bande à peine plus haute que l'espacement, le conteneur
-                // finit par ne plus exister en s'élargissant : la pièce n'y tient pas.
-                let wider = self.prob.strip_width() * 1.2;
-                if self.prob.try_change_strip_width(wider).is_err() {
-                    return Err(ItemDoesNotFit { item_id, strip_width: wider });
-                }
-                if !assertions::strip_width_is_in_check(&self.prob) {
-                    return Err(ItemDoesNotFit { item_id, strip_width: self.prob.strip_width() });
-                }
-                self.place_item(item_id)
+
+            let next_width = self.prob.strip_width() * 1.2;
+            // Retain the existing heuristic ceiling, without treating it as infeasibility.
+            let width_limit = 2.0 * self.instance.items.iter()
+                .map(|(item, qty)| item.shape_cd().diameter() * *qty as f32)
+                .sum::<f32>();
+            if next_width >= width_limit {
+                let external_id = self.instance.item(item_idx).external_id();
+                return Err(ConstructionError { external_id }.into());
             }
+            debug!("[CONSTR] failed to place item with idx {}, expanding strip width", item_idx);
+            // Widening a very shallow strip can collapse its short edges.
+            // Keep the cause and identify the item so other directions can run.
+            self.prob.change_strip_width(next_width).map_err(|error| {
+                error.context(ConstructionError {
+                    external_id: self.instance.item(item_idx).external_id(),
+                })
+            })?;
         }
     }
 
-    fn find_placement(&mut self, item_id: usize) -> Option<SPPlacement> {
-        let layout = &self.prob.layout;
-        let item = self.instance.item(item_id);
+    fn find_placement(&mut self, item_idx: usize) -> Option<SPPlacement> {
+        let layout = self.prob.layout();
+        let item = self.instance.item(item_idx);
         let evaluator = LBFEvaluator::new(layout, item);
 
         let (best_sample, _) = search_placement(layout, item, None, evaluator, self.sample_config, &mut self.rng);
 
         match best_sample {
             Some((d_transf, SampleEval::Clear { .. })) => {
-                Some(SPPlacement { item_id, d_transf })
+                Some(SPPlacement { item_idx, d_transf })
             }
             _ => None
         }

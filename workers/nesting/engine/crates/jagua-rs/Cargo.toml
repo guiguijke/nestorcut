@@ -11,8 +11,9 @@
 
 [package]
 edition = "2024"
+rust-version = "1.90"
 name = "jagua-rs"
-version = "0.7.2"
+version = "2.0.0"
 authors = ["Jeroen Gardeyn"]
 build = false
 autolib = false
@@ -21,7 +22,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "A fast and fearless Collision Detection Engine for 2D irregular Cutting and Packing problems"
-homepage = "https://github.com/JeroenGar/jagua-rs"
 readme = "README.md"
 keywords = [
     "nesting",
@@ -29,6 +29,11 @@ keywords = [
     "strip",
     "bin",
     "irregular",
+]
+categories = [
+    "algorithms",
+    "mathematics",
+    "science::geo",
 ]
 license = "MPL-2.0"
 repository = "https://github.com/JeroenGar/jagua-rs"
@@ -39,7 +44,6 @@ all-features = true
 
 [features]
 bpp = []
-mspp = []
 spp = []
 
 [lib]
@@ -58,38 +62,24 @@ version = "0.10"
 [dependencies.geo-buffer]
 version = "0.2"
 
-# AJOUT VENDORISÉ (lot E0) : union robuste en arithmétique ENTIÈRE pour le
-# repli du gonflement (voir VENDORED.patch.md §3). Entier ⇒ déterministe
-# cross-plateforme, ce que le float de geo_buffer ne garantit pas.
 [dependencies.i_overlay]
 version = "4"
 default-features = false
 
+[dependencies.libm]
+version = "0.2"
+
 [dependencies.geo-types]
 version = "0.7"
 
-[dependencies.getrandom]
-version = "0.4"
-features = ["wasm_js"]
-default-features = false
-
 [dependencies.itertools]
-version = "0.14"
-
-[dependencies.libm]
-version = "0.2"
+version = "0.15"
 
 [dependencies.log]
 version = "0.4"
 
-[dependencies.ndarray]
-version = "0.17"
-
 [dependencies.ordered-float]
 version = "5.0"
-
-[dependencies.rand_distr]
-version = "0.6"
 
 [dependencies.rayon]
 version = "1.11"
@@ -104,5 +94,8 @@ version = "1.0"
 [dependencies.svg]
 version = "0.18"
 
-[dependencies.web-time]
+[dependencies.thiserror]
+version = "2"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.web-time]
 version = "1.1"

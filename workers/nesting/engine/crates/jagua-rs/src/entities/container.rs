@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use itertools::Itertools;
 
+use crate::collision_detection::hazards::BasicHazardEntity;
 use crate::collision_detection::hazards::Hazard;
-use crate::collision_detection::hazards::HazardEntity;
 use crate::collision_detection::{CDEConfig, CDEngine};
 use crate::geometry::OriginalShape;
+use crate::geometry::fail_fast::SPSurrogateConfig;
 use crate::geometry::primitives::SPolygon;
 
 use anyhow::{Result, ensure};
@@ -13,34 +14,23 @@ use anyhow::{Result, ensure};
 /// A container in which [`Item`](crate::entities::Item)'s can be placed.
 #[derive(Clone, Debug)]
 pub struct Container {
-    /// Unique identifier of the container
-    pub id: usize,
     /// Original contour of the container as defined in the input
-    pub outer_orig: Arc<OriginalShape>,
+    pub(crate) outer_orig: Arc<OriginalShape>,
     /// Contour of the container to be used for collision detection
-    pub outer_cd: Arc<SPolygon>,
+    pub(crate) outer_cd: Arc<SPolygon>,
     /// Zones of different qualities in the container, stored per quality.
-    pub quality_zones: [Option<InferiorQualityZone>; N_QUALITIES],
+    pub(crate) quality_zones: [Option<InferiorQualityZone>; N_QUALITIES],
     /// The initial state of the `CDEngine` for this container. (equivalent to an empty layout using this container)
-    pub base_cde: Arc<CDEngine>,
+    pub(crate) base_cde: Arc<CDEngine>,
 }
 
 impl Container {
     pub fn new(
-        id: usize,
         original_outer: OriginalShape,
         quality_zones: Vec<InferiorQualityZone>,
         cde_config: CDEConfig,
     ) -> Result<Self> {
         let outer = Arc::new(original_outer.convert_to_internal()?);
-        // Le quadtree de la CDE coupe cette boîte `quadtree_depth` fois, par
-        // `Rect::quadrants` qui panique sur un côté trop court : refusé ici.
-        ensure!(
-            outer.bbox.inflate_to_square().can_split(cde_config.quadtree_depth),
-            "container too small for a quadtree of depth {}: {:?}",
-            cde_config.quadtree_depth,
-            outer.bbox
-        );
         let outer_orig = Arc::new(original_outer);
         ensure!(
             quality_zones.len() == quality_zones.iter().map(|qz| qz.quality).unique().count(),
@@ -63,18 +53,17 @@ impl Container {
         };
 
         let base_cde = {
-            let mut hazards = vec![Hazard::new(HazardEntity::Exterior, outer.clone(), false)];
+            let mut hazards = vec![Hazard::new(BasicHazardEntity::Exterior, outer.clone())];
             let qz_hazards = quality_zones
                 .iter()
                 .flatten()
-                .flat_map(|qz| qz.to_hazards());
+                .flat_map(InferiorQualityZone::to_hazards);
             hazards.extend(qz_hazards);
             let base_cde = CDEngine::new(outer.bbox.inflate_to_square(), hazards, cde_config);
             Arc::new(base_cde)
         };
 
         Ok(Self {
-            id,
             outer_cd: outer,
             outer_orig,
             quality_zones,
@@ -82,9 +71,34 @@ impl Container {
         })
     }
 
-    /// The area of the contour of the container, excluding holes
+    /// Gross area of the original outer contour, without subtracting holes or quality zones.
+    #[must_use]
     pub fn area(&self) -> f32 {
-        self.outer_orig.area() - self.quality_zones[0].as_ref().map_or(0.0, |qz| qz.area())
+        self.outer_orig.area()
+    }
+
+    /// Original contour of the container as defined in the input
+    #[must_use]
+    pub fn outer_orig(&self) -> &Arc<OriginalShape> {
+        &self.outer_orig
+    }
+
+    /// Contour of the container to be used for collision detection
+    #[must_use]
+    pub fn outer_cd(&self) -> &Arc<SPolygon> {
+        &self.outer_cd
+    }
+
+    /// Zones of different qualities in the container, stored per quality.
+    #[must_use]
+    pub fn quality_zones(&self) -> &[Option<InferiorQualityZone>; N_QUALITIES] {
+        &self.quality_zones
+    }
+
+    /// The initial state of the `CDEngine` for this container. (equivalent to an empty layout using this container)
+    #[must_use]
+    pub fn base_cde(&self) -> &Arc<CDEngine> {
+        &self.base_cde
     }
 }
 
@@ -95,22 +109,33 @@ pub const N_QUALITIES: usize = 10;
 #[derive(Clone, Debug)]
 pub struct InferiorQualityZone {
     /// Quality of this zone. Higher qualities are superior. A zone with quality 0 is treated as a hole.
-    pub quality: usize,
+    pub(crate) quality: usize,
     /// Contours of this quality-zone as defined in the input file
-    pub shapes_orig: Vec<Arc<OriginalShape>>,
+    pub(crate) shapes_orig: Vec<Arc<OriginalShape>>,
     /// Contours of this quality-zone to be used for collision detection
-    pub shapes_cd: Vec<Arc<SPolygon>>,
+    pub(crate) shapes_cd: Vec<Arc<SPolygon>>,
 }
 
 impl InferiorQualityZone {
-    pub fn new(quality: usize, original_shapes: Vec<OriginalShape>) -> Result<Self> {
-        assert!(
+    /// Converts the shapes for collision detection and generates their surrogates,
+    /// so they can be quantified as collision targets.
+    /// Returns an error for invalid geometry or a quality outside `0..N_QUALITIES`.
+    pub fn new(
+        quality: usize,
+        original_shapes: Vec<OriginalShape>,
+        surrogate_config: SPSurrogateConfig,
+    ) -> Result<Self> {
+        ensure!(
             quality < N_QUALITIES,
             "Quality must be in range of N_QUALITIES"
         );
         let shapes: Result<Vec<Arc<SPolygon>>> = original_shapes
             .iter()
-            .map(|orig| orig.convert_to_internal().map(Arc::new))
+            .map(|orig| {
+                let mut shape = orig.convert_to_internal()?;
+                shape.generate_surrogate(surrogate_config)?;
+                Ok(Arc::new(shape))
+            })
             .collect();
 
         let original_shapes = original_shapes.into_iter().map(Arc::new).collect_vec();
@@ -122,21 +147,58 @@ impl InferiorQualityZone {
         })
     }
 
+    /// Returns a zone with only the shapes whose collision contour satisfies `f`, in their original order.
+    /// Kept shapes are shared, not converted again. Hazard indices refer to the new zone's order.
+    #[must_use]
+    pub fn filtered(&self, mut f: impl FnMut(&SPolygon) -> bool) -> Self {
+        let (shapes_orig, shapes_cd) = self
+            .shapes_orig
+            .iter()
+            .zip(&self.shapes_cd)
+            .filter(|(_, shape)| f(shape))
+            .map(|(orig, cd)| (orig.clone(), cd.clone()))
+            .unzip();
+        Self {
+            quality: self.quality,
+            shapes_orig,
+            shapes_cd,
+        }
+    }
+
     /// Returns the set of hazards induced by this zone.
     pub fn to_hazards(&self) -> impl Iterator<Item = Hazard> {
         self.shapes_cd.iter().enumerate().map(|(idx, shape)| {
             let entity = match self.quality {
-                0 => HazardEntity::Hole { idx },
-                _ => HazardEntity::InferiorQualityZone {
+                0 => BasicHazardEntity::Hole { idx },
+                _ => BasicHazardEntity::InferiorQualityZone {
                     quality: self.quality,
                     idx,
                 },
             };
-            Hazard::new(entity, shape.clone(), false)
+            Hazard::new(entity, shape.clone())
         })
     }
 
+    #[must_use]
     pub fn area(&self) -> f32 {
         self.shapes_orig.iter().map(|shape| shape.area()).sum()
+    }
+
+    /// Quality of this zone. Higher qualities are superior. A zone with quality 0 is treated as a hole.
+    #[must_use]
+    pub fn quality(&self) -> usize {
+        self.quality
+    }
+
+    /// Contours of this quality-zone as defined in the input file
+    #[must_use]
+    pub fn shapes_orig(&self) -> &[Arc<OriginalShape>] {
+        &self.shapes_orig
+    }
+
+    /// Contours of this quality-zone to be used for collision detection
+    #[must_use]
+    pub fn shapes_cd(&self) -> &[Arc<SPolygon>] {
+        &self.shapes_cd
     }
 }

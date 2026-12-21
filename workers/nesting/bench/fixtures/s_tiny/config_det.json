@@ -1,0 +1,16 @@
+{
+  "time_budget_sec": 3600,
+  "prng_seed": 42,
+  "n_alternatives": 1,
+  "poly_simpl_tolerance": 0.001,
+  "min_item_separation": 0,
+  "narrow_concavity_cutoff": null,
+  "live_events": false,
+  "n_workers": 1,
+  "separator_workers": 1,
+  "biases": ["left"],
+  "max_strip_width": 260,
+  "explore_max_conseq_failed_attempts": 1,
+  "compress_failure_decay": 0.45,
+  "two_phase": false
+}

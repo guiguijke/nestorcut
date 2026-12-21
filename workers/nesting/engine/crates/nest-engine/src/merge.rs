@@ -31,10 +31,11 @@ use crate::bpp::sa::Cost;
 use crate::config::EngineConfig;
 use crate::EngineOutput;
 use anyhow::{Context, Result, bail};
-use jagua_rs::io::import::Importer;
-use jagua_rs::probs::bpp::io::ext_repr::{ExtBPInstance, ExtBPSolution};
-use jagua_rs::probs::spp::io::ext_repr::{ExtSPInstance, ExtSPSolution};
-use sparrow::util::io::ExtSPOutput;
+use crate::adapter::ExtBPInstance;
+use jagua_rs::probs::bpp::io::ext_repr::{ExtBPSolution};
+use crate::adapter::ExtSPInstance;
+use jagua_rs::probs::spp::io::ext_repr::{ExtSPSolution};
+use crate::adapter::ExtSPOutput;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -522,6 +523,8 @@ fn merge_sp_json(
 ) -> Result<serde_json::Value> {
     let ext_instance: ExtSPInstance =
         serde_json::from_value(instance_value.clone()).context("parsing SPP instance")?;
+    let source_instance = ext_instance;
+    let ext_instance = source_instance.for_search();
 
     struct ParsedRun {
         seed: u64,
@@ -546,6 +549,7 @@ fn merge_sp_json(
             r.get("solution").cloned().context("run missing solution")?,
         )
         .context("parsing SPP run solution")?;
+        crate::adapter::check_layout(&solution.layout)?;
         parsed.push(ParsedRun {
             seed,
             bias,
@@ -559,18 +563,12 @@ fn merge_sp_json(
     // cross-target via libm, mais pas garanti bit-identique à la mesure
     // interne du serveur — d'où le pass-through recommandé).
     if parsed.iter().any(|r| r.used_height.is_none()) {
-        let sparrow_config = config.sparrow_config();
-        let importer = Importer::new(
-            sparrow_config.cde_config,
-            sparrow_config.poly_simpl_tolerance,
-            sparrow_config.min_item_separation,
-            sparrow_config.narrow_concavity_cutoff_ratio,
-        );
-        let instance = jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance)
+            let importer = crate::adapter::importer(config)?;
+        let instance = crate::adapter::import_sp(&importer, &ext_instance)
             .context("importing SPP instance into jagua-rs (used_height fallback)")?;
         for r in parsed.iter_mut() {
             if r.used_height.is_none() {
-                let sol = jagua_rs::probs::spp::io::import_solution(&instance, &r.solution);
+                let sol = jagua_rs::probs::spp::io::import_solution(&instance, &r.solution)?;
                 r.used_height = Some(crate::spp::used_height(&sol));
             }
         }
@@ -624,7 +622,7 @@ fn merge_sp_json(
         None
     };
     let mut merged = merge_sp_runs(
-        &ext_instance,
+        &source_instance,
         &sp_runs,
         mode,
         config.max_strip_width,
@@ -648,6 +646,8 @@ fn merge_bp_json(
 ) -> Result<serde_json::Value> {
     let ext_instance: ExtBPInstance =
         serde_json::from_value(instance_value.clone()).context("parsing BPP instance")?;
+    let source_instance = ext_instance;
+    let ext_instance = source_instance.for_search();
     let total_demand: u64 = ext_instance.items.iter().map(|it| it.demand).sum();
 
     let mut bp_runs = Vec::with_capacity(runs.len());
@@ -663,6 +663,9 @@ fn merge_bp_json(
             r.get("solution").cloned().context("run missing solution")?,
         )
         .context("parsing BPP run solution")?;
+        for layout in &solution.layouts {
+            crate::adapter::check_layout(layout)?;
+        }
         let cost: Cost = match r.get("cost_detail") {
             None | Some(serde_json::Value::Null) => {
                 // Repli : unplaced reconstruit depuis la demande, bin_cost =
@@ -717,7 +720,7 @@ fn merge_bp_json(
     let mouth = crate::mouth_guard::guard_bp_runs(&ext_instance, config, &mut bp_runs);
     let silent: crate::progress::EventSink = std::sync::Arc::new(|_: &str| {});
     crate::bpp::refuse_if_nothing_placed(&ext_instance, config, &bp_runs, &silent)?;
-    let merged = merge_bp_runs(&ext_instance, &bp_runs, &biases, config.n_alternatives)
+    let merged = merge_bp_runs(&source_instance, &bp_runs, &biases, config.n_alternatives)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(serde_json::json!({
         "problem": "bpp",
@@ -751,6 +754,7 @@ mod tests {
                 .map(|&(item_id, rotation, tx, ty)| ExtPlacedItem {
                     item_id,
                     transformation: ExtTransformation {
+                        reflected: false,
                         rotation,
                         translation: (tx, ty),
                     },
@@ -784,8 +788,8 @@ mod tests {
     fn bp_instance(demand: u64) -> ExtBPInstance {
         ExtBPInstance {
             name: "test-bp".to_owned(),
-            items: vec![jagua_rs::probs::bpp::io::ext_repr::ExtItem {
-                base: jagua_rs::io::ext_repr::ExtItem {
+            items: vec![crate::adapter::DemandItem {
+                base: crate::adapter::ExtItem {
                     id: 0,
                     allowed_orientations: None,
                     shape: jagua_rs::io::ext_repr::ExtShape::SimplePolygon(

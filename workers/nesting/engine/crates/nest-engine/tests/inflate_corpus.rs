@@ -86,9 +86,9 @@ struct T2Seul {
 }
 
 fn classe_de(part: &SPolygon, d: f32) -> Mesure {
-    let verts = part.vertices.len();
+    let verts = part.vertices().len();
     let poly = geo_types::Polygon::new(
-        part.vertices.iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
+        part.vertices().iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
         vec![],
     );
     let t = Instant::now();
@@ -110,11 +110,11 @@ fn classe_de(part: &SPolygon, d: f32) -> Mesure {
     let dist = inflate_min_boundary_distance(part, &ring);
     let ratio = dist / d as f64;
     let mk = |classe| Mesure { classe, verts, ratio, t2_seul: None };
-    if !(ring.area >= part.area) {
+    if !(ring.area() >= part.area()) {
         return mk(3);
     }
-    let rv: Vec<(f32, f32)> = ring.vertices.iter().map(|p| (p.0, p.1)).collect();
-    if !point_in_ring((part.vertices[0].0, part.vertices[0].1), &rv) {
+    let rv: Vec<(f32, f32)> = ring.vertices().iter().map(|p| (p.0, p.1)).collect();
+    if !point_in_ring((part.vertices()[0].0, part.vertices()[0].1), &rv) {
         return mk(4);
     }
     let t2 = d as f64 * T2_RATIO - T2_SLACK;
@@ -129,15 +129,15 @@ fn classe_de(part: &SPolygon, d: f32) -> Mesure {
     };
     if m.classe == 6 || m.classe == 7 {
         let t = Instant::now();
-        let rep = robust_inflate_ring(&part.vertices, d)
+        let rep = robust_inflate_ring(part.vertices(), d)
             .ok()
             .and_then(|r| import_simple_polygon(&ExtSPolygon(r)).ok());
         let repli_ms = t.elapsed().as_secs_f64() * 1000.0;
         if let Some(rep) = rep {
             let rd = inflate_min_boundary_distance(part, &rep);
             m.t2_seul = Some(T2Seul {
-                geo_verts: ring.vertices.len(),
-                repli_verts: rep.vertices.len(),
+                geo_verts: ring.vertices().len(),
+                repli_verts: rep.vertices().len(),
                 geo_ms,
                 repli_ms,
                 repli_ok_t2: rd >= t2,
@@ -352,7 +352,7 @@ fn fixtures_du_banc() {
 /// Temps (ms) de `robust_inflate_ring`, ou `None` au-delà de `cap_s` secondes
 /// (le fil abandonné continue en arrière-plan : on ne relance pas plus gros).
 fn temps_repli(part: &SPolygon, d: f32, cap_s: u64) -> Option<f64> {
-    let v = part.vertices.clone();
+    let v = part.vertices().to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let t = Instant::now();
@@ -386,7 +386,7 @@ fn calibrage_du_repli() {
                     println!("n={n} r={r} d={d} : non importable");
                     continue;
                 };
-                let w = inflate_fallback_work(&part.vertices, d, f64::INFINITY);
+                let w = inflate_fallback_work(part.vertices(), d, f64::INFINITY);
                 cas.push((w, n, r, d, part));
             }
         }
@@ -436,14 +436,14 @@ fn corpus_borne_du_repli() {
             continue;
         };
         for d in [0.25f32, 0.5, 1.0, 1.5] {
-            let w = inflate_fallback_work(&part.vertices, d, f64::INFINITY);
+            let w = inflate_fallback_work(part.vertices(), d, f64::INFINITY);
             let ms = temps_repli(&part, d, 20).unwrap_or(f64::INFINITY);
             total += 1;
             max_w = max_w.max(w);
             if w > INFLATE_FALLBACK_MAX_WORK {
                 refuses += 1;
             }
-            rows.push((ms, w, format!("{}#{}", o["file"].as_str().unwrap(), o["part"]), d, part.vertices.len()));
+            rows.push((ms, w, format!("{}#{}", o["file"].as_str().unwrap(), o["part"]), d, part.vertices().len()));
         }
     }
     rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());

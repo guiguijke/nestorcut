@@ -67,7 +67,7 @@ fn primary_path_only(ring: &[(f32, f32)], distance: f32) -> Result<f32, String> 
             .collect(),
     );
     import_simple_polygon(&ext)
-        .map(|sp| sp.area)
+        .map(|sp| sp.area())
         .map_err(|e| format!("{e}"))
 }
 
@@ -76,7 +76,7 @@ fn controle_negatif_geo_buffer_seul_perd_la_volute() {
     let ring = volute_ring(0.3, 1.2, 2.5, 400);
     let brut = ring_area(&ring);
     let sp = import_simple_polygon(&ExtSPolygon(ring.clone())).unwrap();
-    let vues: Vec<(f32, f32)> = sp.vertices.iter().map(|p| (p.0, p.1)).collect();
+    let vues: Vec<(f32, f32)> = sp.vertices().iter().map(|p| (p.0, p.1)).collect();
     println!("volute brute : aire {brut:.1} mm2, {} sommets", ring.len());
     // Aux deux espacements de la spécification (2 mm et 0,5 mm, donc offsets
     // 1 mm et 0,25 mm), le chemin primaire ne rend PAS un gonflement.
@@ -109,7 +109,7 @@ fn le_repli_gonfle_vraiment_la_volute() {
     for distance in [1.0f32, 0.25] {
         let out = offset_shape(&sp, ShapeModifyMode::Inflate, distance)
             .unwrap_or_else(|e| panic!("offset {distance} refusé : {e}"));
-        let gonflee: Vec<(f32, f32)> = out.vertices.iter().map(|p| (p.0, p.1)).collect();
+        let gonflee: Vec<(f32, f32)> = out.vertices().iter().map(|p| (p.0, p.1)).collect();
         let aire = ring_area(&gonflee);
         println!(
             "offset {distance} : aire {brut:.1} -> {aire:.1} mm2, {} -> {} sommets",
@@ -183,13 +183,9 @@ fn spp_trois_volutes_garde_l_espacement() {
     let poses: Vec<_> = placed
         .iter()
         .map(|pi| {
-            let t = jagua_rs::io::ext_repr::ExtTransformation {
-                rotation: pi["transformation"]["rotation"].as_f64().unwrap() as f32,
-                translation: (
-                    pi["transformation"]["translation"][0].as_f64().unwrap() as f32,
-                    pi["transformation"]["translation"][1].as_f64().unwrap() as f32,
-                ),
-            };
+            let t: jagua_rs::io::ext_repr::ExtTransformation =
+                serde_json::from_value(pi["transformation"].clone()).unwrap();
+            assert!(!t.reflected, "the exported item must preserve its handedness");
             place_rings(&base[0], &t)
         })
         .collect();

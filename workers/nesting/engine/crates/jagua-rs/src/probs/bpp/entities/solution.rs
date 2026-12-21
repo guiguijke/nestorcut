@@ -7,14 +7,31 @@ use slotmap::SecondaryMap;
 /// Can be used to restore to a previous state.
 #[derive(Debug, Clone)]
 pub struct BPSolution {
-    /// A map of the layout snapshots, identified by the same keys as in the problem
-    pub layout_snapshots: SecondaryMap<LayKey, LayoutSnapshot>,
+    /// Layout snapshots keyed by their keys at capture time.
+    pub(crate) layout_snapshots: SecondaryMap<LayKey, LayoutSnapshot>,
+    /// Source bin index for each layout.
+    pub(crate) layout_bins: SecondaryMap<LayKey, usize>,
     /// Instant the solution was created
     pub time_stamp: Instant,
 }
 
 impl BPSolution {
-    pub fn density(&self, instance: &BPInstance) -> f32 {
+    #[must_use]
+    pub fn layout_snapshots(&self) -> &SecondaryMap<LayKey, LayoutSnapshot> {
+        &self.layout_snapshots
+    }
+
+    #[must_use]
+    pub fn layout_bins(&self) -> &SecondaryMap<LayKey, usize> {
+        &self.layout_bins
+    }
+
+    #[must_use]
+    pub fn density(&self) -> f32 {
+        // Empty solutions are exported to JSON, which cannot encode NaN.
+        if self.layout_snapshots.is_empty() {
+            return 0.0;
+        }
         let total_bin_area = self
             .layout_snapshots
             .values()
@@ -24,25 +41,17 @@ impl BPSolution {
         let total_item_area = self
             .layout_snapshots
             .values()
-            .map(|ls| ls.placed_item_area(instance))
+            .map(LayoutSnapshot::placed_item_area)
             .sum::<f32>();
 
-        // Patch lot A (VENDORED.patch.md point 7) : une solution SANS tôle
-        // (aucune pièce posée) donnait 0/0 = NaN, sérialisé en `null`, et
-        // `merge_alternatives` échouait à relire son propre export
-        // (« invalid type: null, expected f32 »). Densité nulle, comme un
-        // layout vide.
-        if total_bin_area == 0.0 {
-            return 0.0;
-        }
         total_item_area / total_bin_area
     }
 
+    #[must_use]
     pub fn cost(&self, instance: &BPInstance) -> u64 {
-        self.layout_snapshots
+        self.layout_bins
             .values()
-            .map(|ls| ls.container.id)
-            .map(|id| instance.bins[id].cost)
+            .map(|idx| instance.bins[*idx].cost)
             .sum()
     }
 }

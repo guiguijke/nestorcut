@@ -182,7 +182,7 @@ fn mesure(part: &[(f32, f32)], inflated: &[(f32, f32)]) -> Mesure {
 }
 
 fn verts(sp: &SPolygon) -> Vec<(f32, f32)> {
-    sp.vertices.iter().map(|p| (p.0, p.1)).collect()
+    sp.vertices().iter().map(|p| (p.0, p.1)).collect()
 }
 
 fn import_ring(ring: &[(f32, f32)]) -> Option<SPolygon> {
@@ -234,7 +234,7 @@ fn toutes_les_volutes() -> Vec<Cas> {
 /// importable (c'est lui qui était accepté sans contrôle).
 fn geo_buffer_ring(part: &SPolygon, d: f32) -> Option<Vec<(f32, f32)>> {
     let poly = geo_types::Polygon::new(
-        part.vertices.iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
+        part.vertices().iter().map(|p| (p.0 as f64, p.1 as f64)).collect(),
         vec![],
     );
     let res = geo_buffer::buffer_polygon_rounded(&poly, d as f64).0;
@@ -561,7 +561,7 @@ fn croisement_a_seuil_nul_est_grossier() {
     let part = import_ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]).unwrap();
     // Anneau plus grand en aire mais décalé : ses bords traversent ceux de la pièce.
     let ring = import_ring(&[(5.0, 5.0), (30.0, 5.0), (30.0, 30.0), (5.0, 30.0)]).unwrap();
-    assert!(ring.area >= part.area);
+    assert!(ring.area() >= part.area());
     for d in [0.0f32, 1.0] {
         assert!(
             matches!(inflate_verdict(&part, &ring, d), InflateVerdict::Gross(_)),
@@ -626,13 +626,9 @@ fn bout_en_bout_deux_volutes_gardent_l_espacement_et_sont_nommees() {
         let poses: Vec<_> = placed
             .iter()
             .map(|pi| {
-                let t = ExtTransformation {
-                    rotation: pi["transformation"]["rotation"].as_f64().unwrap() as f32,
-                    translation: (
-                        pi["transformation"]["translation"][0].as_f64().unwrap() as f32,
-                        pi["transformation"]["translation"][1].as_f64().unwrap() as f32,
-                    ),
-                };
+                let t: ExtTransformation =
+                    serde_json::from_value(pi["transformation"].clone()).unwrap();
+                assert!(!t.reflected, "the exported item must preserve its handedness");
                 place_rings(&base[0], &t)
             })
             .collect();
@@ -760,8 +756,8 @@ fn cout_du_controle() {
             let ms_mesure = t.elapsed().as_secs_f64() * 1000.0;
             println!(
                 "controle {nom} : {} sommets pièce, {} gonflé -> {ms:.2} ms (verdict {r:?}), mesure exacte {ms_mesure:.2} ms (dist {dist:.4})",
-                part.vertices.len(),
-                inf.vertices.len()
+                part.vertices().len(),
+                inf.vertices().len()
             );
             pire_ms[k] = pire_ms[k].max(ms).max(ms_mesure);
             // La couronne pousse radialement : sa distance réelle est <= d
@@ -785,7 +781,7 @@ fn cout_du_controle() {
     for (deg, borne_ms) in [(0.0f64, 30.0f64), (45.0, 400.0)] {
         let part = import_ring(&spirale_carree(1.0, 0.0, 2001, deg)).expect("spirale pièce");
         let inf = import_ring(&spirale_carree(2.0, 1.0, 2001, deg)).expect("spirale anneau");
-        assert_eq!((part.vertices.len(), inf.vertices.len()), (4002, 4002));
+        assert_eq!((part.vertices().len(), inf.vertices().len()), (4002, 4002));
         let t = std::time::Instant::now();
         let r = inflate_ring_defect(&part, &inf, d);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -840,7 +836,7 @@ fn mesure_exacte_egale_la_force_brute() {
             );
             let thr = (d as f64 * INFLATE_GROSS_RATIO).max(0.0);
             let verdict = inflate_verdict(&part, &inf, d);
-            if inf.area >= part.area {
+            if inf.area() >= part.area() {
                 assert_eq!(
                     verdict == InflateVerdict::Gross("boundary closer than the offset distance"),
                     exact < thr,

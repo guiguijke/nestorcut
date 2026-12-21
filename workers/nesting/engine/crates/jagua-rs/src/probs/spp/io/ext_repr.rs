@@ -7,6 +7,10 @@ use crate::io::ext_repr::ExtLayout;
 pub struct ExtSPInstance {
     /// The name of the instance
     pub name: String,
+    /// Minimum distance between items and other hazards, in input units.
+    /// Must be finite and nonnegative. Omitted means zero; null is invalid.
+    #[serde(default)]
+    pub min_item_separation: f32,
     /// Set of items to be produced
     pub items: Vec<ExtItem>,
     /// Fixed height of the strip
@@ -28,7 +32,7 @@ pub struct ExtItem {
 pub struct ExtSPSolution {
     /// The strip width of the solution
     pub strip_width: f32,
-    /// Layouts which compose the solution
+    /// Layout of the single strip. Exports always use `container_id: 0`.
     pub layout: ExtLayout,
     /// Sum of the area of the produced items divided by the sum of the area of the containers
     pub density: f32,

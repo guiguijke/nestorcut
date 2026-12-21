@@ -88,6 +88,7 @@ fn pack(
                     placed_items.push(ExtPlacedItem {
                         item_id: id as u64,
                         transformation: ExtTransformation {
+                            reflected: false,
                             rotation: part.angle,
                             translation: (
                                 (x + dx - part.origin.0) as f32,

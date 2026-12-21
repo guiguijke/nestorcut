@@ -348,7 +348,7 @@ mod tests {
     }
 
     fn at(r: &Rings, x: f32, y: f32) -> Rings {
-        place_rings(r, &ExtTransformation { rotation: 0.0, translation: (x, y) })
+        place_rings(r, &ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) })
     }
 
     #[test]
@@ -426,7 +426,7 @@ mod tests {
         }
         let r = place_rings(
             &Rings { outer: vec![(1.0, 2.0), (5.0, 2.0), (5.0, 4.0), (1.0, 4.0)], holes: vec![] },
-            &ExtTransformation { rotation: 90.0, translation: (10.0, 20.0) },
+            &ExtTransformation { reflected: false, rotation: 90.0, translation: (10.0, 20.0) },
         );
         // R(90) = (−y, x), la même convention que le moteur (piège #48).
         assert_eq!(r.outer[0], (10.0 - 2.0, 20.0 + 1.0));

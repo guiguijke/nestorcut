@@ -1,6 +1,6 @@
 [package]
 name = "sparrow"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "State-of-the-art nesting heuristic for 2D irregular strip packing (vendored from https://github.com/JeroenGar/sparrow)"
@@ -11,7 +11,7 @@ simd = []
 [dependencies]
 jagua-rs = { workspace = true, features = ["spp"] }
 rand = { workspace = true }
-rand_distr = { workspace = true }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
@@ -20,8 +20,7 @@ rayon = { workspace = true }
 libm = { workspace = true }
 itertools = "0.15"
 tap = "1.0"
-slotmap = "1.0"
+slotmap = "1.1"
 float-cmp = "0.10"
-ordered-float = "5.0"
-numfmt = "1.1"
-num_cpus = "1.17"
+ordered-float = "5.5"
+numfmt = "1.2"

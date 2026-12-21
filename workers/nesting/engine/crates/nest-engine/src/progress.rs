@@ -1,6 +1,7 @@
-use jagua_rs::entities::Instance;
-use jagua_rs::probs::spp::entities::{SPInstance, SPSolution};
-use sparrow::util::listener::{ReportType, SolutionListener};
+use jagua_rs::probs::spp::entities::SPSolution;
+#[cfg(test)]
+use jagua_rs::probs::spp::entities::SPInstance;
+use sparrow::util::listener::{ReportType, SolutionListener, SeparationResult};
 use sparrow::util::terminator::Terminator;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -145,6 +146,7 @@ pub struct ProgressListener {
     /// Separate 1 Hz slot for the live evals counter (so it never starves
     /// the scalar progress events of their own slot).
     last_evals_emit: Instant,
+    pub(crate) evals: usize,
     /// Directional class of this run (directions mode), tagged on every
     /// event so the frontend can show one track per strategy.
     bias: Option<&'static str>,
@@ -179,6 +181,7 @@ impl ProgressListener {
             map_back: None,
             last_improvement: Arc::new(Mutex::new(ImprovementClock::new())),
             last_evals_emit: armed,
+            evals: 0,
             bias: None,
             sink: stdout_sink(),
         }
@@ -219,9 +222,9 @@ impl ProgressListener {
     /// Emits a layout snapshot outside the listener flow — used for the
     /// post-gravity final state, so the last streamed frame matches the
     /// exported solution exactly.
-    pub fn report_final(&mut self, solution: &SPSolution, instance: &SPInstance) {
+    pub fn report_final(&mut self, solution: &SPSolution) {
         if self.live {
-            self.emit_layout("final", true, solution, instance);
+            self.emit_layout("final", true, solution);
         }
     }
 
@@ -254,16 +257,16 @@ impl ProgressListener {
     /// layout as the final result (panne locale −X seul, 2026-08-28).
     /// `used_height` (original frame) rides along so consumers can
     /// tie-break at equal width exactly like the SPP merge does.
-    fn emit_layout(&mut self, stage: &'static str, feasible: bool, solution: &SPSolution, instance: &SPInstance) {
-        let mut items = String::with_capacity(solution.layout_snapshot.placed_items.len() * 24);
+    fn emit_layout(&mut self, stage: &'static str, feasible: bool, solution: &SPSolution) {
+        let mut items = String::with_capacity(solution.layout_snapshot().placed_items().len() * 24);
         items.push('[');
-        for (i, pi) in solution.layout_snapshot.placed_items.values().enumerate() {
+        for (i, pi) in solution.layout_snapshot().placed_items().values().enumerate() {
             if i > 0 {
                 items.push(',');
             }
             let ext_dt = jagua_rs::io::export::int_to_ext_transformation(
-                &pi.d_transf,
-                &instance.item(pi.item_id).shape_orig.pre_transform,
+                &pi.d_transf(),
+                &pi.item().shape_orig().pre_transform,
             );
             let t = ext_dt.translation();
             let (tx, ty) = match self.map_back {
@@ -275,7 +278,7 @@ impl ProgressListener {
             };
             items.push_str(&format!(
                 "[{},{:.2},{:.3},{:.3}]",
-                pi.item_id,
+                pi.item().external_id(),
                 ext_dt.rotation().to_degrees(),
                 tx,
                 ty
@@ -291,22 +294,22 @@ impl ProgressListener {
             None => (
                 solution.strip_width(),
                 solution
-                    .layout_snapshot
-                    .placed_items
+                    .layout_snapshot()
+                    .placed_items()
                     .values()
-                    .map(|pi| pi.shape.bbox.y_max)
+                    .map(|pi| pi.shape().bbox().y_max)
                     .fold(0.0f32, f32::max),
-                solution.density(instance),
+                solution.density(),
             ),
             Some(mb) => {
                 let mut min_y = f32::INFINITY;
                 let mut max_x = 0.0f32;
-                for pi in solution.layout_snapshot.placed_items.values() {
-                    min_y = min_y.min(pi.shape.bbox.y_min);
-                    max_x = max_x.max(pi.shape.bbox.x_max);
+                for pi in solution.layout_snapshot().placed_items().values() {
+                    min_y = min_y.min(pi.shape().bbox().y_min);
+                    max_x = max_x.max(pi.shape().bbox().x_max);
                 }
                 let used_w = if min_y.is_finite() { (mb.corridor - min_y).max(0.0) } else { 0.0 };
-                let area = solution.layout_snapshot.placed_item_area(instance);
+                let area = solution.layout_snapshot().placed_item_area();
                 (used_w, max_x, area / (used_w.max(1e-6) * mb.orig_height))
             }
         };
@@ -326,7 +329,9 @@ impl ProgressListener {
 }
 
 impl SolutionListener for ProgressListener {
-    fn report_evals(&mut self, evals: usize) {
+    fn report_separation_result(&mut self, result: SeparationResult) {
+        self.evals = self.evals.saturating_add(result.total_evals);
+        let evals = self.evals;
         // Live combinations counter: throttled to 1 Hz per worker, the
         // Python side sums the latest value of every worker.
         if self.last_evals_emit.elapsed().as_millis() >= 1000 {
@@ -341,7 +346,7 @@ impl SolutionListener for ProgressListener {
         }
     }
 
-    fn report(&mut self, report: ReportType, solution: &SPSolution, instance: &SPInstance) {
+    fn report(&mut self, report: ReportType, solution: &SPSolution) {
         let stage = stage_of(&report);
         let feasible = matches!(report, ReportType::ExplFeas | ReportType::CmprFeas | ReportType::Final);
 
@@ -372,7 +377,7 @@ impl SolutionListener for ProgressListener {
                 || self.last_layout_emit.elapsed().as_millis() >= 500
             {
                 self.last_layout_emit = Instant::now();
-                self.emit_layout(stage, feasible, solution, instance);
+                self.emit_layout(stage, feasible, solution);
             }
         }
     }
@@ -418,8 +423,8 @@ mod tests {
 
     use jagua_rs::io::import::Importer;
     use jagua_rs::probs::spp::entities::{SPPlacement, SPProblem};
-    use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
-    use jagua_rs::probs::spp::io::import_instance;
+    use crate::adapter::ExtSPInstance;
+    use crate::adapter::import_sp as import_instance;
 
     /// Instance avec une pièce ASYMÉTRIQUE (L 40×30, centroïde d'aire ≠
     /// origine — le cas Piece_Fillx4 : centroïde à +17,66 mm).
@@ -439,12 +444,7 @@ mod tests {
     }
 
     fn asym_instance() -> SPInstance {
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(2.0),
-            Some((0.01, 0.01)),
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), Some((0.01, 0.01))).with_min_item_separation(2.0).unwrap();
         import_instance(&importer, &asym_ext_instance()).unwrap()
     }
 
@@ -452,7 +452,7 @@ mod tests {
     /// parsés, triés par item. `map_back` = contexte corridor phase 2.
     fn capture_frame(
         sol: &SPSolution,
-        instance: &SPInstance,
+        _instance: &SPInstance,
         map_back: Option<MapBack>,
     ) -> Vec<(f32, f32, f32)> {
         let captured = Arc::new(Mutex::new(String::new()));
@@ -464,7 +464,7 @@ mod tests {
             .with_live(true)
             .with_map_back(map_back)
             .with_sink(sink);
-        listener.emit_layout("final", true, sol, instance);
+        listener.emit_layout("final", true, sol);
         let line = captured.lock().unwrap().clone();
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         let mut out: Vec<(f32, f32, f32)> = v["items"]
@@ -487,7 +487,7 @@ mod tests {
     /// vérifications de métriques (strip_width / used_height / density).
     fn capture_event(
         sol: &SPSolution,
-        instance: &SPInstance,
+        _instance: &SPInstance,
         map_back: Option<MapBack>,
     ) -> serde_json::Value {
         let captured = Arc::new(Mutex::new(String::new()));
@@ -499,14 +499,14 @@ mod tests {
             .with_live(true)
             .with_map_back(map_back)
             .with_sink(sink);
-        listener.emit_layout("final", true, sol, instance);
+        listener.emit_layout("final", true, sol);
         let line = captured.lock().unwrap().clone();
         serde_json::from_str(&line).unwrap()
     }
 
     /// Transforms externes de référence (export final), triées pareil.
-    fn export_transforms(sol: &SPSolution, instance: &SPInstance) -> Vec<(f32, f32, f32)> {
-        let ext = jagua_rs::io::export::export_layout_snapshot(&sol.layout_snapshot, instance);
+    fn export_transforms(sol: &SPSolution, _instance: &SPInstance) -> Vec<(f32, f32, f32)> {
+        let ext = jagua_rs::io::export::export_layout_snapshot(sol.layout_snapshot(), 0);
         let mut out: Vec<(f32, f32, f32)> = ext
             .placed_items
             .iter()
@@ -541,18 +541,18 @@ mod tests {
     #[test]
     fn live_frame_matches_final_export_asymmetric() {
         let instance = asym_instance();
-        let mut prob = SPProblem::new(instance.clone());
-        prob.change_strip_width(250.0);
+        let mut prob = SPProblem::new(instance.clone()).unwrap();
+        prob.change_strip_width(250.0).unwrap();
         prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(90.0f32.to_radians(), (60.0, 70.0)),
         });
         prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(0.0, (20.0, 30.0)),
         });
         prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(180.0f32.to_radians(), (150.0, 120.0)),
         });
         let sol = prob.save();
@@ -573,21 +573,16 @@ mod tests {
         let instance = asym_instance();
         let corridor = 150.0f32;
         let t_ext = crate::spp::transpose_instance(&asym_ext_instance(), corridor);
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(2.0),
-            Some((0.01, 0.01)),
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), Some((0.01, 0.01))).with_min_item_separation(2.0).unwrap();
         let t_instance = import_instance(&importer, &t_ext).unwrap();
-        let mut t_prob = SPProblem::new(t_instance.clone());
-        t_prob.change_strip_width(120.0);
+        let mut t_prob = SPProblem::new(t_instance.clone()).unwrap();
+        t_prob.change_strip_width(120.0).unwrap();
         t_prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(90.0f32.to_radians(), (60.0, 70.0)),
         });
         t_prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(270.0f32.to_radians(), (40.0, 180.0)),
         });
         let t_sol = t_prob.save();
@@ -597,7 +592,7 @@ mod tests {
             &t_instance,
             Some(MapBack::new(corridor, 300.0)),
         );
-        let mapped = crate::spp::map_back_solution(&t_instance, &t_sol, corridor, &instance);
+        let mapped = crate::spp::map_back_solution(&t_instance, &t_sol, corridor, &instance).unwrap();
         let reference = export_transforms(&mapped, &instance);
         assert_frames_match(&frame, &reference);
     }
@@ -632,22 +627,17 @@ mod tests {
     fn live_frame_phase2_metrics_in_original_frame() {
         let ext = rect_ext_instance();
         // Pas d'inflation : les bboxes placées sont exactes.
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            None,
-            Some((0.01, 0.01)),
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), Some((0.01, 0.01)));
         let t_ext = crate::spp::transpose_instance(&ext, 150.0);
-        let t_instance = jagua_rs::probs::spp::io::import_instance(&importer, &t_ext).unwrap();
-        let mut t_prob = SPProblem::new(t_instance.clone());
-        t_prob.change_strip_width(120.0);
+        let t_instance = crate::adapter::import_sp(&importer, &t_ext).unwrap();
+        let mut t_prob = SPProblem::new(t_instance.clone()).unwrap();
+        t_prob.change_strip_width(120.0).unwrap();
         t_prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(0.0, (60.0, 70.0)),
         });
         t_prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(0.0, (40.0, 180.0)),
         });
         let t_sol = t_prob.save();

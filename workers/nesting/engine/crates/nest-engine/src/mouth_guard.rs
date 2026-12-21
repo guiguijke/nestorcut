@@ -235,6 +235,7 @@ pub fn guard_layout(
                     });
                 if neighbours_ok && norm > 1e-6 {
                     placed[guest].transformation = ExtTransformation {
+                        reflected: false,
                         rotation: placed[guest].transformation.rotation,
                         translation: (
                             placed[guest].transformation.translation.0 + dx,
@@ -305,7 +306,7 @@ mod tests {
     fn at(item_id: u64, x: f32, y: f32) -> ExtPlacedItem {
         ExtPlacedItem {
             item_id,
-            transformation: ExtTransformation { rotation: 0.0, translation: (x, y) },
+            transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) },
         }
     }
 
@@ -399,7 +400,7 @@ fn space_of(config: &crate::config::EngineConfig) -> f32 {
 /// point pour le chemin natif et pour la fusion du navigateur, finition
 /// comprise (la finition réécrit les poses AVANT la fusion).
 pub fn guard_bp_runs(
-    ext_instance: &jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance,
+    ext_instance: &crate::adapter::ExtBPInstance,
     config: &crate::config::EngineConfig,
     runs: &mut [crate::merge::BpRun],
 ) -> MouthStats {
@@ -433,7 +434,7 @@ pub fn guard_bp_runs(
 
 /// Idem pour les solutions SPP.
 pub fn guard_sp_runs(
-    ext_instance: &jagua_rs::probs::spp::io::ext_repr::ExtSPInstance,
+    ext_instance: &crate::adapter::ExtSPInstance,
     config: &crate::config::EngineConfig,
     runs: &mut [crate::merge::SpRun],
 ) -> MouthStats {

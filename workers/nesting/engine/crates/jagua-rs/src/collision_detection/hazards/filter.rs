@@ -1,11 +1,10 @@
-use crate::collision_detection::hazards::collector::HazardCollector;
-use crate::collision_detection::hazards::{HazKey, Hazard, HazardEntity};
-use slotmap::{SecondaryMap, SlotMap};
+use crate::collision_detection::hazards::{BasicHazardEntity, HazKey};
+use slotmap::SecondaryMap;
 
-/// Trait for filters to ignore all [`Hazard`]s induced by specific [`HazardEntity`]s.
-/// Enables collision queries to ignore specific hazards during the check.
-pub trait HazardFilter {
-    fn is_irrelevant(&self, haz_key: HazKey) -> bool;
+/// Decides which [`Hazard`](super::Hazard)s a collision query ignores, by key or by the entity inducing them.
+pub trait HazardFilter<E> {
+    /// Whether the hazard registered under `key` and induced by `entity` is ignored.
+    fn is_irrelevant(&self, key: HazKey, entity: &E) -> bool;
 }
 
 /// Deems hazards with specific [`HazKey`]'s as irrelevant.
@@ -16,41 +15,25 @@ impl HazKeyFilter {
     pub fn from_keys(keys: impl IntoIterator<Item = HazKey>) -> Self {
         HazKeyFilter(keys.into_iter().map(|k| (k, ())).collect())
     }
-
-    /// Creates a filter that deems all inferior quality zones above or at a certain quality as irrelevant.
-    pub fn from_irrelevant_qzones(
-        required_quality: usize,
-        haz_map: &SlotMap<HazKey, Hazard>,
-    ) -> Self {
-        HazKeyFilter(
-            haz_map
-                .iter()
-                .filter_map(|(hkey, h)| {
-                    match h.entity {
-                        HazardEntity::InferiorQualityZone { quality, .. }
-                            if quality < required_quality =>
-                        {
-                            // Only consider inferior quality zones below the required quality
-                            Some((hkey, ()))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect(),
-        )
-    }
 }
 
-impl HazardFilter for HazKeyFilter {
-    fn is_irrelevant(&self, haz_key: HazKey) -> bool {
-        self.0.contains_key(haz_key)
+impl<E> HazardFilter<E> for HazKeyFilter {
+    fn is_irrelevant(&self, key: HazKey, _: &E) -> bool {
+        self.0.contains_key(key)
     }
 }
 
 /// Deems hazards induced by itself as irrelevant.
-impl HazardFilter for HazKey {
-    fn is_irrelevant(&self, hk: HazKey) -> bool {
-        *self == hk
+impl<E> HazardFilter<E> for HazKey {
+    fn is_irrelevant(&self, key: HazKey, _: &E) -> bool {
+        *self == key
+    }
+}
+
+/// Ignores the hazards either filter ignores.
+impl<E, A: HazardFilter<E>, B: HazardFilter<E>> HazardFilter<E> for (A, B) {
+    fn is_irrelevant(&self, key: HazKey, entity: &E) -> bool {
+        self.0.is_irrelevant(key, entity) || self.1.is_irrelevant(key, entity)
     }
 }
 
@@ -58,19 +41,24 @@ impl HazardFilter for HazKey {
 #[derive(Clone, Debug)]
 pub struct NoFilter;
 
-impl HazardFilter for NoFilter {
-    fn is_irrelevant(&self, _haz_key: HazKey) -> bool {
+impl<E> HazardFilter<E> for NoFilter {
+    fn is_irrelevant(&self, _: HazKey, _: &E) -> bool {
         false
     }
 }
 
-/// Implements [`HazardFilter`] for any type that implements [`HazardCollector`].
-/// Any [`HazardEntity`]s that are already in the collector are considered irrelevant.
-impl<T> HazardFilter for T
-where
-    T: HazardCollector,
-{
-    fn is_irrelevant(&self, hkey: HazKey) -> bool {
-        self.contains_key(hkey)
+/// Ignores inferior quality zones that meet an item's minimum quality.
+/// Holes and zones below the minimum keep blocking it.
+#[derive(Clone, Copy, Debug)]
+pub struct QualityZoneFilter {
+    pub min_quality: usize,
+}
+
+impl HazardFilter<BasicHazardEntity> for QualityZoneFilter {
+    fn is_irrelevant(&self, _: HazKey, entity: &BasicHazardEntity) -> bool {
+        matches!(
+            entity,
+            BasicHazardEntity::InferiorQualityZone { quality, .. } if *quality >= self.min_quality
+        )
     }
 }

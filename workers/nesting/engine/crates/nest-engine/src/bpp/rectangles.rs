@@ -347,6 +347,7 @@ pub(super) fn complete(
                     ExtPlacedItem {
                         item_id: item.base.id,
                         transformation: ExtTransformation {
+                            reflected: false,
                             rotation,
                             translation: (
                                 (bx + pitch + px - ox) as f32,
@@ -485,6 +486,7 @@ mod tests {
                         placed_items: vec![ExtPlacedItem {
                             item_id: 0,
                             transformation: ExtTransformation {
+                                reflected: false,
                                 rotation: 0.0,
                                 translation: (5.0, 5.0),
                             },
@@ -513,6 +515,7 @@ mod tests {
         let mut poses = [1_000_000.0, 1_000_200.0].map(|x| ExtPlacedItem {
             item_id: 0,
             transformation: ExtTransformation {
+                reflected: false,
                 rotation: 0.0,
                 translation: (x, 0.0),
             },
@@ -586,6 +589,7 @@ mod tests {
         let mut poses = [(1., 1.), (61.8, 41.8)].map(|translation| ExtPlacedItem {
             item_id: 0,
             transformation: ExtTransformation {
+                reflected: false,
                 rotation: 0.,
                 translation,
             },
@@ -606,6 +610,7 @@ mod tests {
         let mut poses = [(1., 1.), (62., 1.)].map(|translation| ExtPlacedItem {
             item_id: 1,
             transformation: ExtTransformation {
+                reflected: false,
                 rotation: 0.,
                 translation,
             },

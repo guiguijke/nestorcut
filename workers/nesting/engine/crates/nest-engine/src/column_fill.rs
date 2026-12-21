@@ -22,7 +22,7 @@
 //!     aucune transcendantale (piège #14b), séquentiel pur (piège #14c).
 
 use jagua_rs::collision_detection::hazards::filter::NoFilter;
-use jagua_rs::entities::{Instance, Item, PItemKey};
+use jagua_rs::entities::{Item, PItemKey};
 use jagua_rs::geometry::geo_traits::TransformableFrom;
 use jagua_rs::geometry::primitives::SPolygon;
 use jagua_rs::geometry::{DTransformation, Transformation};
@@ -142,17 +142,17 @@ impl Boxed {
 /// Collecte déterministe des placements, triée (x_min, y_min, item_id, pk).
 fn placed_boxes(prob: &SPProblem) -> Vec<Boxed> {
     let mut v: Vec<Boxed> = prob
-        .layout
-        .placed_items
+        .layout()
+        .placed_items()
         .iter()
         .map(|(pk, pi)| Boxed {
             pk,
-            item_id: pi.item_id,
-            d_transf: pi.d_transf,
-            x_min: pi.shape.bbox.x_min,
-            y_min: pi.shape.bbox.y_min,
-            x_max: pi.shape.bbox.x_max,
-            y_max: pi.shape.bbox.y_max,
+            item_id: pi.item().idx(),
+            d_transf: pi.d_transf(),
+            x_min: pi.shape().bbox().x_min,
+            y_min: pi.shape().bbox().y_min,
+            x_max: pi.shape().bbox().x_max,
+            y_max: pi.shape().bbox().y_max,
         })
         .collect();
     v.sort_by(|a, b| {
@@ -224,7 +224,7 @@ fn median(values: &mut [f32]) -> f32 {
 /// Sonde de placement pour UNE pièce (hors du layout) à rotation figée.
 /// `x`/`y` désignent le coin bas-gauche de la bbox monde visée.
 struct Prober {
-    item: Item,
+    item: std::sync::Arc<Item>,
     buffer: SPolygon,
     rotation: f32,
     x_off: f32, // bbox.x_min - translation.x au moment du retrait
@@ -233,10 +233,10 @@ struct Prober {
 
 impl Prober {
     fn new(prob: &SPProblem, b: &Boxed) -> Self {
-        let item = prob.instance.item(b.item_id).clone();
+        let item = prob.instance().item(b.item_id).clone();
         let t = b.d_transf.translation();
-        let mut buffer = (*item.shape_cd).clone();
-        buffer.surrogate = None; // transform rapide ; la détection utilise le polygone exact
+        let mut buffer = item.shape_cd().as_ref().clone();
+        buffer.clear_surrogate(); // transform rapide ; la détection utilise le polygone exact
         Prober {
             item,
             buffer,
@@ -249,8 +249,8 @@ impl Prober {
     fn valid(&mut self, prob: &SPProblem, x: f32, y: f32) -> bool {
         let dt = DTransformation::new(self.rotation, (x - self.x_off, y - self.y_off));
         let transf: Transformation = dt.compose();
-        self.buffer.transform_from(&self.item.shape_cd, &transf);
-        !prob.layout.cde().detect_poly_collision(&self.buffer, &NoFilter)
+        self.buffer.transform_from(self.item.shape_cd(), &transf);
+        !prob.layout().cde().detect_poly_collision(&self.buffer, &NoFilter)
     }
 }
 
@@ -363,7 +363,7 @@ fn protected_fingerprints(
 /// déplacement refusé). Toujours valide : c'était la position de départ.
 fn restore_item(prob: &mut SPProblem, b: &Boxed) {
     prob.place_item(SPPlacement {
-        item_id: b.item_id,
+        item_idx: b.item_id,
         d_transf: b.d_transf,
     });
 }
@@ -376,7 +376,7 @@ fn column_fill_left(prob: &mut SPProblem) {
     let n = prob.n_placed_items();
     let width0 = used_width(&placed_boxes(prob));
     let incumbent_w = prob.strip_width();
-    let strip_h = prob.instance.base_strip.fixed_height;
+    let strip_h = prob.instance().base_strip.fixed_height;
 
     cf_dbg!("entry: n={n} width0={width0:.3} density0={:.4} incumbent_w={incumbent_w:.3} strip_h={strip_h:.1}", prob.density());
     dbg_cols("entry", prob);
@@ -498,8 +498,9 @@ fn column_fill_left(prob: &mut SPProblem) {
     }
     cf_dbg!("COMMIT: width={:.3} density={:.4}", used_width(&placed_boxes(prob)), prob.density());
     dbg_cols("commit", prob);
-    prob.fit_strip();
-    debug_assert!(prob.layout.is_feasible());
+    // If the tighter container is invalid, keep the current feasible strip.
+    let _ = prob.fit_strip();
+    debug_assert!(prob.layout().is_collision_free());
 }
 
 /// Bande X- déjà formée : les colonnes de gauche ont le même sommet
@@ -606,7 +607,7 @@ fn notch_fill(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32, move_cap: us
                         (x - prober.x_off, y - prober.y_off),
                     );
                     let new_pk = prob.place_item(SPPlacement {
-                        item_id: cand.item_id,
+                        item_idx: cand.item_id,
                         d_transf: dt,
                     });
                     let after = placed_boxes(prob);
@@ -751,11 +752,11 @@ fn restack_columns(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32) -> bool
                     (x - prober.x_off, y - prober.y_off),
                 );
                 let pk = prob.place_item(SPPlacement {
-                    item_id: b.item_id,
+                    item_idx: b.item_id,
                     d_transf: dt,
                 });
-                col_tops[c] = prob.layout.placed_items.get(pk).map_or(y + h, |pi| {
-                    pi.shape.bbox.y_max
+                col_tops[c] = prob.layout().placed_items().get(pk).map_or(y + h, |pi| {
+                    pi.shape().bbox().y_max
                 });
                 placed = true;
                 break 'cols;
@@ -768,7 +769,8 @@ fn restack_columns(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32) -> bool
     }
 
     if !failed {
-        prob.fit_strip();
+        // If the tighter container is invalid, keep the current feasible strip.
+        let _ = prob.fit_strip();
         let after = placed_boxes(prob);
         let stair1 = band_stair(&after);
         let imbalance1 = column_imbalance(&after);
@@ -922,7 +924,7 @@ fn fill_column_notches(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32) -> 
                         (x - prober.x_off, y - prober.y_off),
                     );
                     let new_pk = prob.place_item(SPPlacement {
-                        item_id: live.item_id,
+                        item_idx: live.item_id,
                         d_transf: dt,
                     });
                     let after = placed_boxes(prob);
@@ -1199,7 +1201,7 @@ fn snap_lanes_with_breathing(prob: &mut SPProblem, width0: f32) -> bool {
                 (target - prober.x_off, live.y_min - prober.y_off),
             );
             let pk = prob.place_item(SPPlacement {
-                item_id: live.item_id,
+                item_idx: live.item_id,
                 d_transf: dt,
             });
             placed_new.push(pk);
@@ -1207,25 +1209,25 @@ fn snap_lanes_with_breathing(prob: &mut SPProblem, width0: f32) -> bool {
     }
     // Phase 2 : validation CDE de chaque pièce à sa cible (atomique).
     for &pk in &placed_new {
-        let Some(pi) = prob.layout.placed_items.get(pk) else {
+        let Some(pi) = prob.layout().placed_items().get(pk) else {
             prob.restore(&snapshot);
             return false;
         };
         let b = Boxed {
             pk,
-            item_id: pi.item_id,
-            d_transf: pi.d_transf,
-            x_min: pi.shape.bbox.x_min,
-            y_min: pi.shape.bbox.y_min,
-            x_max: pi.shape.bbox.x_max,
-            y_max: pi.shape.bbox.y_max,
+            item_id: pi.item().idx(),
+            d_transf: pi.d_transf(),
+            x_min: pi.shape().bbox().x_min,
+            y_min: pi.shape().bbox().y_min,
+            x_max: pi.shape().bbox().x_max,
+            y_max: pi.shape().bbox().y_max,
         };
         prob.remove_item(pk);
         let mut prober = Prober::new(prob, &b);
         let ok = prober.valid(prob, b.x_min, b.y_min);
         // Re-pose systématique (la restore globale gère l'échec).
         prob.place_item(SPPlacement {
-            item_id: b.item_id,
+            item_idx: b.item_id,
             d_transf: b.d_transf,
         });
         if !ok {
@@ -1311,7 +1313,7 @@ fn realign_column_lanes(prob: &mut SPProblem) -> bool {
                     (lane - prober.x_off, y - prober.y_off),
                 );
                 prob.place_item(SPPlacement {
-                    item_id: live.item_id,
+                    item_idx: live.item_id,
                     d_transf: dt,
                 });
                 any = true;
@@ -1392,12 +1394,12 @@ fn tighten_loose_gaps(prob: &mut SPProblem, incumbent_w: f32, _strip_h: f32) -> 
                     (x - prober.x_off, y - prober.y_off),
                 );
                 let pk = prob.place_item(SPPlacement {
-                    item_id: live.item_id,
+                    item_idx: live.item_id,
                     d_transf: dt,
                 });
-                if let Some(pi) = prob.layout.placed_items.get(pk) {
-                    ordered[i].y_min = pi.shape.bbox.y_min;
-                    ordered[i].y_max = pi.shape.bbox.y_max;
+                if let Some(pi) = prob.layout().placed_items().get(pk) {
+                    ordered[i].y_min = pi.shape().bbox().y_min;
+                    ordered[i].y_max = pi.shape().bbox().y_max;
                     ordered[i].pk = pk;
                 }
                 any = true;
@@ -1534,7 +1536,7 @@ fn consolidate_leftover_right(prob: &mut SPProblem, incumbent_w: f32, strip_h: f
                 let dt =
                     DTransformation::new(prober.rotation, (x - prober.x_off, y - prober.y_off));
                 let new_pk = prob.place_item(SPPlacement {
-                    item_id: live.item_id,
+                    item_idx: live.item_id,
                     d_transf: dt,
                 });
                 let after = placed_boxes(prob);
@@ -1732,7 +1734,7 @@ fn try_move_top_stack(
     };
     let dt = DTransformation::new(prober.rotation, (x - prober.x_off, y - prober.y_off));
     prob.place_item(SPPlacement {
-        item_id: live.item_id,
+        item_idx: live.item_id,
         d_transf: dt,
     });
     // Re-pose des nichés au même delta (position relative dans la cavité
@@ -1754,7 +1756,7 @@ fn try_move_top_stack(
             (b.x_min + dx - p2.x_off, b.y_min + dy - p2.y_off),
         );
         prob.place_item(SPPlacement {
-            item_id: b.item_id,
+            item_idx: b.item_id,
             d_transf: dt2,
         });
     }
@@ -1911,7 +1913,7 @@ fn level_protrusions(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32) -> bo
                     (x - prober.x_off, y - prober.y_off),
                 );
                 let new_pk = prob.place_item(SPPlacement {
-                    item_id: live.item_id,
+                    item_idx: live.item_id,
                     d_transf: dt,
                 });
                 let after = placed_boxes(prob);
@@ -2010,7 +2012,7 @@ fn collapse_rightmost(prob: &mut SPProblem, incumbent_w: f32, strip_h: f32) -> b
                 (x - prober.x_off, y - prober.y_off),
             );
             let new_pk = prob.place_item(SPPlacement {
-                item_id: live.item_id,
+                item_idx: live.item_id,
                 d_transf: dt,
             });
             let after = placed_boxes(prob);
@@ -2056,7 +2058,7 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
     let Some(sheet_w) = max_strip_width else {
         return; // pas de borne tôle : les directions n'ont pas de sens
     };
-    let strip_h = prob.instance.base_strip.fixed_height;
+    let strip_h = prob.instance().base_strip.fixed_height;
     let snapshot = prob.save();
     let incumbent_w = prob.strip_width();
     let w_cap = sheet_w;
@@ -2080,7 +2082,7 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
     // plus haute que l'espacement : rien n'a encore bougé, on passe.
     if free_right0 > free_top0
         && w_cap > entry_used_w + 1.0
-        && prob.try_change_strip_width(w_cap).is_ok() // ouvre le couloir droit à la CDE
+        && prob.change_strip_width(w_cap).is_ok() // ouvre le couloir droit à la CDE
     {
         // Trop étroit/haut : déplacer les pièces du haut vers la bande
         // libre de droite (élargir, raccourcir).
@@ -2163,7 +2165,7 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
                             (x - prober.x_off, y - prober.y_off),
                         );
                         let new_pk = prob.place_item(SPPlacement {
-                            item_id: cand.item_id,
+                            item_idx: cand.item_id,
                             d_transf: dt,
                         });
                         // Le delta RÉEL (post-pose) fait foi — la prédiction
@@ -2259,7 +2261,7 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
                             (cand.x_min - prober.x_off, y - prober.y_off),
                         );
                         let new_pk = prob.place_item(SPPlacement {
-                            item_id: cand.item_id,
+                            item_idx: cand.item_id,
                             d_transf: dt,
                         });
                         let after = placed_boxes(prob);
@@ -2289,12 +2291,13 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
         prob.restore(&snapshot); // annule aussi l'éventuel change_strip_width
         return;
     }
-    prob.fit_strip();
+    // If the tighter container is invalid, keep the current feasible strip.
+    let _ = prob.fit_strip();
     let delta1 = delta(&placed_boxes(prob));
     if delta1 >= delta0 - 1e-3 || prob.strip_width() > w_cap + 1e-3 {
         prob.restore(&snapshot);
     }
-    debug_assert!(prob.layout.is_feasible());
+    debug_assert!(prob.layout().is_collision_free());
 }
 
 // ---------------------------------------------------------------------------
@@ -2305,8 +2308,8 @@ fn rebalance_balanced(prob: &mut SPProblem, max_strip_width: Option<f32>) {
 mod tests {
     use super::*;
     use jagua_rs::io::import::Importer;
-    use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
-    use jagua_rs::probs::spp::io::import_instance;
+    use crate::adapter::ExtSPInstance;
+    use crate::adapter::import_sp as import_instance;
 
     /// Instance mono-type rectangle `w`×`h`, demande `n`.
     fn rect_instance_sep(
@@ -2330,9 +2333,8 @@ mod tests {
         let importer = Importer::new(
             sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
             Some(0.001),
-            sep,
             Some((0.01, 0.01)),
-        );
+        ).with_min_item_separation(sep.unwrap_or_default()).unwrap();
         import_instance(&importer, &ext).unwrap()
     }
 
@@ -2344,13 +2346,13 @@ mod tests {
     /// jagua centre les shapes sur la translation à l'import.
     fn place(prob: &mut SPProblem, w: f32, h: f32, x: f32, y: f32) {
         prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(0.0, (x + w / 2.0, y + h / 2.0)),
         });
     }
 
     fn feasibility_ok(prob: &SPProblem) -> bool {
-        prob.layout.is_feasible()
+        prob.layout().is_collision_free()
     }
 
     /// Encoche à gauche comblée par une pièce de droite : l'escalier doit
@@ -2360,8 +2362,8 @@ mod tests {
         // Rects 100×50. Col A (bandes 0-1) : 1 pièce, top 52.5.
         // Col B (bandes 2-3) : 3 pièces, top 156.5 → encoche de 104 ≥ eps.
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 4, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 4, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 2.5);
         place(&mut prob, w_, h_, 204.5, 2.5);
         place(&mut prob, w_, h_, 204.5, 54.5);
@@ -2383,8 +2385,8 @@ mod tests {
     #[test]
     fn clean_layout_is_untouched() {
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 2, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 2, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 2.5);
         place(&mut prob, w_, h_, 104.5, 2.5);
         let stair0 = band_stair(&placed_boxes(&prob));
@@ -2409,8 +2411,8 @@ mod tests {
         // Encoche bande 0-1 : profondeur 30 ≥ eps(20) mais < h(50) → pas de
         // candidat. Le restack produirait des colonnes 100/50 (pire) → restore.
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 3, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 3, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 24.5);
         place(&mut prob, w_, h_, 204.5, 2.5);
         place(&mut prob, w_, h_, 204.5, 54.5);
@@ -2431,8 +2433,8 @@ mod tests {
     #[test]
     fn restack_equalizes_column_tops() {
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 6, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 6, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 2.5);
         place(&mut prob, w_, h_, 2.5, 54.5);
         place(&mut prob, w_, h_, 104.5, 2.5);
@@ -2462,8 +2464,8 @@ mod tests {
     fn rebalance_balanced_reduces_delta() {
         // Rects 50×50 empilés x∈[2.5,52.5], 4 hauteurs → used_h ≈ 200.
         let (w_, h_) = (50.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 4, 400.0));
-        prob.change_strip_width(100.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 4, 400.0)).unwrap();
+        prob.change_strip_width(100.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 2.5);
         place(&mut prob, w_, h_, 2.5, 54.5);
         place(&mut prob, w_, h_, 2.5, 106.5);
@@ -2493,8 +2495,8 @@ mod tests {
     #[test]
     fn rebalance_balanced_spreads_up_to_sheet() {
         let (w_, h_) = (200.0, 100.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 16, 2000.0));
-        prob.change_strip_width(210.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 16, 2000.0)).unwrap();
+        prob.change_strip_width(210.0).unwrap();
         for i in 0..16 {
             place(&mut prob, w_, h_, 2.5, 2.5 + i as f32 * 102.0);
         }
@@ -2530,8 +2532,8 @@ mod tests {
     #[test]
     fn one_cell_notch_on_regular_grid_is_filled() {
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 12, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 12, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         // 4 colonnes × 3, sauf col 1 à 2 pièces ; + 1 pièce isolée à droite.
         for (x, ys) in [
             (2.5, &[2.5, 54.5, 106.5][..]),
@@ -2568,8 +2570,8 @@ mod tests {
     #[test]
     fn left_pack_keeps_width_and_levels_protrusion() {
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 15, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 15, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         for x in [2.5, 104.5, 206.5, 308.5] {
             for y in [2.5, 54.5, 106.5] {
                 place(&mut prob, w_, h_, x, y);
@@ -2633,8 +2635,8 @@ mod tests {
     #[test]
     fn bottom_is_never_touched() {
         let (w_, h_) = (100.0, 50.0);
-        let mut prob = SPProblem::new(rect_instance(w_, h_, 3, 1000.0));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance(w_, h_, 3, 1000.0)).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         place(&mut prob, w_, h_, 2.5, 2.5);
         place(&mut prob, w_, h_, 204.5, 2.5);
         place(&mut prob, w_, h_, 204.5, 54.5);
@@ -2670,30 +2672,29 @@ mod tests {
         let importer = Importer::new(
             sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
             Some(0.001),
-            None,
             Some((0.01, 0.01)),
         );
-        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap());
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap()).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         // Bande 0 : filler seul (top 52.5) → encoche de 150 mm.
         // (rect : la translation est le centre de la bbox, vérifié plus haut)
         prob.place_item(SPPlacement {
-            item_id: 1,
+            item_idx: 1,
             d_transf: DTransformation::new(0.0, (27.5, 27.5)),
         });
         // Hôte en bandes 2-4, puis filler niché dans sa cavité.
         let pk_host = prob.place_item(SPPlacement {
-            item_id: 0,
+            item_idx: 0,
             d_transf: DTransformation::new(0.0, (304.5, 102.5)),
         });
-        let hb = prob.layout.placed_items.get(pk_host).unwrap().shape.bbox;
+        let hb = prob.layout().placed_items().get(pk_host).unwrap().shape().bbox();
         // Cavité monde : x [hb.x_min+50, hb.x_min+150], y [hb.y_min+100, ...].
         // Filler 50×50 à +60/+110 (marges 10 mm partout).
         let pk_fill = prob.place_item(SPPlacement {
-            item_id: 1,
+            item_idx: 1,
             d_transf: DTransformation::new(0.0, (hb.x_min + 85.0, hb.y_min + 135.0)),
         });
-        let fb = prob.layout.placed_items.get(pk_fill).unwrap().shape.bbox;
+        let fb = prob.layout().placed_items().get(pk_fill).unwrap().shape().bbox();
         assert!(feasibility_ok(&prob));
         // Le filler est strictement contenu dans la bbox de l'hôte.
         assert!(fb.x_min > hb.x_min && fb.x_max < hb.x_max && fb.y_min > hb.y_min && fb.y_max < hb.y_max);
@@ -2725,8 +2726,8 @@ mod tests {
     fn internal_cell_hole_is_closed() {
         let (w_, h_) = (100.0, 100.0);
         let pitch = 102.1;
-        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 22, 800.0, Some(2.0)));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 22, 800.0, Some(2.0))).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         let xs = [2.1, 104.2, 206.3, 308.4, 410.5];
         let y = |r: usize| 2.1 + r as f32 * pitch;
         // Corps : c0..c3. Trou interne en c2 (3e pièce absente), la pièce du
@@ -2787,8 +2788,8 @@ mod tests {
     fn leftover_cells_consolidate_right() {
         let (w_, h_) = (100.0, 100.0);
         let pitch = 102.1;
-        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 18, 800.0, Some(2.0)));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 18, 800.0, Some(2.0))).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         for (c, &rows) in [5usize, 4, 5, 4].iter().enumerate() {
             for r in 0..rows {
                 place(&mut prob, w_, h_, 2.1 + c as f32 * pitch, 2.1 + r as f32 * pitch);
@@ -2828,8 +2829,8 @@ mod tests {
     fn perfect_grid_with_inflation_is_untouched() {
         let (w_, h_) = (100.0, 100.0);
         let pitch = 102.1;
-        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 20, 800.0, Some(2.0)));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 20, 800.0, Some(2.0))).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         for c in 0..4 {
             for r in 0..5 {
                 place(&mut prob, w_, h_, 2.1 + c as f32 * pitch, 2.1 + r as f32 * pitch);
@@ -2861,8 +2862,8 @@ mod tests {
     fn lane_drift_exact_contact_hole_is_closed() {
         let (w_, h_) = (100.0, 100.0);
         let pitch = 102.0008;
-        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 18, 800.0, Some(2.0)));
-        prob.change_strip_width(600.0);
+        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 18, 800.0, Some(2.0))).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         let lane = |c: usize| 2.1 + c as f32 * pitch;
         let yrow = |r: usize| 2.1 + r as f32 * pitch;
         // c0 : 5 pièces (accueille la pièce du trou, corps aligné + reste).
@@ -2939,8 +2940,8 @@ mod tests {
     fn balanced_lane_stump_equalizes() {
         let (w_, h_) = (100.0, 100.0);
         let pitch = 102.1;
-        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 100, 2000.0, Some(2.0)));
-        prob.change_strip_width(620.0);
+        let mut prob = SPProblem::new(rect_instance_sep(w_, h_, 100, 2000.0, Some(2.0))).unwrap();
+        prob.change_strip_width(620.0).unwrap();
         for c in 0..5 {
             for r in 0..19 {
                 place(&mut prob, w_, h_, 2.1 + c as f32 * pitch, 2.1 + r as f32 * pitch);
@@ -2986,11 +2987,10 @@ mod tests {
         let importer = Importer::new(
             sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
             Some(0.001),
-            Some(2.0),
             Some((0.01, 0.01)),
-        );
-        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap());
-        prob.change_strip_width(600.0);
+        ).with_min_item_separation(2.0).unwrap();
+        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap()).unwrap();
+        prob.change_strip_width(600.0).unwrap();
         // 3 colonnes de 3 grandes + 1 petite seule à droite (reste X-).
         let pitch = 102.1;
         for c in 0..3 {
@@ -2999,7 +2999,7 @@ mod tests {
             }
         }
         prob.place_item(SPPlacement {
-            item_id: 1,
+            item_idx: 1,
             d_transf: DTransformation::new(0.0, (2.1 + 3.0 * pitch + 50.0, 2.1 + 25.0)),
         });
         assert!(feasibility_ok(&prob));
@@ -3035,11 +3035,10 @@ mod tests {
         let importer = Importer::new(
             sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
             Some(0.001),
-            Some(2.0),
             Some((0.01, 0.01)),
-        );
-        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap());
-        prob.change_strip_width(700.0);
+        ).with_min_item_separation(2.0).unwrap();
+        let mut prob = SPProblem::new(import_instance(&importer, &ext).unwrap()).unwrap();
+        prob.change_strip_width(700.0).unwrap();
         // 3 lanes d'hôtes au pas 202.1, comptages [3,2,1] ; chaque hôte porte
         // un filler dans sa cavité. jagua centre les shapes sur leur
         // CENTROÏDE (pas le centre de bbox) : on relit la bbox posée pour
@@ -3049,12 +3048,12 @@ mod tests {
             for r in 0..rows {
                 let (hx, hy) = (2.1 + c as f32 * pitch, 2.1 + r as f32 * pitch);
                 let pk_h = prob.place_item(SPPlacement {
-                    item_id: 0,
+                    item_idx: 0,
                     d_transf: DTransformation::new(0.0, (hx + 100.0, hy + 100.0)),
                 });
-                let hb = prob.layout.placed_items.get(pk_h).unwrap().shape.bbox;
+                let hb = prob.layout().placed_items().get(pk_h).unwrap().shape().bbox();
                 prob.place_item(SPPlacement {
-                    item_id: 1,
+                    item_idx: 1,
                     d_transf: DTransformation::new(0.0, (hb.x_min + 85.0, hb.y_min + 135.0)),
                 });
             }

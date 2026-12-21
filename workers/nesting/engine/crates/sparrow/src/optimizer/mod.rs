@@ -1,14 +1,16 @@
 use crate::config::*;
 use crate::consts::LBF_SAMPLE_CONFIG;
+use crate::sample::search::SampleConfig;
 use crate::optimizer::compress::compression_phase;
 use crate::optimizer::explore::exploration_phase;
-use crate::optimizer::lbf::{ItemDoesNotFit, LBFBuilder};
+use crate::optimizer::lbf::LBFBuilder;
 use crate::optimizer::separator::Separator;
-use crate::util::listener::{ReportType, SolutionListener};
+use crate::util::listener::{OptimizationPhase, ReportType, SolutionListener};
 use crate::util::terminator::Terminator;
-use jagua_rs::probs::spp::entities::{SPInstance, SPProblem, SPSolution};
 use jagua_rs::geometry::geo_enums::RotationRange;
-use crate::sample::search::SampleConfig;
+use jagua_rs::geometry::geo_traits::TransformableFrom;
+use jagua_rs::geometry::Transformation;
+use jagua_rs::probs::spp::entities::{SPInstance, SPProblem, SPSolution};
 use log::info;
 use rand::{Rng, SeedableRng};
 use std::time::Duration;
@@ -20,7 +22,10 @@ mod worker;
 pub mod explore;
 pub mod compress;
 
-///Algorithm 11 from https://doi.org/10.48550/arXiv.2509.13329
+/// Algorithm 11 from https://doi.org/10.48550/arXiv.2509.13329
+///
+/// Returns a construction error if no initial solution is supplied and the
+/// initial-placement heuristic cannot build one within its strip growth limit.
 pub fn optimize(
     instance: SPInstance,
     rng: Xoshiro256PlusPlus,
@@ -29,7 +34,7 @@ pub fn optimize(
     expl_config: &ExplorationConfig,
     cmpr_config: &CompressionConfig,
     initial_solution: Option<&SPSolution>
-) -> Result<(SPSolution, usize), ItemDoesNotFit> {
+) -> anyhow::Result<SPSolution> {
     optimize_with_policy(instance, rng, sol_listener, terminator, expl_config, cmpr_config, initial_solution, false)
 }
 
@@ -51,7 +56,7 @@ fn configure_candidates(
         && compression.separator_config.n_workers > 1
         && instance.items.len() >= 2
         && item_count(instance) > instance.items.len()
-        && instance.items.iter().all(|(i, _)| i.allowed_rotation != RotationRange::Continuous)
+        && instance.items.iter().all(|(i, _)| *i.allowed_orientations().rotations() != RotationRange::Continuous)
     {
         exploration.shrink_step = 0.003;
         for sep in [&mut exploration.separator_config, &mut compression.separator_config] {
@@ -76,7 +81,7 @@ fn serial_candidates(
     if exploration.separator_config.n_workers != 1
         || compression.separator_config.n_workers != 1
         || instance.items.len() < 2
-        || instance.items.iter().any(|(i, _)| i.allowed_rotation == RotationRange::Continuous)
+        || instance.items.iter().any(|(i, _)| *i.allowed_orientations().rotations() == RotationRange::Continuous)
     {
         return 1;
     }
@@ -104,8 +109,8 @@ fn serial_candidates(
 
 // Consume the entire separator so its trackers, workers and local pool are
 // released before allocating their counterparts for compression.
-fn into_problem(separator: Separator) -> (SPInstance, SPProblem) {
-    (separator.instance, separator.prob)
+fn into_problem(separator: Separator) -> SPProblem {
+    separator.prob
 }
 
 /// Only standalone, time-bounded strip searches opt into candidate tuning.
@@ -119,7 +124,7 @@ pub fn optimize_with_policy(
     cmpr_config: &CompressionConfig,
     initial_solution: Option<&SPSolution>,
     timed_spp: bool,
-) -> Result<(SPSolution, usize), ItemDoesNotFit> {
+) -> anyhow::Result<SPSolution> {
     let mut next_rng = || Xoshiro256PlusPlus::seed_from_u64(rng.next_u64());
     let (mut exploration, mut compression) = (*expl_config, *cmpr_config);
     let candidates = if timed_spp {
@@ -128,55 +133,86 @@ pub fn optimize_with_policy(
         1
     };
     let (expl_config, cmpr_config) = (&exploration, &compression);
-    
+
     // First build an initial solution if none is provided
     let start_prob = match initial_solution {
         None => {
-            let builder = LBFBuilder::new(instance.clone(), next_rng(), LBF_SAMPLE_CONFIG).construct()?;
+            let builder = LBFBuilder::new(instance, next_rng(), LBF_SAMPLE_CONFIG)?.construct()?;
             builder.prob
         }
         Some(init_sol) => {
             info!("[OPT] warm starting from provided initial solution");
-            let mut prob = jagua_rs::probs::spp::entities::SPProblem::new(instance.clone());
+            let mut prob = jagua_rs::probs::spp::entities::SPProblem::new(instance)?;
             prob.restore(init_sol);
             prob
         }
     };
 
     // Begin by executing the exploration phase
+    sol_listener.report_phase(OptimizationPhase::Exploration);
     terminator.new_timeout(expl_config.time_limit);
-    let mut expl_separator = Separator::new(instance.clone(), start_prob, next_rng(), expl_config.separator_config);
+    let mut expl_separator = Separator::new(start_prob, next_rng(), expl_config.separator_config);
     expl_separator.add_serial_candidates(candidates);
-    let (solutions, expl_stats) = exploration_phase(
-        &instance,
+    let solutions = exploration_phase(
         &mut expl_separator,
         sol_listener,
         terminator,
         expl_config,
     );
     let final_explore_sol = solutions.into_iter().next_back().unwrap();
-    let (cmpr_instance, cmpr_prob) = into_problem(expl_separator);
+    let cmpr_prob = into_problem(expl_separator);
 
     // Start the compression phase from the final solution from the exploration phase
+    sol_listener.report_phase(OptimizationPhase::Compression);
     terminator.new_timeout(cmpr_config.time_limit);
-    let mut cmpr_separator = Separator::new(cmpr_instance, cmpr_prob, next_rng(), cmpr_config.separator_config);
+    let mut cmpr_separator = Separator::new(cmpr_prob, next_rng(), cmpr_config.separator_config);
     cmpr_separator.add_serial_candidates(candidates);
-    let (cmpr_sol, cmpr_stats) = compression_phase(
-        &instance,
+    let cmpr_sol = compression_phase(
         &mut cmpr_separator,
         &final_explore_sol,
         sol_listener,
         terminator,
         cmpr_config,
-        expl_stats.total_evals,
     );
 
-    sol_listener.report(ReportType::Final, &cmpr_sol, &instance);
+    sol_listener.report(ReportType::Final, &cmpr_sol);
 
-    // Return the final compressed solution with the total number of
-    // placement evaluations performed across both phases.
-    Ok((cmpr_sol, expl_stats.total_evals + cmpr_stats.total_evals))
+    // Return the final compressed solution
+    Ok(cmpr_sol)
 }
+
+/// Conservative lower bound on strip width, including the container's inset.
+/// Leave relative slack for f32 rotation and bounding-box rounding near exact fits.
+fn strip_width_lower_bound(prob: &SPProblem) -> f32 {
+    const REL_TOL: f32 = 1e-6;
+    let container = prob.layout().container().outer_cd().bbox();
+    let width_inset = prob.strip_width() - container.width();
+    let area: f64 = prob.instance().items.iter()
+        .map(|(item, qty)| f64::from(item.shape_cd().area()) * *qty as f64)
+        .sum();
+    let mut width_lower_bound = (area / f64::from(container.height())) as f32 * (1.0 - REL_TOL);
+
+    for (item, _) in &prob.instance().items {
+        let rotations = match item.allowed_orientations().rotations() {
+            RotationRange::None => &[0.0][..],
+            RotationRange::Discrete(rotations) => rotations.as_slice(),
+            // ponytail: continuous rotations use only the area bound; add exact rotational bounds if this is too weak.
+            RotationRange::Continuous => continue,
+        };
+        let tolerance = item.shape_cd().diameter() * REL_TOL;
+        let mut shape = item.shape_cd().as_ref().clone();
+        let item_width = rotations.iter()
+            .filter_map(|&rotation| {
+                let bbox = shape.transform_from(item.shape_cd().as_ref(), &Transformation::from_rotation(rotation)).bbox();
+                (bbox.height() <= container.height() + tolerance)
+                    .then_some((bbox.width() - tolerance).max(0.0))
+            })
+            .fold(f32::INFINITY, f32::min);
+        width_lower_bound = width_lower_bound.max(item_width);
+    }
+    width_lower_bound + width_inset
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -185,16 +221,20 @@ mod tests {
     use jagua_rs::probs::spp::io::import_instance;
 
     fn series() -> SPInstance {
+        series_with_angles(false)
+    }
+
+    fn series_with_angles(continuous: bool) -> SPInstance {
         let input = serde_json::from_value(serde_json::json!({
             "name": "series", "strip_height": 100,
             "items": [
-                {"id": 0, "demand": 2, "allowed_orientations": [0,90],
+                {"id": 0, "demand": 2, "orientation": {"rotation":{"mode":"discrete","angles":[0,90]}},
                  "shape": {"type":"simple_polygon","data":[[0,0],[20,0],[20,10],[0,10]]}},
-                {"id": 1, "demand": 1, "allowed_orientations": [0],
+                {"id": 1, "demand": 1, "orientation": {"rotation": if continuous { serde_json::json!({"mode":"continuous"}) } else { serde_json::json!({"mode":"discrete","angles":[0]}) }},
                  "shape": {"type":"simple_polygon","data":[[0,0],[15,0],[0,30]]}}
             ]
         })).unwrap();
-        let importer = Importer::new(DEFAULT_SPARROW_CONFIG.cde_config, None, None, None);
+        let importer = Importer::new(DEFAULT_SPARROW_CONFIG.cde_config, None, None);
         import_instance(&importer, &input).unwrap()
     }
 
@@ -248,7 +288,7 @@ mod tests {
         instance.items[0].1 = 1;
         unchanged(&instance);
         instance.items[0].1 = 2;
-        instance.items[1].0.allowed_rotation = RotationRange::Continuous;
+        instance = series_with_angles(true);
         unchanged(&instance);
         instance.items.pop();
         unchanged(&instance);

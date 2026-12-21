@@ -1,19 +1,17 @@
 [package]
 name = "jagua-rs"
-version = "0.7.2"
+version = "2.0.0"
 edition = "2024"
+rust-version = "1.90"
 license = "MPL-2.0"
 repository = "https://github.com/JeroenGar/jagua-rs"
 authors = ["Jeroen Gardeyn"]
 description = "A fast and fearless Collision Detection Engine for 2D irregular Cutting and Packing problems"
 readme = "../README.md"
 keywords = ["nesting", "packing", "strip", "bin", "irregular"]
-homepage = "https://github.com/JeroenGar/jagua-rs"
+categories = ["algorithms", "mathematics", "science::geo"]
 
 [dependencies]
-ndarray = {workspace = true}
-rand_distr = {workspace = true}
-getrandom = { workspace = true }
 serde = {workspace = true}
 ordered-float = { workspace = true }
 log = {workspace = true}
@@ -22,10 +20,14 @@ float-cmp = {workspace = true}
 itertools = {workspace = true}
 svg = {workspace = true}
 anyhow = {workspace = true}
+thiserror = {workspace = true}
 document-features = {workspace = true}
 rayon = { workspace = true }
 geo-types = { workspace = true }
-geo-buffer = { workspace = true }
+geo = { workspace = true }
+
+# Only needed on wasm32-unknown-unknown, where std::time::Instant is unavailable
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 web-time = { workspace = true }
 
 [features]
@@ -33,9 +35,6 @@ web-time = { workspace = true }
 spp = []
 ## Enables support for the Bin Packing Problem
 bpp = []
-## Enables support for the Multi Strip Packing Problem
-mspp = []
 
 [package.metadata.docs.rs]
 all-features = true
-# rustdoc-args = ["--cfg", "docsrs"]

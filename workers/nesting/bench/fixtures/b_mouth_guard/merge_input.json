@@ -1,0 +1,82 @@
+{
+  "problem": "bpp",
+  "instance": {
+    "name": "guard",
+    "items": [
+      {
+        "id": 0,
+        "demand": 1,
+        "allowed_orientations": [0, 90],
+        "shape": {
+          "type": "simple_polygon",
+          "data": [[0, 0], [100, 0], [100, 100], [0, 100]]
+        }
+      },
+      {
+        "id": 1,
+        "demand": 1,
+        "allowed_orientations": [0, 90],
+        "shape": {
+          "type": "simple_polygon",
+          "data": [[0, 0], [8, 0], [8, 8], [0, 8]]
+        }
+      }
+    ],
+    "bins": [
+      {
+        "id": 0,
+        "cost": 1,
+        "stock": 1,
+        "shape": {
+          "type": "simple_polygon",
+          "data": [[0, 0], [200, 0], [200, 200], [0, 200]]
+        }
+      }
+    ]
+  },
+  "engineConfig": {
+    "min_item_separation": 2,
+    "finish_partial_sheet": false,
+    "raw_holes": {
+      "0": [
+        [[50, 50], [60, 50], [60, 60], [50, 60]]
+      ]
+    }
+  },
+  "runs": [
+    {
+      "seed": "1",
+      "bias": "left",
+      "iterations": 1,
+      "solution": {
+        "cost": 1,
+        "density": 0.25,
+        "run_time_sec": 0,
+        "layouts": [
+          {
+            "container_id": 0,
+            "density": 0.25,
+            "placed_items": [
+              {
+                "item_id": 0,
+                "transformation": {
+                  "rotation": 0,
+                  "translation": [5, 5]
+                }
+              },
+              {
+                "item_id": 1,
+                "transformation": {
+                  "rotation": 0,
+                  "translation": [56, 56]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "biases": ["left"],
+  "n_alternatives": 1
+}

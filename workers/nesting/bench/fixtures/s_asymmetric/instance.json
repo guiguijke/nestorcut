@@ -1,0 +1,15 @@
+{
+  "name": "s_asymmetric",
+  "items": [
+    {
+      "id": 0,
+      "demand": 2,
+      "allowed_orientations": [30, 120, 210, 300],
+      "shape": {
+        "type": "simple_polygon",
+        "data": [[0, 0], [24, 0], [19, 9], [3, 12]]
+      }
+    }
+  ],
+  "strip_height": 60
+}

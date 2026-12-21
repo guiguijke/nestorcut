@@ -9,12 +9,24 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-cargo build --release --target wasm32-unknown-unknown -p nest-wasm
+check_version() {
+    local actual
+    actual=$("$1" --version)
+    if [[ "$actual" != "$2" && "$actual" != "$2 "* ]]; then
+        echo "Expected $2, got $actual" >&2
+        exit 1
+    fi
+}
+check_version rustc "rustc 1.94.1"
+check_version wasm-bindgen "wasm-bindgen 0.2.126"
+check_version wasm-opt "wasm-opt version 132"
+
+cargo build --locked --release --target wasm32-unknown-unknown -p nest-wasm
 
 OUT=../../../public/engine
 mkdir -p "$OUT"
 wasm-bindgen --target web --out-dir "$OUT" --out-name nest_wasm \
-    target/wasm32-unknown-unknown/release/nest_wasm.wasm
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/nest_wasm.wasm"
 wasm-opt -O3 --strip-debug --strip-dwarf --strip-producers \
     -o "$OUT/nest_wasm_bg.wasm" "$OUT/nest_wasm_bg.wasm"
 

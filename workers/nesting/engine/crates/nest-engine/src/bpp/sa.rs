@@ -5,7 +5,6 @@
 //! reusable remnant per sheet, (4) most uneven fill (Falkenauer).
 
 use super::constructive::{DirBias, construct};
-use jagua_rs::entities::Instance;
 use jagua_rs::entities::LayoutSnapshot;
 use jagua_rs::probs::bpp::entities::{BPInstance, BPSolution};
 use rand::{Rng, RngExt};
@@ -60,7 +59,7 @@ impl Cost {
 /// used region on the adjacent side) — the shape a shop can actually reuse
 /// for L-shaped parts.
 fn layout_remnant(ls: &LayoutSnapshot) -> f64 {
-    let bbox = ls.container.outer_cd.bbox;
+    let bbox = ls.container().outer_cd().bbox();
     let (w, h) = (bbox.width() as f64, bbox.height() as f64);
     if w <= 0.0 || h <= 0.0 {
         return 0.0;
@@ -69,8 +68,8 @@ fn layout_remnant(ls: &LayoutSnapshot) -> f64 {
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
-    for pi in ls.placed_items.values() {
-        let b = &pi.shape.bbox;
+    for pi in ls.placed_items().values() {
+        let b = &pi.shape().bbox();
         min_x = min_x.min(b.x_min);
         min_y = min_y.min(b.y_min);
         max_x = max_x.max(b.x_max);
@@ -104,19 +103,17 @@ fn layout_remnant(ls: &LayoutSnapshot) -> f64 {
 }
 
 pub fn cost_of(solution: &BPSolution, instance: &BPInstance, unplaced: usize) -> Cost {
-    let n_layouts = solution.layout_snapshots.len().max(1) as f64;
-    let _ = n_layouts;
     // C4 : Σ fill² (somme, pas moyenne) et remnant MAX (pas moyenne).
     let falkenauer = solution
-        .layout_snapshots
+        .layout_snapshots()
         .values()
         .map(|ls| {
-            let fill = ls.placed_item_area(instance) / ls.container.area();
+            let fill = ls.placed_item_area() / super::net_container_area(ls.container());
             (fill * fill) as f64
         })
         .sum::<f64>();
     let remnant = solution
-        .layout_snapshots
+        .layout_snapshots()
         .values()
         .map(layout_remnant)
         .fold(0.0_f64, f64::max);
@@ -135,9 +132,9 @@ pub fn initial_sequence(instance: &BPInstance) -> Vec<usize> {
     ids.sort_by(|&a, &b| {
         instance
             .item(b)
-            .shape_cd
-            .diameter
-            .total_cmp(&instance.item(a).shape_cd.diameter)
+            .shape_cd()
+            .diameter()
+            .total_cmp(&instance.item(a).shape_cd().diameter())
     });
     let mut seq = Vec::with_capacity(instance.total_item_qty());
     for id in ids {
@@ -496,8 +493,8 @@ mod tests {
     #[test]
     fn invalid_warm_start_falls_back_to_default() {
         use jagua_rs::io::import::Importer;
-        use jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance;
-        use jagua_rs::probs::bpp::io::import_instance;
+        use crate::adapter::ExtBPInstance;
+        use crate::adapter::import_bp as import_instance;
         let json = serde_json::json!({
             "name": "warm",
             "items": [{"id": 0, "demand": 4,
@@ -507,12 +504,7 @@ mod tests {
                       "shape": {"type": "polygon", "data": {"outer": [[0,0],[100,0],[100,100],[0,100],[0,0]]}}}]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         // id hors plage : ignoré (pas de panic).
         let out_of_range = pick_initial_sequence(&instance, Some(vec![0, 0, 0, 7]));
@@ -532,8 +524,8 @@ mod tests {
     #[test]
     fn single_class_instance_keeps_heartbeating_and_restarting() {
         use jagua_rs::io::import::Importer;
-        use jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance;
-        use jagua_rs::probs::bpp::io::import_instance;
+        use crate::adapter::ExtBPInstance;
+        use crate::adapter::import_bp as import_instance;
         use rand::SeedableRng;
         use rand::rngs::Xoshiro256PlusPlus;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -550,12 +542,7 @@ mod tests {
             }]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         let heartbeats = AtomicUsize::new(0);
         let improvements = AtomicUsize::new(0);
@@ -632,8 +619,8 @@ mod tests {
     fn construct_is_deterministic_per_sequence() {
         use crate::bpp::constructive::{construct, DirBias};
         use jagua_rs::io::import::Importer;
-        use jagua_rs::probs::bpp::io::ext_repr::ExtBPInstance;
-        use jagua_rs::probs::bpp::io::import_instance;
+        use crate::adapter::ExtBPInstance;
+        use crate::adapter::import_bp as import_instance;
         use rand::SeedableRng;
         use rand::rngs::Xoshiro256PlusPlus;
         let json = serde_json::json!({
@@ -652,12 +639,7 @@ mod tests {
             }]
         });
         let ext: ExtBPInstance = serde_json::from_value(json).unwrap();
-        let importer = Importer::new(
-            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
-            Some(0.001),
-            Some(0.01),
-            None,
-        );
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, Some(0.001), None).with_min_item_separation(0.01).unwrap();
         let instance = import_instance(&importer, &ext).unwrap();
         let seq: Vec<usize> = std::iter::repeat(0).take(6)
             .chain(std::iter::repeat(1).take(20)).collect();
@@ -668,14 +650,14 @@ mod tests {
         let b = construct(&instance, &seq, 200, DirBias::LeftFirst, &mut r2);
         let poses = |r: &crate::bpp::constructive::ConstructiveResult| -> Vec<(String, usize, f32, f32, f32)> {
             let mut out = Vec::new();
-            for (k, ls) in r.solution.layout_snapshots.iter() {
-                for pi in ls.placed_items.values() {
+            for (k, ls) in r.solution.layout_snapshots().iter() {
+                for pi in ls.placed_items().values() {
                     out.push((
                         format!("{k:?}"),
-                        pi.item_id,
-                        pi.d_transf.rotation.into_inner(),
-                        pi.d_transf.translation.0.into_inner(),
-                        pi.d_transf.translation.1.into_inner(),
+                        pi.item().idx(),
+                        pi.d_transf().rotation(),
+                        pi.d_transf().translation().0,
+                        pi.d_transf().translation().1,
                     ));
                 }
             }

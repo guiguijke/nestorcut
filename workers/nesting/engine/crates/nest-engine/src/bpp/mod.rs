@@ -13,13 +13,11 @@ use crate::spp::derive_seed;
 use crate::{EngineOutput, map_workers};
 use anyhow::{Result, bail};
 use constructive::DirBias;
-use jagua_rs::entities::Instance as _;
-use jagua_rs::io::import::Importer;
 use jagua_rs::io::ext_repr::{ExtLayout, ExtPlacedItem, ExtShape, ExtTransformation};
-use jagua_rs::probs::bpp::io::ext_repr::{ExtBPInstance, ExtBPSolution, ExtBin};
-use jagua_rs::probs::spp::io::ext_repr::{
-    ExtItem as SpExtItem, ExtSPInstance, ExtSPSolution,
-};
+use crate::adapter::ExtBPInstance;
+use jagua_rs::probs::bpp::io::ext_repr::{ExtBPSolution, ExtBin};
+use crate::adapter::{DemandItem as SpExtItem, ExtSPInstance};
+use jagua_rs::probs::spp::io::ext_repr::ExtSPSolution;
 use std::sync::{Arc, Mutex};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
@@ -68,20 +66,20 @@ fn layout_event(
     let mut items = String::new();
     items.push('[');
     let mut first = true;
-    for (bin, ls) in solution.layout_snapshots.values().enumerate() {
-        for pi in ls.placed_items.values() {
+    for (bin, ls) in solution.layout_snapshots().values().enumerate() {
+        for pi in ls.placed_items().values() {
             if !first {
                 items.push(',');
             }
             first = false;
             let ext_dt = jagua_rs::io::export::int_to_ext_transformation(
-                &pi.d_transf,
-                &instance.item(pi.item_id).shape_orig.pre_transform,
+                &pi.d_transf(),
+                &pi.item().shape_orig().pre_transform,
             );
             let t = ext_dt.translation();
             items.push_str(&format!(
                 "[{},{},{:.2},{:.3},{:.3}]",
-                pi.item_id,
+                pi.item().external_id(),
                 bin,
                 ext_dt.rotation().to_degrees(),
                 t.0,
@@ -93,12 +91,14 @@ fn layout_event(
     // C12 (audit 2026-09-03) : `bins` = NOMBRE de tôles (l'ancien champ
     // portait bin_cost, coût 10/tôle — l'UI affichait un « nombre » faux
     // dès que le coût par tôle ≠ 1) ; le coût part dans bin_cost.
-    let container_ids: Vec<_> = solution.layout_snapshots.values().map(|ls| ls.container.id).collect();
+    let container_ids: Vec<_> = solution.layout_snapshots().keys()
+        .map(|key| instance.bins[solution.layout_bins()[key]].external_id)
+        .collect();
     format!(
         "{{\"type\":\"layout\",\"worker\":{},\"stage\":\"bpp-search\",\"feasible\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"remnant\":{:.4},\"elapsed_ms\":{},\"items\":{},\"container_ids\":{:?},\"bias\":\"{}\"}}",
         w,
         cost.unplaced == 0,
-        solution.layout_snapshots.len(),
+        solution.layout_snapshots().len(),
         cost.bin_cost,
         cost.unplaced,
         cost.remnant,
@@ -109,28 +109,50 @@ fn layout_event(
     )
 }
 
+/// jagua 2 measures the outer contour. Keep holes out of stock area,
+/// both for the annealer and for every exported density.
+pub(crate) fn net_container_area(container: &jagua_rs::entities::Container) -> f32 {
+    container.area() - container.quality_zones()[0].as_ref().map_or(0.0, |zone| zone.area())
+}
+
+fn export_solution(
+    instance: &jagua_rs::probs::bpp::entities::BPInstance,
+    solution: &jagua_rs::probs::bpp::entities::BPSolution,
+    epoch: Instant,
+) -> Result<ExtBPSolution> {
+    let mut exported = jagua_rs::probs::bpp::io::export(instance, solution, epoch);
+    let mut total_area = 0.0;
+    let mut total_placed = 0.0;
+    for (layout, snapshot) in exported.layouts.iter_mut().zip(solution.layout_snapshots().values()) {
+        crate::adapter::check_layout(layout)?;
+        let area = net_container_area(snapshot.container());
+        let placed = snapshot.placed_item_area();
+        layout.density = if area > 0.0 { placed / area } else { 0.0 };
+        total_area += area;
+        total_placed += placed;
+    }
+    exported.density = if total_area > 0.0 { total_placed / total_area } else { 0.0 };
+    Ok(exported)
+}
+
 pub fn run_bpp_mem(
     ext_instance: ExtBPInstance,
     config: &EngineConfig,
     sink: &EventSink,
 ) -> Result<EngineOutput> {
     let started = Instant::now();
+    let source_instance = ext_instance;
+    let ext_instance = source_instance.for_search();
 
-    let sparrow_config = config.sparrow_config();
-    let importer = Importer::new(
-        sparrow_config.cde_config,
-        sparrow_config.poly_simpl_tolerance,
-        sparrow_config.min_item_separation,
-        sparrow_config.narrow_concavity_cutoff_ratio,
-    );
+    let importer = crate::adapter::importer(config)?;
     // Lot E2 : canal vidé avant l'import (worker daemon = processus réutilisé).
     let _ = jagua_rs::geometry::shape_modification::take_fallback_items();
     // Lot E0 : idem SPP — l'échec d'import désigne l'item fautif.
-    let instance = match jagua_rs::probs::bpp::io::import_instance(&importer, &ext_instance) {
+    let instance = match crate::adapter::import_bp(&importer, &ext_instance) {
         Ok(i) => i,
         Err(e) => {
-            let items: Vec<&jagua_rs::io::ext_repr::ExtItem> =
-                ext_instance.items.iter().map(|it| &it.base).collect();
+            let items: Vec<&crate::adapter::ExtItem> =
+                ext_instance.items.iter().filter(|it| it.demand > 0).map(|it| &it.base).collect();
             return Err(crate::import_error::item_import_error(
                 sink,
                 &importer,
@@ -213,7 +235,7 @@ pub fn run_bpp_mem(
                         w,
                         iters,
                         cost.unplaced == 0,
-                        solution.layout_snapshots.len(),
+                        solution.layout_snapshots().len(),
                         cost.bin_cost,
                         cost.unplaced,
                         started.elapsed().as_secs(),
@@ -226,7 +248,7 @@ pub fn run_bpp_mem(
                         "{{\"type\":\"heartbeat\",\"worker\":{},\"stage\":\"bpp-search\",\"iterations\":{},\"bins\":{},\"bin_cost\":{},\"unplaced\":{},\"elapsed_sec\":{}}}",
                         w,
                         iterations,
-                        solution.layout_snapshots.len(),
+                        solution.layout_snapshots().len(),
                         cost.bin_cost,
                         cost.unplaced,
                         started.elapsed().as_secs()
@@ -268,18 +290,18 @@ pub fn run_bpp_mem(
     // the remaining runs by cost as fallback when a class has no feasible run
     // or more alternatives are requested than there are active classes.
     // La fusion est partagée avec l'entrée wasm `merge_alternatives` (J-093).
-    let epoch = *sparrow::EPOCH;
+    let epoch = started;
     let mut exported: Vec<BpRun> = runs
         .iter()
-        .map(|r| BpRun {
+        .map(|r| Ok(BpRun {
             seed: r.seed,
             bias: r.bias,
             cost: r.cost,
             iterations: r.iterations,
-            solution: jagua_rs::probs::bpp::io::export(instance, &r.solution, epoch),
+            solution: export_solution(instance, &r.solution, epoch)?,
             finish: None,
-        })
-        .collect();
+        }))
+        .collect::<Result<_>>()?;
 
     // Compléter les commandes de rectangles avant la finition, comme dans
     // le pool navigateur où cette dernière est différée jusqu'à la fusion.
@@ -301,7 +323,7 @@ pub fn run_bpp_mem(
     // `merge_alternatives_json`, même fonction.
     let mouth = crate::mouth_guard::guard_bp_runs(&ext_instance, config, &mut exported);
     refuse_if_nothing_placed(&ext_instance, config, &exported, sink)?;
-    match merge_bp_runs(&ext_instance, &exported, &biases, config.n_alternatives) {
+    match merge_bp_runs(&source_instance, &exported, &biases, config.n_alternatives) {
         Ok(merged) => {
             sink(&format!(
                 "{{\"type\":\"done\",\"cost\":{},\"density\":{:.4},\"alternatives\":{},\"elapsed_sec\":{},\"mouth_guard\":{}}}",
@@ -366,24 +388,20 @@ pub fn refuse_if_nothing_placed(
         .flat_map(|r| r.solution.layouts.iter())
         .flat_map(|l| l.placed_items.iter().map(|p| p.item_id))
         .collect();
-    let sparrow_config = config.sparrow_config();
-    let importer = Importer::new(
-        sparrow_config.cde_config,
-        sparrow_config.poly_simpl_tolerance,
-        sparrow_config.min_item_separation,
-        sparrow_config.narrow_concavity_cutoff_ratio,
-    );
-    let Ok(instance) = jagua_rs::probs::bpp::io::import_instance(&importer, ext_instance) else {
+    let importer = crate::adapter::importer(config)?;
+    let Ok(instance) = crate::adapter::import_bp(&importer, ext_instance) else {
         return Ok(());
     };
     match constructive::first_item_fitting_no_empty_bin(&instance, DirBias::LeftFirst, |id| {
-        !ever_placed.contains(&(id as u64))
+        !ever_placed.contains(&instance.item(id).external_id())
     }) {
-        Some(id) => Err(crate::import_error::item_unplaceable_error(
+        Some(idx) => {
+            let id = instance.item(idx).external_id();
+            Err(crate::import_error::item_unplaceable_error(
             sink,
             id,
             &format!("item {id} does not fit in any empty sheet"),
-        )),
+        ))},
         None => Ok(()),
     }
 }
@@ -453,7 +471,7 @@ fn aabb_of(pts: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
 /// dans la convention de `ExtTransformation` (rotation en degrés).
 fn placed_aabb(pts: &[(f32, f32)], t: &ExtTransformation) -> Option<(f32, f32, f32, f32)> {
     let th = t.rotation.to_radians();
-    let (c, sn) = (th.cos(), th.sin());
+    let (c, sn) = (libm::cosf(th), libm::sinf(th));
     let (tx, ty) = t.translation;
     let moved: Vec<(f32, f32)> = pts
         .iter()
@@ -801,7 +819,7 @@ fn plan_finish(
             .filter(|pi| pi.item_id == *old_id)
             .count() as u64;
         sp_items.push(SpExtItem {
-            base: jagua_rs::io::ext_repr::ExtItem {
+            base: crate::adapter::ExtItem {
                 id: new_id as u64,
                 allowed_orientations: src.base.allowed_orientations.clone(),
                 shape: src.base.shape.clone(),
@@ -959,6 +977,7 @@ fn plan_finish(
         placed.push(ExtPlacedItem {
             item_id: old_id,
             transformation: ExtTransformation {
+                reflected: false,
                 rotation: pi.transformation.rotation,
                 // Repère de la tôle : le bin n'est pas forcément ancré en
                 // (0,0), le strip SPP l'est toujours.
@@ -1479,7 +1498,8 @@ mod finish_tests {
 
     use super::*;
     use jagua_rs::io::ext_repr::{ExtSPolygon, ExtShape};
-    use jagua_rs::probs::bpp::io::ext_repr::{ExtBin, ExtItem as BpExtItem};
+    use jagua_rs::probs::bpp::io::ext_repr::ExtBin;
+    use crate::adapter::DemandItem as BpExtItem;
 
     const SIDE: f32 = 40.0;
     const SHEET: f32 = 200.0;
@@ -1488,7 +1508,7 @@ mod finish_tests {
         ExtBPInstance {
             name: "finish-lock".to_owned(),
             items: vec![BpExtItem {
-                base: jagua_rs::io::ext_repr::ExtItem {
+                base: crate::adapter::ExtItem {
                     id: 0,
                     allowed_orientations: Some(vec![0.0, 90.0, 180.0, 270.0]),
                     shape: ExtShape::SimplePolygon(ExtSPolygon(vec![
@@ -1527,6 +1547,7 @@ mod finish_tests {
             .map(|k| ExtPlacedItem {
                 item_id: 0,
                 transformation: ExtTransformation {
+                    reflected: false,
                     rotation: 0.0,
                     translation: (k as f32 * 40.0, k as f32 * 40.0),
                 },
@@ -1635,7 +1656,7 @@ mod finish_tests {
                 container_id: 0,
                 placed_items: vec![ExtPlacedItem {
                     item_id: 0,
-                    transformation: ExtTransformation { rotation: 0., translation: (23., 23.) },
+                    transformation: ExtTransformation { reflected: false, rotation: 0., translation: (23., 23.) },
                 }],
                 density: (180.0 * 180.0 - 65.0 * 65.0) / (SHEET * SHEET),
             });
@@ -1697,7 +1718,7 @@ mod finish_tests {
         let inst = ExtBPInstance {
             name: "finish-overflow".to_owned(),
             items: vec![BpExtItem {
-                base: jagua_rs::io::ext_repr::ExtItem {
+                base: crate::adapter::ExtItem {
                     id: 0,
                     allowed_orientations: Some(vec![0.0]),
                     shape: ExtShape::SimplePolygon(ExtSPolygon(vec![
@@ -1732,11 +1753,11 @@ mod finish_tests {
             placed_items: vec![
                 ExtPlacedItem {
                     item_id: 0,
-                    transformation: ExtTransformation { rotation: 0.0, translation: (0.0, 0.0) },
+                    transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (0.0, 0.0) },
                 },
                 ExtPlacedItem {
                     item_id: 0,
-                    transformation: ExtTransformation { rotation: 0.0, translation: (5.0, 5.0) },
+                    transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (5.0, 5.0) },
                 },
             ],
             density: 0.2,
@@ -1783,7 +1804,7 @@ mod finish_tests {
         // de contour, qui est un verrou distinct.
         let pose = |x: f32| ExtPlacedItem {
             item_id: 0,
-            transformation: ExtTransformation { rotation: 0.0, translation: (10.0 + x, 10.0) },
+            transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (10.0 + x, 10.0) },
         };
         let aabb = (0.0, 0.0, SHEET, SHEET);
         let feasible = |poses: &[ExtPlacedItem]| poses_are_feasible(&inst, &cfg, poses, aabb);
@@ -1840,7 +1861,7 @@ mod finish_tests {
         let aabb = (0.0, 0.0, SHEET, SHEET);
         let at = |x: f32, y: f32| ExtPlacedItem {
             item_id: 0,
-            transformation: ExtTransformation { rotation: 0.0, translation: (x, y) },
+            transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) },
         };
         // Une pièce COLLÉE au bord (contact) + deux pièces qui se
         // CHEVAUCHENT ailleurs : la paire doit primer.
@@ -1861,7 +1882,7 @@ mod finish_tests {
         let aabb = (0.0, 0.0, SHEET, SHEET);
         let at = |x: f32, y: f32| ExtPlacedItem {
             item_id: 0,
-            transformation: ExtTransformation { rotation: 0.0, translation: (x, y) },
+            transformation: ExtTransformation { reflected: false, rotation: 0.0, translation: (x, y) },
         };
         // Pièces largement séparées : aucune paire en cause.
         assert_eq!(
@@ -1948,8 +1969,8 @@ mod live_frame_tests {
     fn off_center_bp_instance() -> ExtBPInstance {
         ExtBPInstance {
             name: "bpp-live-lock".to_owned(),
-            items: vec![jagua_rs::probs::bpp::io::ext_repr::ExtItem {
-                base: jagua_rs::io::ext_repr::ExtItem {
+            items: vec![crate::adapter::DemandItem {
+                base: crate::adapter::ExtItem {
                     id: 0,
                     allowed_orientations: None,
                     shape: jagua_rs::io::ext_repr::ExtShape::SimplePolygon(
@@ -2126,5 +2147,41 @@ mod live_frame_tests {
                 "frame {f:?} != export {e:?} — d_transf nu (repère interne) au lieu de int_to_ext ?"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod net_area_tests {
+    use super::*;
+    use jagua_rs::geometry::DTransformation;
+    use jagua_rs::probs::bpp::entities::{BPLayoutType, BPPlacement, BPProblem};
+    use serde_json::json;
+
+    #[test]
+    fn stock_holes_reduce_both_cost_denominator_and_exported_area() {
+        let wire: ExtBPInstance = serde_json::from_value(json!({
+            "name":"holed stock",
+            "items":[{"id":0, "demand":1, "allowed_orientations":[],
+                       "shape":{"type":"simple_polygon","data":[[0,0],[10,0],[10,10],[0,10]]}}],
+            "bins":[{"id":0, "stock":1, "cost":7, "shape":{"type":"polygon",
+                     "data":{"outer":[[0,0],[100,0],[100,100],[0,100]],
+                             "inner":[[[40,40],[60,40],[60,60],[40,60]]]}}}]
+        })).unwrap();
+        let importer = jagua_rs::io::import::Importer::new(
+            sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let instance = crate::adapter::import_bp(&importer, &wire).unwrap();
+        assert_eq!(net_container_area(&instance.bins[0].container), 9600.0);
+        let mut problem = BPProblem::new(instance.clone());
+        problem.place_item(BPPlacement {
+            layout_id: BPLayoutType::Closed { bin_id: 0 },
+            item_idx: 0, d_transf: DTransformation::new(0.0, (20.0,20.0)),
+        });
+        let solution = problem.save();
+        let cost = sa::cost_of(&solution, &instance, 0);
+        let expected = 100.0_f32 / 9600.0;
+        assert_eq!(cost.falkenauer, (expected * expected) as f64);
+        let out = export_solution(&instance, &solution, *sparrow::EPOCH).unwrap();
+        assert_eq!(out.density, expected);
+        assert_eq!(out.layouts[0].density, expected);
     }
 }

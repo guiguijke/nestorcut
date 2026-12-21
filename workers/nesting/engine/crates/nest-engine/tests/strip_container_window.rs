@@ -15,12 +15,12 @@
 //! En release (`cargo test --release -p nest-engine`) : en debug,
 //! `qt_hazard.rs:111` peut déclencher un `debug_assert` étranger au sujet.
 
-use jagua_rs::io::ext_repr::{ExtItem as ExtBaseItem, ExtSPolygon, ExtShape};
+use jagua_rs::io::ext_repr::{ExtSPolygon, ExtShape};
 use jagua_rs::io::import::Importer;
 use jagua_rs::geometry::shape_modification::{ShapeModifyConfig, take_fallback_items};
 use jagua_rs::probs::spp::entities::{SPProblem, Strip};
-use jagua_rs::probs::spp::io::ext_repr::{ExtItem as ExtSPItem, ExtSPInstance};
-use jagua_rs::probs::spp::io::{StripHeightBelowSeparation, import_instance};
+use nest_engine::adapter::{ExtItem as ExtBaseItem, DemandItem as ExtSPItem, ExtSPInstance, import_sp as import_instance};
+use jagua_rs::probs::spp::io::StripHeightBelowSeparation;
 use nest_engine::import_error::locate_failing_item;
 use nest_engine::progress::EventSink;
 use nest_engine::run_json_with_sink;
@@ -56,9 +56,8 @@ fn importer(separation: Option<f32>) -> Importer {
     Importer::new(
         sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config,
         Some(0.001),
-        separation,
         None,
-    )
+    ).with_min_item_separation(separation.unwrap_or_default()).unwrap()
 }
 
 /// Issue d'une cellule d'import : largeur rendue, erreur (typée ou non).
@@ -77,8 +76,8 @@ fn cell(sep: Option<f32>, h: f32, items: Vec<ExtSPItem>) -> Result<Issue, String
         match import_instance(&importer(sep), &inst) {
             Ok(sp) => {
                 let bits = sp.base_strip.width.to_bits();
-                let prob = SPProblem::new(sp);
-                assert_eq!(prob.strip.width.to_bits(), bits);
+                let prob = SPProblem::new(sp).unwrap();
+                assert_eq!(prob.strip().width.to_bits(), bits);
                 Issue::Largeur(bits)
             }
             Err(e) if e.downcast_ref::<StripHeightBelowSeparation>().is_some() => {
@@ -240,17 +239,16 @@ fn cas_du_constat_a_l_import() {
     assert_no_panic("constat", &panics, n);
 }
 
-/// Le chemin non dégénéré : dès que le conteneur de `total / H` existe et que
-/// cette largeur dépasse l'espacement, la largeur rendue est `total / H` au bit
-/// près. Le reste de la grille est, lui, passé par l'autre branche.
+/// Le premier conteneur de jagua 2 inclut les marges. La largeur ne peut
+/// être agrandie que lorsque ce conteneur ne se construit pas.
 #[test]
-fn la_largeur_reste_total_sur_h_quand_son_conteneur_existe() {
+fn largeur_utile_exacte_quand_son_conteneur_existe() {
     let _serie = serie();
     let (mut intactes, mut elargies) = (0, 0);
     for h in HAUTEURS {
         for sep in SEPARATIONS {
             let mut largeurs = ecarts(sep).into_iter().map(|d| sep + d).collect::<Vec<_>>();
-            largeurs.extend([sep * 1.5, sep * 3.0, sep * 10.0, sep * 100.0]);
+            largeurs.extend([h * 1e-7, h * 1e-6, h * 1e-5, h * 1e-4, sep * 1.5, sep * 3.0, sep * 10.0, sep * 100.0]);
             for target in largeurs {
                 let inst = ExtSPInstance {
                     name: "bit".into(),
@@ -259,9 +257,9 @@ fn la_largeur_reste_total_sur_h_quand_son_conteneur_existe() {
                 };
                 let sp = import_instance(&importer(Some(sep)), &inst).expect("import");
                 let total: f32 = sp.items.iter().map(|(it, q)| it.area() * *q as f32).sum();
-                let brute = total / h;
+                let brute = sep + total / (h - sep);
                 let strip = Strip { width: brute, ..sp.base_strip };
-                if brute > sep && strip.try_container().is_ok() {
+                if brute > sep && jagua_rs::entities::Container::try_from(strip).is_ok() {
                     assert_eq!(sp.base_strip.width.to_bits(), brute.to_bits(), "H={h} sep={sep} l={target}");
                     intactes += 1;
                 } else {
@@ -276,7 +274,7 @@ fn la_largeur_reste_total_sur_h_quand_son_conteneur_existe() {
 
 /// La largeur exacte, ulp par ulp, sans passer par l'aire d'une pièce : le
 /// sondage rend un `Result` sur toute la grille, en dessous de l'espacement
-/// compris, et ce qu'il accepte se reconstruit par `From<Strip>`.
+/// compris, et ce qu'il accepte se reconstruit par `TryFrom<Strip>`.
 #[test]
 fn le_sondage_ne_panique_jamais_sur_la_grille_exacte() {
     let _serie = serie();
@@ -292,12 +290,14 @@ fn le_sondage_ne_panique_jamais_sur_la_grille_exacte() {
         for sep in SEPARATIONS {
             let mut largeurs = vec![sep, f32::from_bits(sep.to_bits() - 1)];
             largeurs.extend(ecarts(sep).into_iter().map(|d| sep + d));
+            // Include both sides of the short-edge cutoff (1e-5 of diameter).
+            largeurs.extend([0.5, 0.99, 1.01, 2.0].map(|r| sep + r * h * 1e-5));
             for w in largeurs {
                 n += 1;
                 let strip = Strip::new(h, cde, cfg(sep), w).expect("largeur positive");
                 match catch_unwind(AssertUnwindSafe(|| {
-                    strip.try_container().map(|_| {
-                        let _rebuilt: jagua_rs::entities::Container = strip.into();
+                    jagua_rs::entities::Container::try_from(strip).map(|_| {
+                        let _rebuilt: jagua_rs::entities::Container = strip.try_into().unwrap();
                     })
                 })) {
                     Ok(Ok(())) => construits += 1,
@@ -317,20 +317,22 @@ fn le_sondage_ne_panique_jamais_sur_la_grille_exacte() {
 fn un_sondage_rate_ne_laisse_rien_dans_thin_items() {
     let _serie = serie();
     let _ = take_fallback_items();
-    // Largeur dans la fenêtre : le sondage de `total / H` échoue.
+    // Le premier conteneur perd deux sommets lors du retrait des arêtes courtes.
     let inst = ExtSPInstance {
         name: "trace".into(),
-        items: vec![rect_item(0, 40.0, 100.0, 77.77, 88.88, 1)],
+        items: vec![rect_item(0, 1.0, 1.0, 77.77, 88.88, 1)],
         strip_height: 2000.0,
     };
     let sp = import_instance(&importer(Some(2.0)), &inst).expect("import");
     let total: f32 = sp.items.iter().map(|(it, q)| it.area() * *q as f32).sum();
-    assert_ne!(sp.base_strip.width.to_bits(), (total / 2000.0).to_bits(), "le sondage devait échouer");
+    let initial = Strip { width: 2.0 + total / 1998.0, ..sp.base_strip };
+    assert!(jagua_rs::entities::Container::try_from(initial).is_err());
+    assert!(sp.base_strip.width > initial.width);
     assert!(take_fallback_items().is_empty());
     // Et le moteur complet n'en publie aucun.
     let out = run_json_with_sink(
         "spp",
-        &spp_json(2000.0, &[(40.0, 100.0, 77.77, 88.88, 1)]),
+        &spp_json(2000.0, &[(1.0, 1.0, 77.77, 88.88, 1)]),
         &engine_config(Some(2.0), "left", false, Some(1000.0)),
         silent(),
     )
@@ -352,18 +354,22 @@ fn un_sondage_rate_ne_laisse_rien_dans_thin_items() {
 #[test]
 fn une_bande_tres_fine_qui_s_elargit_refuse_la_piece_sans_paniquer() {
     let _serie = serie();
+    // With jagua 2 the candidate starts at 2 + area / (H - 2). The
+    // usable height must survive the initial short-edge cutoff, then
+    // become too short as the width grows.
+    let height = 2.0001;
     let inst = ExtSPInstance {
         name: "fine".into(),
         items: vec![rect_item(0, 0.001, 0.001, 0.0, 0.0, 200)],
-        strip_height: 2.00001,
+        strip_height: height,
     };
     let sp = import_instance(&importer(Some(2.0)), &inst).expect("le conteneur initial existe");
     let wider = sp.base_strip.width * 1.2_f32.powi(30);
     let limite = Strip { width: wider, ..sp.base_strip };
-    assert!(limite.try_container().is_err(), "le conteneur doit finir par ne plus exister");
+    assert!(jagua_rs::entities::Container::try_from(limite).is_err(), "le conteneur doit finir par ne plus exister");
     let msg = match run_json_with_sink(
         "spp",
-        &spp_json(2.00001, &[(0.001, 0.001, 0.0, 0.0, 200)]),
+        &spp_json(height as f64, &[(0.001, 0.001, 0.0, 0.0, 200)]),
         &engine_config(Some(2.0), "left", false, Some(1000.0)),
         silent(),
     ) {

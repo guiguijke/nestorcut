@@ -1,18 +1,21 @@
 use crate::collision_detection::CDEConfig;
 use crate::entities::Item;
 use crate::entities::{Container, InferiorQualityZone, N_QUALITIES};
-use crate::geometry::OriginalShape;
 use crate::geometry::geo_enums::RotationRange;
 use crate::geometry::primitives::{Point, Rect, SPolygon};
 use crate::geometry::shape_modification::{ShapeModifyConfig, ShapeModifyMode};
+use crate::geometry::short_edges::remove_short_edges;
+use crate::geometry::{AllowedOrientations, OriginalShape};
 use crate::geometry::{DTransformation, Transformation};
-use crate::io::ext_repr::{ExtContainer, ExtItem, ExtSPolygon, ExtShape};
-use anyhow::{Result, bail};
-use float_cmp::approx_eq;
+use crate::io::ext_repr::{ExtContainer, ExtItem, ExtRotation, ExtSPolygon, ExtShape};
+use anyhow::{Result, bail, ensure};
 use itertools::Itertools;
 use log::{debug, warn};
+use std::fmt::Display;
+use std::sync::Arc;
 
 /// Converts external representations of items and containers into internal ones.
+/// Direct configuration changes must satisfy [`ShapeModifyConfig`]'s documented ranges.
 #[derive(Clone, Debug, Copy)]
 pub struct Importer {
     pub shape_modify_config: ShapeModifyConfig,
@@ -24,17 +27,16 @@ impl Importer {
     ///
     /// * `cde_config` - Configuration for the CDE (Collision Detection Engine).
     /// * `simplify_tolerance` - See [`ShapeModifyConfig`].
-    /// * `min_item_separation` - Optional minimum separation distance between items and any other hazard. If enabled, every hazard is inflated/deflated by half this value. See [`ShapeModifyConfig`].
     /// * `narrow_concavity_cutoff` - Optional definition for closing narrow concavities. If enabled, the shapes are modified to close "narrow" concavities. See [`ShapeModifyConfig`].
+    #[must_use]
     pub fn new(
         cde_config: CDEConfig,
         simplify_tolerance: Option<f32>,
-        min_item_separation: Option<f32>,
         narrow_concavity_cutoff: Option<(f32, f32)>,
     ) -> Importer {
         Importer {
             shape_modify_config: ShapeModifyConfig {
-                offset: min_item_separation.map(|f| f / 2.0),
+                offset: None,
                 simplify_tolerance,
                 narrow_concavity_cutoff,
             },
@@ -42,10 +44,20 @@ impl Importer {
         }
     }
 
-    pub fn import_item(&self, ext_item: &ExtItem) -> Result<Item> {
+    /// Set the minimum distance between items and other hazards.
+    /// Items are inflated and containers deflated by half this finite, nonnegative distance.
+    pub fn with_min_item_separation(mut self, separation: f32) -> Result<Self> {
+        ensure!(
+            separation.is_finite() && separation >= 0.0,
+            "min_item_separation must be finite and nonnegative"
+        );
+        self.shape_modify_config.offset = (separation > 0.0).then_some(separation / 2.0);
+        Ok(self)
+    }
+
+    /// Import geometry with a caller-assigned internal index, independent of the external ID.
+    pub fn import_item(&self, ext_item: &ExtItem, idx: usize) -> Result<Arc<Item>> {
         debug!("[IMPORT] starting item {:?}", ext_item.id);
-        // Lot E2 (patch vendorisé §4) : le gonflement qui prend le repli est
-        // attribué à CET item — c'est le seul endroit qui connaît son id.
         crate::geometry::shape_modification::set_current_item(Some(ext_item.id));
         let _guard = CurrentItemGuard;
 
@@ -56,14 +68,17 @@ impl Importer {
                     y_min,
                     width,
                     height,
-                } => {
-                    let rect = Rect::try_new(*x_min, *y_min, x_min + width, y_min + height)?;
-                    SPolygon::from(rect)
+                } => import_rectangle(*x_min, *y_min, *width, *height)?,
+                ExtShape::SimplePolygon(esp) => {
+                    import_described_polygon(esp, format_args!("item {}", ext_item.id))?
                 }
-                ExtShape::SimplePolygon(esp) => import_simple_polygon(esp)?,
                 ExtShape::Polygon(ep) => {
-                    warn!("No native support for polygons yet, ignoring the holes");
-                    import_simple_polygon(&ep.outer)?
+                    ensure!(
+                        ep.inner.is_empty(),
+                        "item {} has unsupported holes",
+                        ext_item.id
+                    );
+                    import_described_polygon(&ep.outer, format_args!("item {}", ext_item.id))?
                 }
                 ExtShape::MultiPolygon(_) => {
                     bail!("No support for multipolygons yet")
@@ -79,30 +94,27 @@ impl Importer {
 
         let base_quality = ext_item.min_quality;
 
-        let allowed_orientations = match ext_item.allowed_orientations.as_ref() {
-            Some(a_o) => {
-                if a_o.is_empty() || (a_o.len() == 1 && a_o[0] == 0.0) {
-                    RotationRange::None
-                } else {
-                    RotationRange::Discrete(a_o.iter().map(|angle| angle.to_radians()).collect())
-                }
-            }
-            None => RotationRange::Continuous,
-        };
+        let rotations = import_rotation(&ext_item.orientation.rotation)?;
+        let axes = normalized_radians(&ext_item.orientation.reflection_axes, 180.0)?;
+        let allowed_orientations = AllowedOrientations::new(rotations, axes)?;
 
         Item::new(
-            ext_item.id as usize,
+            idx,
+            ext_item.id,
             original_shape,
             allowed_orientations,
             base_quality,
             self.cde_config.item_surrogate_config,
         )
+        .map(Arc::new)
     }
 
+    /// Imports container geometry and quality zones.
+    /// Returns an error for invalid geometry, unsupported shapes or out-of-range qualities.
     pub fn import_container(&self, ext_cont: &ExtContainer) -> Result<Container> {
-        assert!(
+        ensure!(
             ext_cont.zones.iter().all(|zone| zone.quality < N_QUALITIES),
-            "All quality zones must have lower quality than N_QUALITIES, set N_QUALITIES to a higher value if required"
+            "Quality zones must have quality below {N_QUALITIES}"
         );
 
         let original_outer = {
@@ -112,9 +124,13 @@ impl Importer {
                     y_min,
                     width,
                     height,
-                } => Rect::try_new(*x_min, *y_min, x_min + width, y_min + height)?.into(),
-                ExtShape::SimplePolygon(esp) => import_simple_polygon(esp)?,
-                ExtShape::Polygon(ep) => import_simple_polygon(&ep.outer)?,
+                } => import_rectangle(*x_min, *y_min, *width, *height)?,
+                ExtShape::SimplePolygon(esp) => {
+                    import_described_polygon(esp, format_args!("container {}", ext_cont.id))?
+                }
+                ExtShape::Polygon(ep) => {
+                    import_described_polygon(&ep.outer, format_args!("container {}", ext_cont.id))?
+                }
                 ExtShape::MultiPolygon(_) => {
                     bail!("No support for multipolygon shapes yet")
                 }
@@ -133,11 +149,17 @@ impl Importer {
                 let json_holes = &jp.inner;
                 json_holes
                     .iter()
-                    .map(import_simple_polygon)
+                    .enumerate()
+                    .map(|(i, hole)| {
+                        import_described_polygon(
+                            hole,
+                            format_args!("hole {i} of container {}", ext_cont.id),
+                        )
+                    })
                     .collect::<Result<Vec<SPolygon>>>()?
             }
             ExtShape::MultiPolygon(_) => {
-                unimplemented!("No support for multipolygon shapes yet")
+                bail!("No support for multipolygon shapes yet")
             }
         };
 
@@ -146,21 +168,24 @@ impl Importer {
                 ext_cont
                     .zones
                     .iter()
-                    .filter(|zone| zone.quality == q)
-                    .map(|zone| match &zone.shape {
+                    .enumerate()
+                    .filter(|(_, zone)| zone.quality == q)
+                    .map(|(i, zone)| match &zone.shape {
                         ExtShape::Rectangle {
                             x_min,
                             y_min,
                             width,
                             height,
-                        } => Rect::try_new(*x_min, *y_min, x_min + width, y_min + height)
-                            .map(|r| r.into()),
-                        ExtShape::SimplePolygon(esp) => import_simple_polygon(esp),
+                        } => import_rectangle(*x_min, *y_min, *width, *height),
+                        ExtShape::SimplePolygon(esp) => import_described_polygon(
+                            esp,
+                            format_args!("quality zone {i} of container {}", ext_cont.id),
+                        ),
                         ExtShape::Polygon(_) => {
-                            unimplemented!("No support for polygon to simplepolygon conversion yet")
+                            bail!("Quality zones require rectangles or simple polygons")
                         }
                         ExtShape::MultiPolygon(_) => {
-                            unimplemented!("No support for multipolygon shapes yet")
+                            bail!("Quality zones do not support multipolygons")
                         }
                     })
                     .collect::<Result<Vec<SPolygon>>>()
@@ -184,45 +209,105 @@ impl Importer {
                         modify_config: self.shape_modify_config,
                     })
                     .collect_vec();
-                InferiorQualityZone::new(q, original_shapes)
+                InferiorQualityZone::new(q, original_shapes, self.cde_config.item_surrogate_config)
             })
             .collect::<Result<Vec<InferiorQualityZone>>>()?;
 
-        Container::new(
-            ext_cont.id as usize,
-            original_outer,
-            quality_zones,
-            self.cde_config,
-        )
+        Container::new(original_outer, quality_zones, self.cde_config)
     }
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn import_rotation(rotation: &ExtRotation) -> Result<RotationRange> {
+    const MAX_ANGLES: usize = 65_536;
+    let mut angles = match rotation {
+        ExtRotation::Continuous {} => return Ok(RotationRange::Continuous),
+        ExtRotation::Discrete { angles } => {
+            ensure!(
+                !angles.is_empty() && angles.len() <= MAX_ANGLES,
+                "discrete rotation requires 1..=65536 angles"
+            );
+            ensure!(
+                angles.iter().all(|angle| angle.is_finite()),
+                "rotation angles must be finite"
+            );
+            angles
+                .iter()
+                .map(|angle| angle.rem_euclid(360.0) % 360.0)
+                .collect::<Vec<_>>()
+        }
+        ExtRotation::Stepped { step } => {
+            ensure!(
+                step.is_finite() && *step > 0.0 && *step <= 360.0,
+                "rotation step must be finite and in (0, 360]"
+            );
+            let step = f64::from(*step);
+            let count = (360.0 / step).round();
+            ensure!(
+                count <= 65_536.0
+                    && (count * step - 360.0).abs() <= 360.0 * f64::from(f32::EPSILON),
+                "rotation step must divide 360 into at most 65536 angles"
+            );
+            (0..count as u32)
+                .map(|i| (f64::from(i) * 360.0 / count) as f32)
+                .collect()
+        }
+    };
+    angles.sort_by(f32::total_cmp);
+    angles.dedup();
+    if angles == [0.0] {
+        Ok(RotationRange::None)
+    } else {
+        Ok(RotationRange::Discrete(
+            angles.into_iter().map(f32::to_radians).collect(),
+        ))
+    }
+}
+
+// Normalize in the input unit before conversion so equivalent degree values stay identical.
+fn normalized_radians(angles: &[f32], period: f32) -> Result<Vec<f32>> {
+    ensure!(
+        angles.len() <= AllowedOrientations::MAX_ANGLES,
+        "orientation angle list exceeds the count limit"
+    );
+    ensure!(
+        angles.iter().all(|a| a.is_finite()),
+        "orientation angles must be finite"
+    );
+    Ok(angles
+        .iter()
+        .map(|a| (a.rem_euclid(period) % period).to_radians())
+        .collect())
+}
+
+/// Imports an axis-aligned rectangle as a [`SPolygon`].
+/// Fails for a non-positive width or height, or a rectangle too thin to be a valid [`SPolygon`].
+fn import_rectangle(x_min: f32, y_min: f32, width: f32, height: f32) -> Result<SPolygon> {
+    let rect = Rect::try_new(x_min, y_min, x_min + width, y_min + height)?;
+    SPolygon::try_from(rect)
+}
+
 pub fn import_simple_polygon(sp: &ExtSPolygon) -> Result<SPolygon> {
+    import_described_polygon(sp, "simple polygon")
+}
+
+/// [`import_simple_polygon`], with a description of the shape (e.g. "item 3") for its log messages.
+fn import_described_polygon(sp: &ExtSPolygon, shape: impl Display) -> Result<SPolygon> {
     let mut points = sp.0.iter().map(|(x, y)| Point(*x, *y)).collect_vec();
-    //Strip the last vertex if it is the same as the first one
+    //A closed ring repeats its first point at the end, an accepted way to write the format (no warning)
     if points.len() > 1 && points[0] == points[points.len() - 1] {
         points.pop();
     }
-    //Remove duplicates that are consecutive (e.g. [1, 2, 2, 3] -> [1, 2, 3])
-    eliminate_degenerate_vertices(&mut points);
-    //Bail if there are any non-consecutive duplicates.
-    if points.len() != points.iter().unique().count() {
-        bail!("Simple polygon has non-consecutive duplicate vertices");
+    //Remove vertices too close to their predecessor (SPolygon::new would remove them as well, but silently)
+    let removal = remove_short_edges(&mut points);
+    if !removal.removed.is_empty() {
+        warn!("[IMPORT] {shape}: {removal}");
     }
     SPolygon::new(points)
 }
 
-/// Remet à zéro l'item courant à la sortie d'`import_item`, même en cas
-/// d'erreur (lot E2).
-struct CurrentItemGuard;
-
-impl Drop for CurrentItemGuard {
-    fn drop(&mut self) {
-        crate::geometry::shape_modification::set_current_item(None);
-    }
-}
-
 /// Returns a transformation that translates the shape's centroid to the origin.
+#[must_use]
 pub fn centering_transformation(shape: &SPolygon) -> DTransformation {
     let Point(cx, cy) = shape.centroid();
     DTransformation::new(0.0, (-cx, -cy))
@@ -232,6 +317,7 @@ pub fn centering_transformation(shape: &SPolygon) -> DTransformation {
 ///
 /// * `ext_transf` - The external transformation.
 /// * `pre_transf` - The transformation that was applied to the original shape to derive the internal representation.
+#[must_use]
 pub fn ext_to_int_transformation(
     ext_transf: &DTransformation,
     pre_transf: &DTransformation,
@@ -245,28 +331,11 @@ pub fn ext_to_int_transformation(
         .decompose()
 }
 
-pub fn eliminate_degenerate_vertices(points: &mut Vec<Point>) {
-    let mut indices_to_remove = vec![];
-    let n_points = points.len();
-    for i in 0..n_points {
-        let j = (i + 1) % n_points;
-        let p_i = points[i];
-        let p_j = points[j];
-        if approx_eq!(f32, p_i.0, p_j.0) && approx_eq!(f32, p_i.1, p_j.1) {
-            //points are equal, mark for removal
-            indices_to_remove.push(i);
-        }
-    }
-    //remove points in reverse order to avoid shifting indices
-    indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
-    for index in indices_to_remove {
-        if index < points.len() {
-            let j = (index + 1) % points.len();
-            debug!(
-                "[IMPORT] degenerate vertex eliminated (idx: {}, {:?}, {:?})",
-                index, points[index], points[j]
-            );
-            points.remove(index);
-        }
+/// Attribute inflation fallback to its source item even on early returns.
+struct CurrentItemGuard;
+
+impl Drop for CurrentItemGuard {
+    fn drop(&mut self) {
+        crate::geometry::shape_modification::set_current_item(None);
     }
 }

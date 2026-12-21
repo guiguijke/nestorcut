@@ -51,7 +51,8 @@ SOTA de strip packing, vendored dans `crates/sparrow` — voir `NOTICE`).
 nest-engine -i instance.json -c config.json -s out_dir -p spp|bpp
 ```
 
-- `instance.json` : représentation externe jagua-rs
+- `instance.json` : format NestorCut historique, traduit vers jagua-rs 2.0.0
+  par `crates/nest-engine/src/adapter.rs` sans réflexion
   (`ExtSPInstance` = `{name, items, strip_height}` ou
   `ExtBPInstance` = `{name, items, bins}`).
 - `config.json` :

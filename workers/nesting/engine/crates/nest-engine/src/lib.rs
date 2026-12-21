@@ -4,6 +4,7 @@
 //! layout / evals) goes to an [`progress::EventSink`] — stdout for the CLI,
 //! une callback JS pour le wrapper wasm (vue live navigateur, J-084).
 
+pub mod adapter;
 pub mod bpp;
 pub mod column_fill;
 pub mod config;
@@ -18,9 +19,10 @@ mod spp_contact;
 
 use anyhow::{Context, Result, bail};
 use config::EngineConfig;
-use jagua_rs::probs::spp::io::ext_repr::{ExtSPInstance, ExtSPSolution};
+use crate::adapter::ExtSPInstance;
+use jagua_rs::probs::spp::io::ext_repr::{ExtSPSolution};
 use progress::{EventSink, stdout_sink};
-use sparrow::util::io::ExtSPOutput;
+use crate::adapter::ExtSPOutput;
 
 /// The two documents the file-based CLI writes, as in-memory values.
 pub struct EngineOutput {
@@ -79,7 +81,10 @@ pub fn run_json_with_sink(
 /// or a bare instance.
 fn parse_spp_input(s: &str) -> Result<(ExtSPInstance, Option<ExtSPSolution>)> {
     match serde_json::from_str::<ExtSPOutput>(s) {
-        Ok(ext_output) => Ok((ext_output.instance, Some(ext_output.solution))),
+        Ok(ext_output) => {
+            adapter::check_layout(&ext_output.solution.layout)?;
+            Ok((ext_output.instance, Some(ext_output.solution)))
+        }
         Err(_) => {
             let ext_instance = serde_json::from_str::<ExtSPInstance>(s)
                 .context("could not parse SPP instance")?;

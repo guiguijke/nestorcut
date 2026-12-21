@@ -28,7 +28,7 @@ struct RotEntry {
 
 impl UniformBBoxSampler {
     pub fn new(sample_bbox: Rect, item: &Item, container_bbox: Rect) -> Option<Self> {
-        let rotations = match &item.allowed_rotation {
+        let rotations = match item.allowed_orientations().rotations() {
             RotationRange::None => &vec![0.0],
             RotationRange::Discrete(r) => r,
             RotationRange::Continuous => {
@@ -40,7 +40,7 @@ impl UniformBBoxSampler {
             }
         };
 
-        let mut shape_buffer = item.shape_cd.as_ref().clone();
+        let mut shape_buffer = item.shape_cd().as_ref().clone();
 
         let sample_x_range = sample_bbox.x_min..sample_bbox.x_max;
         let sample_y_range = sample_bbox.y_min..sample_bbox.y_max;
@@ -49,22 +49,17 @@ impl UniformBBoxSampler {
         // where the item resides fully inside the container and is within the sample bounding box
         let rot_entries = rotations.iter()
             .filter_map(|&r| {
-                let r_shape_bbox = shape_buffer.transform_from(item.shape_cd.as_ref(), &Transformation::from_rotation(r)).bbox;
+                let r_shape_bbox = shape_buffer.transform_from(item.shape_cd().as_ref(), &Transformation::from_rotation(r)).bbox();
 
                 //narrow the container range to account for the rotated shape
                 let cont_x_range = (container_bbox.x_min - r_shape_bbox.x_min)..(container_bbox.x_max - r_shape_bbox.x_max);
                 let cont_y_range = (container_bbox.y_min - r_shape_bbox.y_min)..(container_bbox.y_max - r_shape_bbox.y_max);
 
                 //intersect with the sample bbox
-                let x_range = intersect_range(&cont_x_range, &sample_x_range);
-                let y_range = intersect_range(&cont_y_range, &sample_y_range);
+                let x_range = intersect_range(&cont_x_range, &sample_x_range)?;
+                let y_range = intersect_range(&cont_y_range, &sample_y_range)?;
 
-                //make sure the ranges are not empty
-                if x_range.is_empty() || y_range.is_empty() {
-                    None
-                } else {
-                    Some(RotEntry { r, x_range, y_range })
-                }
+                Some(RotEntry { r, x_range, y_range })
             }).collect_vec();
 
         match rot_entries.is_empty() {
@@ -86,15 +81,21 @@ impl UniformBBoxSampler {
     }
 }
 
-fn intersect_range(a: &Range<f32>, b: &Range<f32>) -> Range<f32> {
-    let min = f32::max(a.start, b.start);
-    let max = f32::min(a.end, b.end);
-    min..max
+// NestorCut: preserve the random stream for later sheets. A zero-width
+// interval cannot give the positive clearance required by the collision
+// check. Sampling a touching placement consumes random draws unnecessarily.
+fn intersect_range(a: &Range<f32>, b: &Range<f32>) -> Option<Range<f32>> {
+    if [a, b].iter().any(|r| !r.start.is_finite() || !r.end.is_finite() || r.start > r.end) {
+        return None;
+    }
+    let start = a.start.max(b.start);
+    let end = a.end.min(b.end);
+    (start < end).then_some(start..end)
 }
 
 /// Converts a sample transformation to the closest feasible transformation. (for now just mapping rotation to the closest allowed one)
 pub fn convert_sample_to_closest_feasible(dt: DTransformation, item: &Item) -> DTransformation {
-    let feasible_rotation = match &item.allowed_rotation {
+    let feasible_rotation = match item.allowed_orientations().rotations() {
         RotationRange::None => 0.0,
         RotationRange::Discrete(v) => {
             // find the closest rotation in the discrete set

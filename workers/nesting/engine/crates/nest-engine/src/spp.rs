@@ -3,17 +3,43 @@ use crate::config::EngineConfig;
 use crate::merge::{SpMergeMode, SpRun, merge_sp_runs};
 use crate::progress::{EventSink, MapBack, PlateauTerminator, ProgressListener};
 use crate::{EngineOutput, map_workers};
-use anyhow::{Result, bail};
-use jagua_rs::io::import::Importer;
+use anyhow::{Context, Result, bail};
 use jagua_rs::probs::spp::entities::{SPInstance, SPSolution};
-use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
+use crate::adapter::ExtSPInstance;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
-use sparrow::optimizer::lbf::ItemDoesNotFit;
+use sparrow::optimizer::lbf::ConstructionError;
 use sparrow::optimizer::optimize_with_policy;
 use jagua_rs::Instant;
 use std::sync::Mutex;
 use std::time::Duration;
+
+#[derive(Debug)]
+struct UnbuildableStrip;
+impl std::fmt::Display for UnbuildableStrip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot build strip container")
+    }
+}
+
+fn strip_buildable(instance: &SPInstance, width: f32) -> bool {
+    let strip = jagua_rs::probs::spp::entities::Strip { width, ..instance.base_strip };
+    width > 0.0 && jagua_rs::entities::Container::try_from(strip).is_ok()
+}
+
+fn recoverable(err: &anyhow::Error) -> bool {
+    err.is::<ConstructionError>() || err.is::<UnbuildableStrip>()
+}
+
+fn optional_phase<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(err) if recoverable(&err) => {
+            log::warn!("[SPP] dropping optional phase ({err:#})");
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
 
 /// One finished multi-start worker run.
 struct WorkerRun {
@@ -52,10 +78,10 @@ pub fn derive_seed(master: u64, worker: usize) -> u64 {
 /// Pub : réutilisée par le repli `used_height` du merge wasm (merge.rs).
 pub fn used_height(solution: &SPSolution) -> f32 {
     solution
-        .layout_snapshot
-        .placed_items
+        .layout_snapshot()
+        .placed_items()
         .values()
-        .map(|pi| pi.shape.bbox.y_max)
+        .map(|pi| pi.shape().bbox().y_max)
         .fold(0.0f32, f32::max)
 }
 
@@ -80,7 +106,7 @@ fn optimize_one(
     sink: &EventSink,
     column_fill: bool,
     max_strip_width: Option<f32>,
-) -> Result<(SPSolution, usize), ItemDoesNotFit> {
+) -> Result<(SPSolution, usize)> {
     let mut cfg = sparrow_cfg.sparrow;
     cfg.expl_cfg.time_limit = budget.mul_f32(explore_ratio);
     cfg.cmpr_cfg.time_limit = budget.mul_f32(1.0 - explore_ratio);
@@ -91,7 +117,11 @@ fn optimize_one(
         .with_bias(bias_tag)
         .with_sink(sink.clone());
     let mut terminator = PlateauTerminator::new(listener.improvement_clock(), plateau_patience);
-    let (solution, evals) = optimize_with_policy(
+    // A transposed strip may have no buildable container. Keep other
+    // directions eligible in that case, without hiding optimizer failures.
+    jagua_rs::probs::spp::entities::SPProblem::new(instance.clone())
+        .context(UnbuildableStrip)?;
+    let solution = optimize_with_policy(
         instance.clone(),
         rng,
         &mut listener,
@@ -101,10 +131,11 @@ fn optimize_one(
         None,
         sparrow_cfg.timed_spp,
     )?;
+    let evals = listener.evals;
     // Gravity post-pass: the search minimizes strip width only, so
     // under-constrained layouts can come out vertically scattered.
     let solution = if gravity_enabled {
-        let mut prob = jagua_rs::probs::spp::entities::SPProblem::new(instance.clone());
+        let mut prob = jagua_rs::probs::spp::entities::SPProblem::new(instance.clone())?;
         prob.restore(&solution);
         // J-086 : gravité orientée par classe directionnelle (left/bottom/
         // balanced) pour laisser une grosse chute rectangulaire cohérente.
@@ -119,7 +150,7 @@ fn optimize_one(
         let solution = prob.save();
         // Stream the post-gravity final state so the visualizer's
         // last frame matches the exported solution exactly.
-        listener.report_final(&solution, instance);
+        listener.report_final(&solution);
         solution
     } else {
         solution
@@ -146,7 +177,7 @@ fn optimize_multi(
     sink: &EventSink,
     column_fill: bool,
     max_strip_width: Option<f32>,
-) -> Result<Vec<WorkerRun>, ItemDoesNotFit> {
+) -> Result<Vec<WorkerRun>> {
     map_workers(n_workers, |w| {
         let seed = derive_seed(master_seed, seed_offset + w);
         let (solution, evals) = optimize_one(
@@ -197,19 +228,28 @@ pub(crate) fn transpose_instance(ext: &ExtSPInstance, strip_height: f32) -> ExtS
 /// rotation unchanged and maps the translation (x, y) -> (H - y, x), H being
 /// the transposed strip height.
 pub(crate) fn map_back_solution(
-    t_instance: &SPInstance,
+    _t_instance: &SPInstance,
     t_solution: &SPSolution,
     corridor: f32,
     orig_instance: &SPInstance,
-) -> SPSolution {
+) -> Result<SPSolution> {
     let epoch = *sparrow::EPOCH;
-    let mut ext = jagua_rs::probs::spp::io::export(t_instance, t_solution, epoch);
+    let mut ext = jagua_rs::probs::spp::io::export(t_solution, epoch);
+    crate::adapter::check_layout(&ext.layout)?;
     for pi in ext.layout.placed_items.iter_mut() {
         let (tx, ty) = pi.transformation.translation;
         pi.transformation.translation = (corridor - ty, tx);
     }
     ext.strip_width = corridor;
-    jagua_rs::probs::spp::io::import_solution(orig_instance, &ext)
+    jagua_rs::probs::spp::io::import_solution(orig_instance, &ext).map_err(|err| {
+        // Only a failed strip reconstruction may discard this direction.
+        // Unknown IDs or excess placements are real errors and must surface.
+        if strip_buildable(orig_instance, corridor) {
+            err
+        } else {
+            err.context(UnbuildableStrip)
+        }
+    })
 }
 
 fn ring_area(pts: &[(f32, f32)]) -> f32 {
@@ -292,6 +332,7 @@ fn spacing_violations(
                 })
                 .unwrap_or((0.0, 0.0));
             let t = jagua_rs::io::ext_repr::ExtTransformation {
+                reflected: false,
                 rotation: rot,
                 translation: tr,
             };
@@ -331,6 +372,8 @@ pub(crate) fn run_spp_with_source(
     standalone_spp: bool,
 ) -> Result<EngineOutput> {
     let started = Instant::now();
+    let source_instance = ext_instance;
+    let ext_instance = source_instance.for_search();
 
     // Aire totale des pièces (× demande) — corridor équilibré (J-088).
     let total_part_area: f32 = ext_instance
@@ -346,22 +389,17 @@ pub(crate) fn run_spp_with_source(
         .sum();
 
     let sparrow_config = config.sparrow_config();
-    let importer = Importer::new(
-        sparrow_config.cde_config,
-        sparrow_config.poly_simpl_tolerance,
-        sparrow_config.min_item_separation,
-        sparrow_config.narrow_concavity_cutoff_ratio,
-    );
+    let importer = crate::adapter::importer(config)?;
     // Lot E2 : vider le canal AVANT l'import — un job précédent du même
     // processus (worker daemon) a pu y laisser ses items.
     let _ = jagua_rs::geometry::shape_modification::take_fallback_items();
     // Lot E0 : sur échec, l'erreur NOMME l'item (le worker et le navigateur
     // en tirent le fichier et la pièce). Aucun coût sur le chemin normal.
-    let instance = match jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance) {
+    let instance = match crate::adapter::import_sp(&importer, &ext_instance) {
         Ok(i) => i,
         Err(e) => {
-            let items: Vec<&jagua_rs::io::ext_repr::ExtItem> =
-                ext_instance.items.iter().map(|it| &it.base).collect();
+            let items: Vec<&crate::adapter::ExtItem> =
+                ext_instance.items.iter().filter(|it| it.demand > 0).map(|it| &it.base).collect();
             return Err(crate::import_error::item_import_error(
                 sink,
                 &importer,
@@ -462,10 +500,10 @@ pub(crate) fn run_spp_with_source(
         let plateau = config.plateau_patience();
 
         let gravity_after =
-            |instance: &SPInstance, mut mapped: SPSolution, bias: Option<&'static str>| {
+            |instance: &SPInstance, mut mapped: SPSolution, bias: Option<&'static str>| -> Result<SPSolution> {
                 if gravity_on {
                     let mut prob =
-                        jagua_rs::probs::spp::entities::SPProblem::new(instance.clone());
+                        jagua_rs::probs::spp::entities::SPProblem::new(instance.clone())?;
                     prob.restore(&mapped);
                     // J-086 : gravité orientée par classe (balanced équilibré).
                     crate::gravity::gravity_for_bias(&mut prob, bias, instance.base_strip.fixed_height);
@@ -475,24 +513,24 @@ pub(crate) fn run_spp_with_source(
                     }
                     mapped = prob.save();
             }
-            mapped
+            Ok(mapped)
         };
 
         // Échec du constructif (pièce posable dans aucune largeur) : la classe
         // est perdue, comme une classe qui ne tient pas dans la tôle, mais on
         // retient la pièce fautive (id le plus bas, déterministe) pour la
         // NOMMER si aucune classe n'aboutit.
-        let lbf_failure: Mutex<Option<ItemDoesNotFit>> = Mutex::new(None);
-        let note = |e: ItemDoesNotFit| {
+        let lbf_failure: Mutex<Option<ConstructionError>> = Mutex::new(None);
+        let note = |e: ConstructionError| {
             if let Ok(mut slot) = lbf_failure.lock() {
                 match *slot {
-                    Some(old) if old.item_id <= e.item_id => {}
+                    Some(old) if old.external_id <= e.external_id => {}
                     _ => *slot = Some(e),
                 }
             }
         };
 
-        let runs: Vec<ClassRun> = map_workers(n_workers, |w| {
+        let runs: Vec<ClassRun> = map_workers(n_workers, |w| -> Result<Option<ClassRun>> {
             let bias = biases[w % biases.len()];
                 let seed = derive_seed(config.prng_seed, w);
                 match bias {
@@ -508,9 +546,9 @@ pub(crate) fn run_spp_with_source(
 sink,
                             column_fill_on,
                             max_width,
-                        ).map_err(&note).ok()?;
+                        )?;
                         if !two_phase {
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals }));
                         }
                         // Corridor capped at the sheet width even when phase 1
                         // overshot it: phase 2 then FORCES width = mw (a
@@ -522,10 +560,9 @@ sink,
                             None => s1.strip_width() + slack,
                         };
                         let t_ext = transpose_instance(&ext_instance, corridor);
-                        let t_instance =
-                            jagua_rs::probs::spp::io::import_instance(&importer, &t_ext).ok()?;
+                        let Ok(t_instance) = crate::adapter::import_sp(&importer, &t_ext) else { return Ok(None); };
                         phase_evt(2);
-                        let Ok((s2, s2_evals)) = optimize_one(
+                        let Some((s2, s2_evals)) = optional_phase(optimize_one(
                             &t_instance, &sparrow_config, phase2_budget(), explore,
                             seed ^ 0x5EED_5EED, w, started, gravity_on, live,
                             Some(MapBack::new(corridor, ext_instance.strip_height)), plateau,
@@ -533,14 +570,14 @@ sink,
                             sink,
                             column_fill_on,
                             max_width,
-                        ) else {
+                        ))? else {
                             // Phase 2 impossible (le constructif ne trouve pas de
                             // place dans le cadre transposé) : la phase 1 reste
                             // livrable si elle tient dans la tôle.
                             if max_width.is_some_and(|mw| s1.strip_width() > mw + 1e-4) {
-                                return None;
+                                return Ok(None);
                             }
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals }));
                         };
                         if s2.strip_width() > ext_instance.strip_height + 1e-4 {
                             // Phase 2 overshot the sheet height: fall back to
@@ -548,12 +585,12 @@ sink,
                             // the legacy flow keeps phase-1 results in this
                             // exact case too.
                             if max_width.is_some_and(|mw| s1.strip_width() > mw + 1e-4) {
-                                return None;
+                                return Ok(None);
                             }
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals + s2_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals + s2_evals }));
                         }
-                        let mapped = map_back_solution(&t_instance, &s2, corridor, &instance);
-                        Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str())), evals: s1_evals + s2_evals })
+                        let mapped = map_back_solution(&t_instance, &s2, corridor, &instance)?;
+                        Ok(Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str()))?, evals: s1_evals + s2_evals }))
                     }
                     // Minimize USED HEIGHT: phase 1 on the 90°-transposed
                     // strip (transposed width == original height usage),
@@ -571,12 +608,11 @@ sink,
 sink,
                             column_fill_on,
                             max_width,
-                            ).map_err(&note).ok()?;
-                            return Some(ClassRun { seed, bias, solution: s, evals });
+                            )?;
+                            return Ok(Some(ClassRun { seed, bias, solution: s, evals }));
                         };
                         let t_ext = transpose_instance(&ext_instance, mw);
-                        let t_instance =
-                            jagua_rs::probs::spp::io::import_instance(&importer, &t_ext).ok()?;
+                        let Ok(t_instance) = crate::adapter::import_sp(&importer, &t_ext) else { return Ok(None); };
                         phase_evt(1);
                         let (s1, s1_evals) = optimize_one(
                             &t_instance, &sparrow_config,
@@ -587,25 +623,24 @@ sink,
                             sink,
                             column_fill_on,
                             max_width,
-                        ).map_err(&note).ok()?;
+                        )?;
                         if s1.strip_width() > ext_instance.strip_height + 1e-4 {
-                            return None; // taller than the sheet: unusable
+                            return Ok(None); // taller than the sheet: unusable
                         }
                         if !two_phase {
-                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance);
-                            return Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str())), evals: s1_evals });
+                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance)?;
+                            return Ok(Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str()))?, evals: s1_evals }));
                         }
                         // Phase 2: original frame, strip height = best height
                         // + slack. The width minimizer can no longer stack
                         // past the corridor, so it packs parts into holes.
                         let height_corridor =
                             (s1.strip_width() + slack).min(ext_instance.strip_height);
-                        let mut ext2 = ext_instance.clone();
+                        let mut ext2 = ext_instance.as_ref().clone();
                         ext2.strip_height = height_corridor;
-                        let inst2 =
-                            jagua_rs::probs::spp::io::import_instance(&importer, &ext2).ok()?;
+                        let Ok(inst2) = crate::adapter::import_sp(&importer, &ext2) else { return Ok(None); };
                         phase_evt(2);
-                        let Ok((s2, s2_evals)) = optimize_one(
+                        let Some((s2, s2_evals)) = optional_phase(optimize_one(
                             &inst2, &sparrow_config, phase2_budget(), explore,
                             seed ^ 0x5EED_5EED, w, started, gravity_on, live,
                             None, plateau,
@@ -613,19 +648,19 @@ sink,
 sink,
                             column_fill_on,
                             max_width,
-                        ) else {
+                        ))? else {
                             // Phase 2 impossible : on garde le résultat de la phase 1
                             // transposée, remis dans le repère d'origine.
-                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance);
-                            return Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str())), evals: s1_evals });
+                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance)?;
+                            return Ok(Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str()))?, evals: s1_evals }));
                         };
                         if s2.strip_width() > mw + 1e-4 {
                             // Width overshot the sheet: keep the phase-1
                             // transposed result (mapped back) instead.
-                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance);
-                            return Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str())), evals: s1_evals + s2_evals });
+                            let mapped = map_back_solution(&t_instance, &s1, mw, &instance)?;
+                            return Ok(Some(ClassRun { seed, bias, solution: gravity_after(&instance, mapped, Some(bias.as_str()))?, evals: s1_evals + s2_evals }));
                         }
-                        Some(ClassRun { seed, bias, solution: s2, evals: s1_evals + s2_evals })
+                        Ok(Some(ClassRun { seed, bias, solution: s2, evals: s1_evals + s2_evals }))
                     }
                     // Corner blob: width-min first (like left), then the
                     // transposed compaction with a corridor of 2x that
@@ -644,8 +679,8 @@ sink,
 sink,
                             column_fill_on,
                             max_width,
-                            ).map_err(&note).ok()?;
-                            return Some(ClassRun { seed, bias, solution: s, evals });
+                            )?;
+                            return Ok(Some(ClassRun { seed, bias, solution: s, evals }));
                         };
                         phase_evt(1);
                         let (s1, s1_evals) = optimize_one(
@@ -656,9 +691,9 @@ sink,
 sink,
                             column_fill_on,
                             max_width,
-                        ).map_err(&note).ok()?;
+                        )?;
                         if !two_phase {
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals }));
                         }
                         // J-086 (balanced) : corridor choisi pour que la chute
                         // droite ≈ chute haut. On résout uw² + (H-W)·uw - A = 0
@@ -681,10 +716,9 @@ sink,
                             .clamp(s1.strip_width(), mw)
                         };
                         let t_ext = transpose_instance(&ext_instance, corridor);
-                        let t_instance =
-                            jagua_rs::probs::spp::io::import_instance(&importer, &t_ext).ok()?;
+                        let Ok(t_instance) = crate::adapter::import_sp(&importer, &t_ext) else { return Ok(None); };
                         phase_evt(2);
-                        let Ok((s2, s2_evals)) = optimize_one(
+                        let Some((s2, s2_evals)) = optional_phase(optimize_one(
                             &t_instance, &sparrow_config, phase2_budget(), explore,
                             seed ^ 0x5EED_5EED, w, started, gravity_on, live,
                             Some(MapBack::new(corridor, ext_instance.strip_height)), plateau,
@@ -692,13 +726,13 @@ sink,
                             sink,
                             column_fill_on,
                             max_width,
-                        ) else {
+                        ))? else {
                             // Phase 2 impossible : la phase 1 reste livrable si elle
                             // tient dans la tôle (piège #6), comme au repli ci-dessous.
                             if s1.strip_width() > mw + 1e-4 {
-                                return None;
+                                return Ok(None);
                             }
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals }));
                         };
                         if s2.strip_width() > ext_instance.strip_height + 1e-4 {
                             // J-092 suite : retry borné au lieu du fallback
@@ -723,9 +757,9 @@ sink,
                                 ));
                                 let t_ext2 = transpose_instance(&ext_instance, corridor2);
                                 if let Ok(t_instance2) =
-                                    jagua_rs::probs::spp::io::import_instance(&importer, &t_ext2)
+                                    crate::adapter::import_sp(&importer, &t_ext2)
                                 {
-                                    if let Ok((s3, s3_evals)) = optimize_one(
+                                    if let Some((s3, s3_evals)) = optional_phase(optimize_one(
                                         &t_instance2, &sparrow_config, retry_budget,
                                         explore, seed ^ 0x5EED_5EED, w, started,
                                         gravity_on, live,
@@ -735,21 +769,21 @@ sink,
                                         sink,
                                         column_fill_on,
                                         max_width,
-                                    ) {
+                                    ))? {
                                     if s3.strip_width() <= ext_instance.strip_height + 1e-4 {
                                         let mapped = map_back_solution(
                                             &t_instance2, &s3, corridor2, &instance,
-                                        );
-                                        return Some(ClassRun {
+                                        )?;
+                                        return Ok(Some(ClassRun {
                                             seed,
                                             bias,
                                             solution: gravity_after(
                                                 &instance,
                                                 mapped,
                                                 Some(bias.as_str()),
-                                            ),
+                                            )?,
                                             evals: s1_evals + s2_evals + s3_evals,
-                                        });
+                                        }));
                                     }
                                 }
                                 }
@@ -758,28 +792,51 @@ sink,
                             // dans la tôle (piège #6) — sinon la classe est
                             // perdue (None), comme left.
                             if s1.strip_width() > mw + 1e-4 {
-                                return None;
+                                return Ok(None);
                             }
-                            return Some(ClassRun { seed, bias, solution: s1, evals: s1_evals + s2_evals });
+                            return Ok(Some(ClassRun { seed, bias, solution: s1, evals: s1_evals + s2_evals }));
                         }
-                        let mapped = map_back_solution(&t_instance, &s2, corridor, &instance);
-                        Some(ClassRun {
+                        let mapped = map_back_solution(&t_instance, &s2, corridor, &instance)?;
+                        Ok(Some(ClassRun {
                             seed,
                             bias,
-                            solution: gravity_after(&instance, mapped, Some(bias.as_str())),
+                            solution: gravity_after(&instance, mapped, Some(bias.as_str()))?,
                             evals: s1_evals + s2_evals,
-                        })
+                        }))
                     }
                 }
             })
             .into_iter()
+            .map(|run| match run {
+                Err(e) if recoverable(&e) => {
+                    if let Some(err) = e.downcast_ref::<ConstructionError>() {
+                        note(*err);
+                    }
+                    log::warn!("[SPP] dropping direction ({e:#})");
+                    Ok(None)
+                }
+                other => other,
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
             .flatten()
             .collect();
 
+        // Preserve the usual over-width candidates for the downstream
+        // repair pass, except when even the requested sheet itself cannot
+        // be represented. Never discard a direction that already fits.
+        let mut runs = runs;
+        if let Some(width) = max_width {
+            if runs.iter().any(|r| r.solution.strip_width() > width)
+                && !strip_buildable(&instance, width)
+            {
+                runs.retain(|r| r.solution.strip_width() <= width);
+            }
+        }
         if runs.is_empty() {
             let failed = lbf_failure.lock().ok().and_then(|slot| *slot);
             if let Some(e) = failed {
-                return Err(crate::import_error::item_unplaceable_error(sink, e.item_id, &e.to_string()));
+                return Err(crate::import_error::item_unplaceable_error(sink, e.external_id, &e.to_string()));
             }
             sink(&format!(
                 "{{\"type\":\"error\",\"reason\":\"infeasible\",\"elapsed_sec\":{}}}",
@@ -791,7 +848,7 @@ sink,
         // Alternatives grouped by class (canonical left/bottom/balanced
         // order), then remaining runs by quality as fallback — la fusion est
         // partagée avec l'entrée wasm `merge_alternatives` (J-093).
-        let epoch = *sparrow::EPOCH;
+        let epoch = started;
         let exported: Vec<SpRun> = runs
             .iter()
             .map(|r| SpRun {
@@ -799,18 +856,19 @@ sink,
                 bias: Some(r.bias),
                 evals: r.evals,
                 used_height: used_height(&r.solution),
-                solution: jagua_rs::probs::spp::io::export(&instance, &r.solution, epoch),
+                solution: jagua_rs::probs::spp::io::export(&r.solution, epoch),
             })
             .collect();
         // §19.3 : garde d'embouchure avant la fusion — les poses exportées
         // sont définitives ici. Même fonction que le chemin BPP.
         let mut exported = exported;
+        for run in &exported { crate::adapter::check_layout(&run.solution.layout)?; }
         let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
         if let Some(source) = source {
             source.repair(&mut exported, config)?;
         }
         let merged = merge_sp_runs(
-            &ext_instance,
+            &source_instance,
             &exported,
             SpMergeMode::Directions(&biases),
             max_width,
@@ -854,7 +912,10 @@ sink,
         config.column_fill(),
         max_width,
     )
-    .map_err(|e| crate::import_error::item_unplaceable_error(sink, e.item_id, &e.to_string()))?;
+    .map_err(|e| match e.downcast_ref::<ConstructionError>() {
+        Some(err) => crate::import_error::item_unplaceable_error(sink, err.external_id, &err.to_string()),
+        None => e,
+    })?;
     let feasible1: Vec<&WorkerRun> = runs1
         .iter()
         .filter(|r| max_width.is_none_or(|mw| r.solution.strip_width() <= mw + 1e-4))
@@ -895,7 +956,7 @@ sink,
             None => best_width + config.phase2_slack_mm(),
         };
         let t_ext = transpose_instance(&ext_instance, corridor);
-        match jagua_rs::probs::spp::io::import_instance(&importer, &t_ext) {
+        match crate::adapter::import_sp(&importer, &t_ext) {
             Ok(t_instance) => {
                 // The phase-1 layout mapped back always fits, so the length
                 // limit is the full strip height.
@@ -925,6 +986,7 @@ sink,
                     max_width,
                 ) {
                     Ok(r) => r,
+                    Err(e) if !recoverable(&e) => return Err(e),
                     Err(e) => {
                         log::warn!("[SPP] phase 2 impossible ({e}), keeping phase 1 results");
                         Vec::new()
@@ -935,15 +997,15 @@ sink,
                     if run.solution.strip_width() > max_length + 1e-4 {
                         continue; // longer than the sheet is tall: unusable
                     }
-                    let mut mapped = map_back_solution(
+                    let Some(mut mapped) = optional_phase(map_back_solution(
                         &t_instance,
                         &run.solution,
                         corridor,
                         &instance,
-                    );
+                    ))? else { continue; };
                     if config.gravity() {
                         let mut prob =
-                            jagua_rs::probs::spp::entities::SPProblem::new(instance.clone());
+                            jagua_rs::probs::spp::entities::SPProblem::new(instance.clone())?;
                         prob.restore(&mapped);
                         crate::gravity::gravity_compact(&mut prob);
                         // J-092 : post-pass « left » (la gravité legacy est la
@@ -979,7 +1041,7 @@ sink,
     // Rank: narrowest strip first, then least used height, stable seed
     // tie-break — fusion partagée avec l'entrée wasm `merge_alternatives`
     // (J-093), mode Flat (flux legacy sans classes).
-    let epoch = *sparrow::EPOCH;
+    let epoch = started;
     let exported: Vec<SpRun> = final_runs
         .iter()
         .map(|r| SpRun {
@@ -987,17 +1049,18 @@ sink,
             bias: None,
             evals: r.evals,
             used_height: used_height(&r.solution),
-            solution: jagua_rs::probs::spp::io::export(&instance, &r.solution, epoch),
+            solution: jagua_rs::probs::spp::io::export(&r.solution, epoch),
         })
         .collect();
     // §19.3 : garde d'embouchure (mode plat).
     let mut exported = exported;
+    for run in &exported { crate::adapter::check_layout(&run.solution.layout)?; }
     let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
     if let Some(source) = source {
         source.repair(&mut exported, config)?;
     }
     let merged = merge_sp_runs(
-        &ext_instance,
+        &source_instance,
         &exported,
         SpMergeMode::Flat,
         max_width,

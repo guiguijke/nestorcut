@@ -9,7 +9,7 @@
 This library is the implementation of the paper: ["_Decoupling Geometry from Optimization in 2D Irregular Cutting and Packing Problems: an Open-Source Collision Detection Engine_"](https://doi.org/10.1287/ijoc.2024.1025) published in _INFORMS Journal on Computing_.
 The author accepted manuscript of this paper is [freely available on arXiv](https://arxiv.org/abs/2508.08341).
 
-<img src="img/jaguars_logo.svg" width="100%" height="300px" alt="jagua-rs logo">
+<img src="https://raw.githubusercontent.com/JeroenGar/jagua-rs/main/img/jaguars_logo.svg" width="100%" height="300px" alt="jagua-rs logo">
 
 > [!IMPORTANT]
 > See [`sparrow`](https://github.com/JeroenGar/sparrow) for a state-of-the-art optimization algorithm based on `jagua-rs`
@@ -62,13 +62,13 @@ irregular C&P problems and boasts a **powerful Collision Detection Engine (CDE)*
 - **Currently supports:**
   - [x] Irregularly shaped items & containers
   - [x] Continuous rotation & translation
+  - [x] Optional reflections across specified local axes ([input format and native API](https://github.com/JeroenGar/jagua-rs/blob/main/jagua-rs/src/io/reflections.md), [visual example](https://github.com/JeroenGar/jagua-rs/blob/main/jagua-rs/src/io/reflection.svg))
   - [x] Holes and inferior quality zones in containers
   - [x] Minimum separation distance between an item and any hazard
-  - [x] WebAssembly target for browser-based applications (see [WASM Demo](lbf/wasm-demo/README.md))
+  - [x] Compiles to WebAssembly for browser-based applications
   - [x] Modelled problem variants:
     - [x] Bin Packing Problem (with feature `bpp`)
     - [x] Strip Packing Problem (with feature `spp`)
-    - [x] Multi Strip Packing Problem (with feature `mspp`)
     - [ ] Knapsack Problem (todo)
 
 
@@ -92,9 +92,9 @@ Ensure [Rust and Cargo](https://www.rust-lang.org/learn/get-started) are install
 General usage:
 
 ```bash
-cd lbf
 cargo run --release --bin lbf -- \
   -i <input file> \
+  -p <problem variant: spp or bpp> \
   -c <config file (optional)> \
   -s <solution folder> \
   -l <log level (optional)>
@@ -112,7 +112,7 @@ cargo run --release --bin lbf -- \
 
 ### Input
 
-The [assets](assets) folder contains a set of problem instances from the academic literature that were converted to the
+The [assets](https://github.com/JeroenGar/jagua-rs/blob/main/assets) folder contains a set of problem instances from the academic literature that were converted to the
 same JSON structure.
 
 The files are also available in Oscar Oliveira's
@@ -132,7 +132,7 @@ It contains all information required to recreate the solution, such as the conta
 
 A visual representation of every layout of the solution is created as an SVG file.
 By default, only the container and the items placed inside it are drawn.
-Optionally, the quadtree, hazard proximity grid and fail-fast surrogates can be drawn on top.
+Optionally, the fail-fast surrogates can be drawn on top.
 A custom color theme can also be defined.
 
 All visual options can be configured in the config file, see [docs](https://jeroengar.github.io/jagua-rs/jagua_rs/io/svg/struct.SvgDrawOptions.html) for all available
@@ -140,9 +140,9 @@ options.
 
 Some examples of layout SVGs created by `lbf`:
 <p align="center">
-  <img src="img/sp_example.svg" width="22%" alt="strip packing example">
-  <img src="img/leather_example.svg" width="20%" alt="leather example">
-  <img src="img/bp_example.svg" width="50%" alt="bin packing example">
+  <img src="https://raw.githubusercontent.com/JeroenGar/jagua-rs/main/img/sp_example.svg" width="22%" alt="strip packing example">
+  <img src="https://raw.githubusercontent.com/JeroenGar/jagua-rs/main/img/leather_example.svg" width="20%" alt="leather example">
+  <img src="https://raw.githubusercontent.com/JeroenGar/jagua-rs/main/img/bp_example.svg" width="50%" alt="bin packing example">
 </p>
 
 > [!NOTE]  
@@ -152,23 +152,19 @@ Some examples of layout SVGs created by `lbf`:
 ### Config JSON
 
 Configuration of `jagua-rs` and the `lbf` heuristic is done through a JSON file.
-An example config file is provided [here](assets/config_lbf.json).
+An example config file is provided [here](https://github.com/JeroenGar/jagua-rs/blob/main/assets/config_lbf.json).
 If no config file is provided, the default configuration is used.
 
 The configuration file has the following structure:
 ```javascript
 {
   "cde_config": { //Configuration of the collision detection engine
-    "quadtree_depth": 5, //Maximum depth of the quadtree is 5
-    "cd_threshold": 16, // Perform collision collection immediately if the #edges in a node <= 16
     "item_surrogate_config": {
       "n_pole_limits": [[100, 0.0], [20, 0.75], [10, 0.90]], //See docs for details 
-      "n_ff_poles": 2, //Two poles will be used for fail-fast collision detection
-      "n_ff_piers": 0 //Zero piers will be used for fail-fast collision detection
+      "ff_pole_area_ratio": 0.5 //Fail-fast poles will cover at least 50% of the polygon area
     }
   },
   "poly_simpl_tolerance": 0.001, //Polygons will be simplified until at most a 0.1% deviation in area from the original
-  "min_item_separation": 0.0, //Minimum distance between items and any hazard
   "prng_seed": 0, //Seed for the pseudo-random number generator. If `null` the outcome will be non-deterministic
   "n_samples": 5000, //5000 placement samples will be queried per item per layout
   "ls_frac": 0.2 //Of those 5000 samples, 80% will be sampled at uniformly at random, 20% will be local search samples
@@ -227,13 +223,18 @@ commit your changes, and [submit a pull request](https://help.github.com/article
 
 ## License
 
-This project is licensed under Mozilla Public License 2.0 - see the [LICENSE](LICENSE) file for details.
+This project is licensed under Mozilla Public License 2.0 - see the [LICENSE](https://github.com/JeroenGar/jagua-rs/blob/main/LICENSE) file for details.
 
 ## Acknowledgements
 
-This project began development at the CODeS research group of [NUMA - KU Leuven](https://numa.cs.kuleuven.be/) and was funded by [Research Foundation - Flanders (FWO)](https://www.fwo.be/en/) (grant number: 1S71222N).
 <p>
-<img src="https://upload.wikimedia.org/wikipedia/commons/4/49/KU_Leuven_logo.svg" height="50px" alt="KU Leuven logo">
+<img src="https://upload.wikimedia.org/wikipedia/commons/4/49/KU_Leuven_logo.svg" height="30px" alt="KU Leuven logo">
 &nbsp;
-<img src="https://upload.wikimedia.org/wikipedia/commons/9/97/Fonds_Wetenschappelijk_Onderzoek_logo_2024.svg" height="50px" alt="FWO logo">
+<img src="https://upload.wikimedia.org/wikipedia/commons/9/97/Fonds_Wetenschappelijk_Onderzoek_logo_2024.svg" height="30px" alt="FWO logo">
 </p>
+
+
+This project began development at the CODeS research group of [NUMA - KU Leuven](https://numa.cs.kuleuven.be/) and was funded by [Research Foundation - Flanders (FWO)](https://www.fwo.be/en/) (grant number: 1S71222N) until October 2025.
+
+Since then, I have continued the development and maintenance of the project independently.
+If you find `jagua-rs` useful and would like to support its continued development and maintenance, you can do so through [GitHub Sponsors](https://github.com/sponsors/JeroenGar) or [Buy Me a Coffee](https://buymeacoffee.com/jeroengards).
