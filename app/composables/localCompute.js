@@ -1,4 +1,5 @@
 import { prepareOfflineReport } from './reportTemplate'
+import { computePolicy } from '../utils/computePolicy.js'
 /**
  * Phase 2 (flag-gated internal QA — NOT a privacy feature): drives a local
  * (browser) solve for a job the Python worker prepared. DXF/SVG parsing and
@@ -18,8 +19,7 @@ export function isLocalComputeEnabled() {
     // (on n'arrive dans ce worker que pour un job THIS DEVICE).
     try {
         if (typeof useRuntimeConfig !== 'function') return true
-        const v = useRuntimeConfig().public.localComputeEnabled
-        return v === true || v === 'true'
+        return computePolicy(useRuntimeConfig().public).compute
     } catch {
         return true
     }

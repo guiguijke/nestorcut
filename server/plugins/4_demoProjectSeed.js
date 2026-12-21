@@ -1,6 +1,7 @@
 import { connectDB, getBucket } from "../db/mongo";
 import { uploadToBucket } from "../utils/vault";
 import logger from "../utils/logger";
+import { computePolicy } from "../../app/utils/computePolicy";
 import {
   DEMO_OWNER_ID,
   DEMO_PROJECT_SLUG,
@@ -18,6 +19,8 @@ import {
  * so this also works in the production image.
  */
 export default defineNitroPlugin(async () => {
+  // Keep the existing demo readable without scheduling new worker imports.
+  if (computePolicy(useRuntimeConfig().public).browserOnly) return;
   const db = await connectDB();
 
   const storage = useStorage("assets:demo-seed");

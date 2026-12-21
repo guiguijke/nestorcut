@@ -31,10 +31,11 @@
                 class="create__title"
             />
             <PrivacyModePicker
-                v-if="localImportEnabled"
+                v-if="localImportEnabled && !browserOnly"
                 v-model="privacyChoice"
                 class="create__privacy"
             />
+            <p v-else-if="browserOnly" class="create__privacy">{{ t('privacy.device.body') }}</p>
             <!-- Lot E4-d : l'interrupteur « Import avancé » a disparu — le
                  dépôt est l'import ordinaire, l'échelle et l'éclatement se
                  demandent sur la fiche après import. -->
@@ -80,7 +81,7 @@
         <!-- Compte neuf : la démo en avant, au lieu d'une ligne tronquée
              dans la liste de gauche. -->
         <section
-            v-if="demoProject"
+            v-if="demoProject && !browserOnly"
             class="home__demo demo"
             data-testid="home-demo"
         >
@@ -110,6 +111,7 @@
     import { themeType } from '~~/constants/theme.constants'
     import { takeLoginOffer } from '~/utils/planLoginIntent'
     import { demoToPromote } from '~/utils/homeFresh'
+    import { computePolicy } from '~/utils/computePolicy'
     import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 
     const { t } = useLocale()
@@ -162,14 +164,12 @@
     // J-090 : la création 100 % privée n'apparaît que si l'import navigateur
     // est activé (ET le compute local — le solve tourne aussi sur l'appareil).
     const config = useRuntimeConfig()
-    const localImportEnabled = computed(() =>
-        (config.public.localComputeEnabled === true || config.public.localComputeEnabled === 'true') &&
-        (config.public.localImportEnabled === true || config.public.localImportEnabled === 'true')
-    )
+    const { browserOnly } = computePolicy(config.public)
+    const localImportEnabled = computed(() => computePolicy(config.public).localImport)
     // Défaut = cet appareil dès que l'import navigateur est dispo (opt-out
     // cloud : DWG, multi-appareils).
     const privacyChoice = ref(localImportEnabled.value ? 'device' : 'cloud')
-    const localProject = computed(() => privacyChoice.value === 'device')
+    const localProject = computed(() => browserOnly || privacyChoice.value === 'device')
     watch(privacyChoice, () => { error.value = '' })
     // La page d'accueil porte SA PROPRE liste : c'est elle qui filtre la
     // toute première dépose, celle qui CRÉE le projet. Lot J4 : sans `.job`
@@ -229,7 +229,7 @@
         const list = files || []
         const names = list.map((f) => String(f.name || '?')).join(', ')
         if (localProject.value && list.some((f) => /\.dwg$/i.test(String(f.name || '')))) {
-            error.value = t('upload.dwgNamed', { names })
+            error.value = t(browserOnly ? 'upload.dwgLocal' : 'upload.dwgNamed', { names })
             return
         }
         error.value = localProject.value
@@ -280,6 +280,10 @@
             }
         } else {
             dwgNames = files.filter((f) => /\.dwg$/i.test(String(f.name || ''))).map((f) => String(f.name || '?'))
+        }
+        if (browserOnly && dwgNames.length) {
+            error.value = t('upload.dwgLocal', { names: dwgNames.join(', ') })
+            return
         }
         if (jobNames.length && dwgNames.length) {
             error.value = t('home.jobPlusDwg')

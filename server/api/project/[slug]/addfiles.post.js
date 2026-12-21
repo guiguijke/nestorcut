@@ -1,4 +1,5 @@
 import { defineEventHandler, createError } from "h3";
+import { assertServerProcessingAllowed } from "~~/server/utils/browserOnly";
 
 import { DOMAINS } from "~~/server/core/domains";
 import { saveFiles } from "~~/server/core/project/dxf";
@@ -9,6 +10,7 @@ export default defineEventHandler(async (event) => {
   if (!userId) {
     throw createError({ statusCode: 401, message: "Unauthorized" });
   }
+  assertServerProcessingAllowed(event);
   const projectSlug = getRouterParam(event, "slug");
 
   await assertProjectAccess(DOMAINS.bin, userId, projectSlug);

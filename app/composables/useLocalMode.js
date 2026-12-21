@@ -8,21 +8,26 @@
  */
 import { isLocalComputeEnabled } from './localCompute'
 import { useLocale } from './useLocale'
+import { computePolicy } from '../utils/computePolicy.js'
 
 export function useLocalMode(projectSlug) {
     const { t, fmtNumber, locale } = useLocale()
+    const browserOnly = typeof useRuntimeConfig === 'function' && computePolicy(useRuntimeConfig().public).browserOnly
+    const forced = () => ({ mode: 'local', canToggle: false, reason: 'browser_only', loaded: true })
     const state = useState(`localmode-${projectSlug}`, () => ({
         mode: 'server',
         canToggle: false,
         reason: 'choice',
         loaded: false,
     }))
+    if (browserOnly) state.value = forced()
     const error = useState(`localmode-err-${projectSlug}`, () => null)
     const startedAt = useState(`localmode-t0-${projectSlug}`, () => null)
     const elapsed = ref(0)
     let timer = null
 
     async function load(choice) {
+        if (browserOnly) return
         if (!isLocalComputeEnabled()) return
         try {
             const q = projectSlug ? `?project=${projectSlug}` : ''
@@ -33,7 +38,7 @@ export function useLocalMode(projectSlug) {
     }
 
     function setMode(m) {
-        if (state.value.canToggle) state.value.mode = m
+        if (!browserOnly && state.value.canToggle) state.value.mode = m
     }
 
     // Traduit un échec local en message i18n proposant le mode serveur.
@@ -41,6 +46,7 @@ export function useLocalMode(projectSlug) {
     // géométrie côté serveur — les conseils « réessayez en mode serveur »
     // sont impossibles à suivre : variantes dédiées.
     function mapError(err, { localOnly = false, params = null } = {}) {
+        localOnly = localOnly || browserOnly
         // Lot E0 : le moteur a refusé la géométrie d'une pièce — le message
         // NOMME le fichier et le rang de la pièce. Jamais `crashLocal` :
         // « arrêté de façon inattendue » n'aide personne à corriger un

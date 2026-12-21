@@ -16,6 +16,7 @@ import { exceedsMaxSheets } from '~/utils/capacityPanel'
 import { isUnlimitedSheet, hasUnlimitedSheet, sheetsForProject } from '~/utils/sheetStock'
 import { isValidRatio, maxFillBlockReason } from '~/utils/maxFill'
 import { flagOn } from '~/utils/runtimeFlag'
+import { computePolicy } from '~/utils/computePolicy'
 import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
 import { isUntouchedFactorySheet, factorySheetOf } from '~/utils/factorySheet'
@@ -26,7 +27,7 @@ import { rotationAngles } from '~/utils/partSheetFit'
 // Nuxt (tests sans configuration) : coupé, donc rien n'est envoyé de plus.
 function browserComputeOn() {
     try {
-        return flagOn(useRuntimeConfig().public.localComputeEnabled)
+        return computePolicy(useRuntimeConfig().public).compute
     } catch {
         return false
     }
@@ -619,6 +620,7 @@ function setProjectFiles(files, path, state = filesState()) {
  */
 async function openFicheScale(file) {
     const state = filesState()
+    if (serverProjectLocked(state)) return
     const { useAdvancedImport } = await import('./advancedImport')
     const adv = useAdvancedImport()
     try {
@@ -679,9 +681,17 @@ async function awaitFilesDone(projectPath, timeoutMs = 300000) {
     throw new Error('files.timeout')
 }
 
+// A stale project or a pending batch must never fall back to multipart
+// upload after a navigation. Check the actual store as well as the UI.
+function serverProjectLocked(state, slug) {
+    if (typeof useRuntimeConfig !== 'function' || !computePolicy(useRuntimeConfig().public).browserOnly) return false
+    return !state.projectLocal || state.projectDemo || (slug && state.projectSlug !== API_ROUTES.PROJECT(slug))
+}
+
 /** Applique l'échelle réglée dans l'aperçu à la fiche ouverte (E4-b). */
 async function applyFicheScale(options) {
     const state = filesState()
+    if (serverProjectLocked(state)) return
     const { useAdvancedImport } = await import('./advancedImport')
     const adv = useAdvancedImport()
     const slug = adv.preview.pending[0]?.ficheSlug
@@ -713,6 +723,7 @@ async function applyFicheScale(options) {
 /** « Réinitialiser l'échelle » d'une fiche (E4-b) — retour bit-identique. */
 async function resetFicheScale(file) {
     const state = filesState()
+    if (serverProjectLocked(state)) return
     state.localImportError = ''
     state.localImportErrorParams = {}
     try {
@@ -742,6 +753,7 @@ async function resetFicheScale(file) {
  */
 async function explodeFiche(file) {
     const state = filesState()
+    if (serverProjectLocked(state)) return
     state.localImportError = ''
     state.localImportErrorParams = {}
     const parentCount = Number(file.count) || 1
@@ -819,6 +831,11 @@ async function importDxfReplacingJobFiche(file, slug, options = {}) {
 
 async function addFiles(files, slug) {
     const state = filesState()
+    if (serverProjectLocked(state, slug)) {
+        state.localImportError = 'privacy.reimport'
+        state.localImportErrorParams = {}
+        return
+    }
     if (state.projectLocal) {
         // J-090 : import 100 % navigateur (parse wasm + IndexedDB) — aucun
         // byte ne transite par le serveur.
@@ -1570,6 +1587,11 @@ function updateRotation(value, index) {
 }
 async function nest(slug) {
     const state = filesState()
+    if (serverProjectLocked(state, slug)) {
+        state.nestError = 'privacy.reimport'
+        state.nestRefusals += 1
+        return
+    }
     // R-2 (audit 2026-08-31 §R-1) : garde de double soumission — un 2e clic
     // pendant la latence du POST passait le compteur de concurrence serveur
     // et pouvait doubler la charge de quota.

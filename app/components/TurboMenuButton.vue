@@ -37,6 +37,8 @@
 <script setup>
 import { themeType } from '~~/constants/theme.constants' // eslint-disable-line no-unused-vars — MainTitle theme cohérence
 import { trackEvent } from '~/utils/track'
+import { computePolicy } from '~/utils/computePolicy'
+import { flagOn } from '~/utils/runtimeFlag'
 
 const { t } = useLocale()
 // D13 : l'ouvreur de la fenêtre d'abonnement porte le contexte (source turbo).
@@ -49,8 +51,8 @@ const error = ref('')
 // Le bouton n'existe que si le flag dev/staging est ON (string ou bool —
 // piège #29).
 const flagEnabled = computed(() => {
-    const v = useRuntimeConfig().public.turboEnabled
-    return v === true || v === 'true'
+    const config = useRuntimeConfig().public
+    return !computePolicy(config).browserOnly && flagOn(config.turboEnabled)
 })
 
 const user = computed(() => unref(authStore.getters.user) || {})

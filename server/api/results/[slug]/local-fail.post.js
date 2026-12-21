@@ -1,4 +1,5 @@
 import { defineEventHandler } from 'h3'
+import { computePolicy } from '~~/app/utils/computePolicy'
 import { connectDB } from '~~/server/db/mongo'
 
 // Codes d'échec local connus (côté navigateur : localJobPrivate, localPool,
@@ -33,8 +34,7 @@ export default defineEventHandler(async (event) => {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
     const config = useRuntimeConfig(event)
-    const enabled = config.public.localComputeEnabled === true || config.public.localComputeEnabled === 'true'
-    if (!enabled) {
+    if (!computePolicy(config.public).compute) {
         throw createError({ statusCode: 404, statusMessage: 'Not found' })
     }
 

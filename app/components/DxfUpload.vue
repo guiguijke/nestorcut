@@ -13,7 +13,7 @@
             <input
                 type="file"
                 name="dxf"
-                :accept="extensions.join(',')"
+                :accept="pickerExtensions.join(',')"
                 multiple
                 @change="onDXFChange"
                 class="upload__input"
@@ -42,6 +42,7 @@
 <script setup>
 import { themeType } from '~~/constants/theme.constants';
 import { MAX_UPLOAD_FILE_BYTES } from '~~/shared/constants/upload.constants'
+import { computePolicy } from '~/utils/computePolicy'
 
 const { t } = useLocale()
 
@@ -65,6 +66,12 @@ const props = defineProps({
 const emit = defineEmits(["files", "rejected", "oversize"]);
 
 const { extensions } = toRefs(props);
+// Hide DWG in the picker but still let Home inspect a mixed drop as one
+// batch. It can then reject DWG explicitly without importing a subset.
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
+const pickerExtensions = computed(() => browserOnly
+    ? extensions.value.filter(ext => ext !== '.dwg')
+    : extensions.value)
 const isDragOver = ref(false);
 
 const fileExt = (name) => {

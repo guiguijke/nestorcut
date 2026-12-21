@@ -339,7 +339,9 @@ export default {
     'localImport.dwgRejected': "Les fichiers DWG sont convertis sur nos serveurs — choisis « Nos serveurs » pour ce fichier.",
     'localImport.unsupportedType': "Type de fichier non supporté — DXF ou SVG uniquement sur cet appareil.",
     'localImport.parseError': "Ce fichier n'a pas pu être analysé dans le navigateur — essayez « Nos serveurs ».",
+    'localImport.parseErrorDevice': "Ce fichier n'a pas pu être analysé dans le navigateur. Simplifiez le dessin et réessayez.",
     'localImport.tooManyEntities': "Ce fichier contient trop d'entités pour un import navigateur ({n} entités, {max} au maximum) — essayez « Nos serveurs ».",
+    'localImport.tooManyEntitiesDevice': "Ce fichier contient trop d'entités pour un import navigateur ({n} entités, {max} au maximum). Simplifiez le dessin et réessayez.",
     // Lot 2c — constats d'import (catalogue : docs/qa/import-2026-09-09/
     // rapport-reparation.md). Tout nombre porte son libellé (piège #24).
     'import.entitiesSkipped': "{n} entités non prises en charge ignorées ({types}) — la matière qu'elles décrivaient ne sera pas découpée.",
@@ -364,7 +366,9 @@ export default {
     'import.findingsTitle': "Rapport d'import",
     'import.serverTooSlow': "Ce fichier est trop long à importer sur nos serveurs ({n} entités, plus de {seconds} s) — simplifiez-le, ou importez-le sur cet appareil.",
     'localImport.tooManyEntitiesAtLeast': "Ce fichier contient trop d'entités pour un import navigateur (plus de {n} entités) — essayez « Nos serveurs ».",
+    'localImport.tooManyEntitiesAtLeastDevice': "Ce fichier contient trop d'entités pour un import navigateur (plus de {n} entités). Simplifiez le dessin et réessayez.",
     'localImport.tooHeavy': "Fichier trop lourd pour l'import navigateur ({n} entités, plus de {seconds} s) — essayez « Nos serveurs ».",
+    'localImport.tooHeavyDevice': "Fichier trop lourd pour l'import navigateur ({n} entités, plus de {seconds} s). Simplifiez le dessin et réessayez.",
     'localImport.blockDepth': "Ce fichier imbrique ses blocs trop profondément pour être lu — ré-enregistrez-le avec les blocs éclatés depuis votre CAO.",
     'localImport.paperSpaceOnly': "Tout le dessin de ce fichier est dans l'espace papier ({n} entités), son espace objet est vide. Déplacez-le dans l'espace objet depuis votre CAO, puis réimportez-le.",
     'localImport.noParts': "Aucune pièce fermée trouvée dans ce fichier.",
@@ -665,6 +669,8 @@ export default {
     'upload.batchFailed': "{n} fichier(s) n'ont pas pu être envoyés : {names} — {reasons}. Les autres fichiers ont été envoyés.",
     'upload.rejectedDevice': "Ignorés — {names} : seuls DXF, SVG et .job SheetCam sont acceptés sur cet appareil.",
     'upload.rejectedServer': "Ignorés — {names} : seuls DXF, SVG et DWG sont acceptés sur nos serveurs.",
+    "privacy.reimport": "Ce projet reste consultable. Pour relancer un calcul, créez un projet sur cet appareil avec vos fichiers d’origine.",
+    "upload.dwgLocal": "Convertissez les fichiers DWG en DXF avant de les importer sur cet appareil ({names}).",
     'upload.dwgNamed': "Ignorés — {names} : les fichiers DWG sont convertis sur nos serveurs — choisissez « Nos serveurs » pour eux.",
     'upload.oversizeNamed': "Ignorés — {names} : chaque fichier doit faire 5 Mo ou moins.",
     'home.jobSwitched': "Fichier .job SheetCam détecté — passage en « Cet appareil », le mode qui les neste.",

@@ -24,7 +24,11 @@
         </header>
         <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
         <p v-if="privacyStatus" class="content__privacy">{{ privacyStatus }}</p>
-        <div v-if="isDemo" class="demo-banner">
+        <div v-if="serverArchive && filesGetters.projectSlug === apiPath" class="content__notice" data-testid="project-readonly">
+            {{ t('privacy.reimport') }}
+            <NuxtLink to="/home">{{ t('home.newNesting') }}</NuxtLink>
+        </div>
+        <div v-if="isDemo && !serverArchive" class="demo-banner">
             <div class="demo-banner__head">
                 <span class="demo-banner__badge">{{ t('demo.badge') }}</span>
                 <span class="demo-banner__name">{{ t('demo.projectName') }}</span>
@@ -64,7 +68,7 @@
         </div>
         <ProjectFiles
             :projectFiles="projectFiles"
-            :readonly="isDemo"
+            :readonly="isDemo || serverArchive"
             :local="isLocalProject"
             @addFiles="addFiles"
             class="content__files"
@@ -200,7 +204,7 @@
                     {{ liveCancelling ? t('results.cancelling') : t('results.cancel') }}
                 </button>
             </div>
-            <aside class="atelier__params">
+            <aside v-if="!serverArchive" class="atelier__params">
                 <MainSettings />
                 <div v-if="capacityPanel" ref="capacityPanelEl">
                 <CapacityPanel
@@ -219,7 +223,7 @@
         <div v-if="jobErrorText && !capacityPanel" ref="jobErrorEl" class="content__error" data-testid="job-error">
             {{ jobErrorText }}
         </div>
-        <div v-if="isDemo && demoQuotaReached && !demoUnlimited" class="content__error">
+        <div v-if="isDemo && !serverArchive && demoQuotaReached && !demoUnlimited" class="content__error">
             {{ t('demo.quotaEmpty') }}
         </div>
         <div v-if="nestRequestError && !capacityPanel" class="content__error">
@@ -228,7 +232,7 @@
         <div v-if="nestSubmitError" ref="nestRefusalEl" class="content__error" data-testid="nest-refusal">
             {{ t(nestSubmitError, { n: fmtNumber(MAX_SHEETS_PER_JOB, 0), max: MAX_SHEET_FORMATS }) }}
         </div>
-        <div class="atelier__cta">
+        <div v-if="!serverArchive" class="atelier__cta">
             <MainButton
                 :theme="themeType.primary"
                 :label="btnLabel"
@@ -276,6 +280,7 @@
 
 <script setup>
 import { themeType } from "~~/constants/theme.constants";
+import { computePolicy } from "~/utils/computePolicy";
 import { sizeType } from "~~/constants/size.constants";
 
 import { mmToDisplay, equivalentSheetPreset } from "~/utils/units";
@@ -817,6 +822,13 @@ const localImportNoticeText = computed(() => {
 const jobSwitchedInfo = ref(false);
 // Lot 2a : un refus d'import peut porter des nombres (entités, budget) —
 // formatés dans la locale (piège #24 : « 1 200 entités », pas « 1200 »).
+const browserMessages = {
+    'localImport.dwgRejected': 'files.importError.dwgMissing',
+    'localImport.parseError': 'localImport.parseErrorDevice',
+    'localImport.tooManyEntities': 'localImport.tooManyEntitiesDevice',
+    'localImport.tooManyEntitiesAtLeast': 'localImport.tooManyEntitiesAtLeastDevice',
+    'localImport.tooHeavy': 'localImport.tooHeavyDevice',
+};
 const localImportErrorText = computed(() => {
     const key = localImportError.value;
     if (!key) return '';
@@ -833,7 +845,7 @@ const localImportErrorText = computed(() => {
     if (Array.isArray(raw.reasonCodes) && raw.reasonCodes.length) {
         params.reasons = raw.reasonCodes.map((c) => t(c)).join(', ');
     }
-    return t(key, params);
+    return t(browserOnly && Object.hasOwn(browserMessages, key) ? browserMessages[key] : key, params);
 });
 const demoQuotaReached = computed(() => filesGetters.demoQuotaReached);
 const slug = pageSlug;
@@ -850,6 +862,8 @@ const isDemo = computed(() => unref(pageSlug) === DEMO_PROJECT_SLUG);
 const isLocalProject = computed(() =>
     Boolean(filesGetters.projectLocal && filesGetters.projectSlug === unref(apiPath))
 );
+const { browserOnly } = computePolicy(useRuntimeConfig().public);
+const serverArchive = computed(() => browserOnly && (isDemo.value || !isLocalProject.value));
 const privacyMode = computed(() =>
     projectPrivacyMode(
         { local: isLocalProject.value, isDemo: isDemo.value },
@@ -1393,6 +1407,7 @@ const sheetCountTooHigh = computed(() => filesGetters.sheetCountTooHigh)
 // le POST, jamais tronqué en silence.
 const sheetFormatsTooMany = computed(() => filesGetters.sheetFormatsTooMany)
 const btnIsDisable = computed(() => {
+    if (serverArchive.value) return true
     return Boolean(unref(nestRequestError)) || unref(filesCount) < 1 || !unref(isNewParams) || !unref(resultsList) || !unref(sizesIsAvailable) || unref(missingSheetNames).length > 0 || unref(sheetFormatsTooMany) || unref(sheetCountTooHigh) || unref(nestBusy)
 })
 const addFiles = (files) => {

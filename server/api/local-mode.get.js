@@ -1,4 +1,5 @@
 import { defineEventHandler } from 'h3'
+import { computePolicy } from '~~/app/utils/computePolicy'
 import { connectDB } from '~~/server/db/mongo'
 import { getComputeTier, resolveLocalMode } from '~~/server/utils/entitlement'
 
@@ -12,6 +13,9 @@ export default defineEventHandler(async (event) => {
     const userId = event.context?.auth?.userId
     if (!userId) {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
+    }
+    if (computePolicy(useRuntimeConfig(event).public).browserOnly) {
+        return { mode: 'local', canToggle: false, reason: 'browser_only' }
     }
     const projectSlug = getQuery(event).project
     const db = await connectDB()

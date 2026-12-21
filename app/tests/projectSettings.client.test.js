@@ -49,6 +49,23 @@ const demoSetup = () => {
     store.actions.updateKerfSafety({ kerf: '0', safety: '2' })
 }
 
+it('browser-only keeps existing projects readable without sending files or requesting a calculation', async () => {
+    await setup()
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { browserOnly: 'true' } }))
+    await open('cloud')
+    expect(store.getters.projectFiles).toHaveLength(1)
+    const source = store.getters.projectFiles[0]
+    globalThis.$fetch.mockClear()
+    await store.actions.addFiles([new File(['drawing'], 'part.dxf')], 'cloud')
+    await store.actions.openFicheScale(source)
+    await store.actions.explodeFiche(source)
+    await store.actions.resetFicheScale(source)
+    await store.actions.nest('cloud')
+    expect(store.getters.localImportError).toBe('privacy.reimport')
+    expect(store.getters.nestError).toBe('privacy.reimport')
+    expect(globalThis.$fetch).not.toHaveBeenCalled()
+})
+
 describe('démo et réglages du projet quitté', () => {
     it('A → démo → A : les réglages de A reviennent, ceux de la démo restent à la démo', async () => {
         await setup()

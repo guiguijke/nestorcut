@@ -109,6 +109,9 @@ import { themeType } from '~~/constants/theme.constants'
 import FileError from "./FileError.vue";
 import { allQuantitiesAtOne } from '~/utils/quantityHint'
 import { maxFillReasonSlug } from '~/utils/maxFill'
+import { computePolicy } from '~/utils/computePolicy'
+
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
 
 
 const props = defineProps({
@@ -210,7 +213,7 @@ const onRejected = (files) => {
     const names = list.map((f) => String(f.name || '?')).join(', ')
     if (props.local && list.some((f) => /\.dwg$/i.test(String(f.name || '')))) {
         rejectParams.value = { names }
-        rejectError.value = 'upload.dwgNamed'
+        rejectError.value = browserOnly ? 'upload.dwgLocal' : 'upload.dwgNamed'
         return
     }
     rejectParams.value = { names }

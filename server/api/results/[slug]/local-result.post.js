@@ -1,5 +1,6 @@
 import { defineEventHandler } from 'h3'
 import { connectDB } from '~~/server/db/mongo'
+import { assertServerProcessingAllowed } from '~~/server/utils/browserOnly'
 
 /**
  * Phase 2 (flag-gated QA): the browser POSTs the engine's alternatives after
@@ -15,6 +16,7 @@ export default defineEventHandler(async (event) => {
     if (!userId) {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
+    assertServerProcessingAllowed(event)
     const config = useRuntimeConfig(event)
     const enabled = config.public.localComputeEnabled === true || config.public.localComputeEnabled === 'true'
     if (!enabled) {

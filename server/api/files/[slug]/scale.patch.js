@@ -1,5 +1,6 @@
 import { defineEventHandler, createError } from 'h3'
 import { connectDB } from '~~/server/db/mongo'
+import { assertServerProcessingAllowed } from '~~/server/utils/browserOnly'
 
 /**
  * Lot E4-b (`docs/PLAN-ECLATEMENT-2026-09-12.md` §8.2) : mise à l'échelle
@@ -28,6 +29,7 @@ export default defineEventHandler(async (event) => {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
+    assertServerProcessingAllowed(event)
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
     const file = await db.collection('user_dxf_files').findOne({ slug, ownerId: userId })

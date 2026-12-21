@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { assertServerProcessingAllowed } from '~~/server/utils/browserOnly'
+import { computePolicy } from '~~/app/utils/computePolicy'
 import { defineEventHandler, readBody } from 'h3'
 import { connectDB } from '~~/server/db/mongo'
 import { DOMAINS } from '~~/server/core/domains'
@@ -63,6 +65,7 @@ export default defineEventHandler(async (event) => {
         })
     }
     const isDemo = Boolean(project.isDemo)
+    if (isDemo || project.local !== true) assertServerProcessingAllowed(event)
 
     const body = await readBody(event)
     /**
@@ -534,10 +537,7 @@ export default defineEventHandler(async (event) => {
             // IndexedDB et résout en WASM. Ici : validations + quota uniquement
             // (P3) — le profil compute est imposé par le bloc
             // computeLocation === 'local' commun, plus bas.
-            const importEnabled =
-                (config.public.localComputeEnabled === true || config.public.localComputeEnabled === 'true') &&
-                (config.public.localImportEnabled === true || config.public.localImportEnabled === 'true')
-            if (!importEnabled) {
+            if (!computePolicy(config.public).localImport) {
                 throw createError({ statusCode: 404, statusMessage: 'Not found' })
             }
             // DWG = conversion serveur (dwgread, D-PRV-2) — jamais compatible

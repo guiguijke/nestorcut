@@ -9,11 +9,15 @@ vi.mock('~~/server/db/mongo', () => ({
     connectDB: async () => state.db,
 }))
 vi.mock('~~/server/core/project/service', () => ({
+    createLocalProject: vi.fn(async () => ({ slug: 'device' })),
+    createProjectWithFiles: vi.fn(async () => ({ slug: 'cloud' })),
+    assertProjectAccess: vi.fn(),
     enqueueNestingJob: vi.fn(async (_domain, payload) => {
         state.enqueued.push(payload)
         return { ok: true, slug: 'job-1' }
     }),
 }))
+vi.mock('~~/server/core/project/dxf', () => ({ saveFiles: vi.fn() }))
 vi.mock('~~/server/tracking/add', () => ({
     trackEvent: vi.fn(),
 }))
@@ -24,6 +28,14 @@ vi.mock('~~/server/features/payment/stripe', () => ({
 }))
 
 import nestHandler from '~~/server/api/project/[slug]/nest.post.js'
+import createProject from '~~/server/api/project/index.post.js'
+import addFiles from '~~/server/api/project/[slug]/addfiles.post.js'
+import scale from '~~/server/api/files/[slug]/scale.patch.js'
+import explode from '~~/server/api/files/[slug]/explode.post.js'
+import preference from '~~/server/api/project/[slug]/local-compute.patch.js'
+import mode from '~~/server/api/local-mode.get.js'
+import { saveFiles } from '~~/server/core/project/dxf'
+import { createProjectWithFiles } from '~~/server/core/project/service'
 import payloadHandler from '~~/server/api/results/[slug]/local-payload.get.js'
 import resultHandler from '~~/server/api/results/[slug]/local-result.post.js'
 import { expireStaleTakenAwaitingLocal } from '~~/server/utils/expireOrphanAwaitingLocal'
@@ -73,6 +85,72 @@ beforeEach(() => {
     state.db = null
     state.enqueued = []
     state.config = { public: { localComputeEnabled: false } }
+})
+
+describe('Browser-only deployment', () => {
+    beforeEach(() => {
+        state.config = { public: { browserOnly: 'true' } }
+        vi.clearAllMocks()
+    })
+
+    it('never starts a remote job or charges a user for a cloud project or demo', async () => {
+        const user = freeUser({ demoNestingUsed: 0 })
+        state.db = baseDb([user], { projects: [
+            { slug: 'cloud', ownerId: 'u1', localCompute: false },
+            { slug: 'hybrid', ownerId: 'u1', localCompute: true },
+            { slug: 'demo', isDemo: true },
+            { slug: 'private', ownerId: 'u2' },
+        ] })
+        for (const slug of ['cloud', 'hybrid', 'demo']) {
+            const body = { ...nestBody([[100, 100, 1]]), local: true }
+            await expect(nestHandler(ev('u1', slug, body))).rejects.toMatchObject({ statusCode: 409, statusMessage: 'browser_only' })
+        }
+        await expect(nestHandler(ev('u1', 'private'))).rejects.toMatchObject({ statusCode: 404 })
+        expect(state.enqueued).toHaveLength(0)
+        expect([user.freeNestingUsed, user.demoNestingUsed]).toEqual([0, 0])
+    })
+
+    it('allows metadata-only creation, blocks uploads before parsing and supports rollback', async () => {
+        vi.stubGlobal('getHeader', (event, name) => event.node.req.headers[name])
+        try {
+            const upload = ev('u1', 'cloud')
+            upload.node.req.headers['content-type'] = 'multipart/form-data'
+            await expect(createProject(upload)).rejects.toMatchObject({ statusCode: 409 })
+            await expect(createProject(ev('u1', null, { local: true }))).resolves.toEqual({ slug: 'device' })
+            await expect(addFiles(upload)).rejects.toMatchObject({ statusCode: 409 })
+            expect(saveFiles).not.toHaveBeenCalled()
+            expect(createProjectWithFiles).not.toHaveBeenCalled()
+            state.config.public.browserOnly = 'false'
+            await expect(createProject(upload)).resolves.toEqual({ slug: 'cloud' })
+            await addFiles(upload)
+            expect(saveFiles).toHaveBeenCalledOnce()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('disables server preferences, geometric edits and legacy result uploads after authentication', async () => {
+        state.config.public.localComputeEnabled = true
+        expect(await mode(ev('u1'))).toMatchObject({ mode: 'local', canToggle: false })
+        for (const handler of [scale, explode, preference, resultHandler]) {
+            await expect(handler(ev(null))).rejects.toMatchObject({ statusCode: 401 })
+            await expect(handler(ev('u1', 'p1'))).rejects.toMatchObject({ statusCode: 409, statusMessage: 'browser_only' })
+        }
+    })
+
+    it('keeps browser jobs, entitlement and accounting active despite a stale server choice', async () => {
+        const user = freeUser()
+        const job = { slug: 'job-1', ownerId: 'u1', projectSlug: 'p1', status: 'awaiting_local', localConfig: {}, files: [] }
+        state.db = baseDb([user], { projects: [{ slug: 'p1', ownerId: 'u1', local: true, localCompute: false }] })
+        await nestHandler(ev('u1', 'p1', nestBody([[100, 100, 1]])))
+        expect(state.enqueued[0]).toMatchObject({ initialStatus: 'awaiting_local', params: { computeLocation: 'local' } })
+        expect(user.freeNestingUsed).toBe(1)
+        state.db = fakeDb({ users: [user], nesting_jobs: [job] })
+        expect(await payloadHandler(ev('u1', job.slug, null, 'GET'))).toMatchObject({ mode: 'client-built' })
+        await quotaHandler(ev('u1', job.slug, { placed: 10, layoutCount: 1 }))
+        expect(job).toMatchObject({ localOnly: true, status: 'done' })
+        expect(user.freeNestingUsed).toBe(1)
+    })
 })
 
 describe('resolveComputeLocation (resolver, J-059)', () => {
@@ -261,6 +339,24 @@ describe('local-payload / local-result / local-fail routes (flag-gated)', () => 
 
         state.db = fakeDb({ nesting_jobs: [localJob({ status: 'done', localPayload: null })] })
         await expect(payloadHandler(ev('u1', 'job-1', null, 'GET'))).rejects.toMatchObject({ statusCode: 409 })
+    })
+
+    it('browser-only keeps an in-flight hybrid job readable and refundable exactly once', async () => {
+        const user = freeUser({ freeNestingUsed: 2 })
+        const job = localJob()
+        state.config = { public: { browserOnly: 'true' } }
+        state.db = fakeDb({ nesting_jobs: [job], users: [user] })
+        await expect(resultHandler(ev('u1', job.slug, { alternatives: [] }))).rejects.toMatchObject({
+            statusCode: 409, statusMessage: 'browser_only',
+        })
+        expect(job.status).toBe('awaiting_local')
+        expect(user.freeNestingUsed).toBe(2)
+        expect((await payloadHandler(ev('u1', job.slug, null, 'GET'))).problem).toBe('bpp')
+        const fail = () => failHandler(ev('u1', job.slug, { error: 'memory_cap' }))
+        await fail()
+        await expect(fail()).rejects.toMatchObject({ statusCode: 409 })
+        expect(user.freeNestingUsed).toBe(1)
+        expect(job.charge.refunded).toBe(true)
     })
 
     it('local-result: marks done with normalized alternatives, payload unset, charge NOT refunded', async () => {

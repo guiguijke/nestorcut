@@ -347,7 +347,9 @@ export default {
     'localImport.dwgRejected': 'DWG files are converted on our servers — pick “Our servers” for this file.',
     'localImport.unsupportedType': 'Unsupported file type — DXF or SVG only on this device.',
     'localImport.parseError': 'This file could not be parsed in the browser — try “Our servers”.',
+    'localImport.parseErrorDevice': 'This file could not be parsed in the browser. Simplify the drawing and try again.',
     'localImport.tooManyEntities': 'This file has too many entities for in-browser import ({n} entities, {max} at most) — try “Our servers”.',
+    'localImport.tooManyEntitiesDevice': 'This file has too many entities for in-browser import ({n} entities, {max} at most). Simplify the drawing and try again.',
     // Lot 2c — constats d'import (catalogue : docs/qa/import-2026-09-09/
     // rapport-reparation.md). Tout nombre porte son libellé (piège #24).
     'import.entitiesSkipped': '{n} unsupported entities skipped ({types}) — the material they described will not be cut.',
@@ -375,7 +377,9 @@ export default {
     'import.findingsTitle': 'Import report',
     'import.serverTooSlow': 'This file takes too long to import on our servers ({n} entities, over {seconds} s) — simplify it, or import it on this device.',
     'localImport.tooManyEntitiesAtLeast': 'This file has too many entities for in-browser import (more than {n} entities) — try “Our servers”.',
+    'localImport.tooManyEntitiesAtLeastDevice': 'This file has too many entities for in-browser import (more than {n} entities). Simplify the drawing and try again.',
     'localImport.tooHeavy': 'This file is too heavy for in-browser import ({n} entities, over {seconds} s) — try “Our servers”.',
+    'localImport.tooHeavyDevice': 'This file is too heavy for in-browser import ({n} entities, over {seconds} s). Simplify the drawing and try again.',
     'localImport.blockDepth': 'This file nests blocks too deeply to be read — re-save it with the blocks exploded from your CAD.',
     'localImport.paperSpaceOnly': 'The whole drawing in this file is in paper space ({n} entities) and its model space is empty. Move it to model space from your CAD, then import it again.',
     'localImport.noParts': 'No closed part found in this file.',
@@ -684,6 +688,8 @@ export default {
     // 22-23 du §8.3-ter (textes FIGÉS tels qu'écrits dans la consigne).
     'upload.rejectedDevice': 'Ignored — {names}: only DXF, SVG and SheetCam .job are accepted on this device.',
     'upload.rejectedServer': 'Ignored — {names}: only DXF, SVG and DWG are accepted on our servers.',
+    "privacy.reimport": "You can still view this project. To run another calculation, create a project on this device using your original files.",
+    "upload.dwgLocal": "Convert DWG files to DXF before importing them on this device ({names}).",
     'upload.dwgNamed': 'Ignored — {names}: DWG files are converted on our servers — choose "Our servers" for them.',
     'upload.oversizeNamed': 'Ignored — {names}: each file must be 5 MB or less.',
     'home.jobSwitched': 'SheetCam .job detected — switched to "This device", the mode that nests them.',
