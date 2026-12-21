@@ -17,8 +17,7 @@
  * (c) tôle importée (disque Ø153, 360 sommets), disques Ø30, bord −3 : vraie
  *     distance euclidienne au contour, dépassement ≤ 3 + 0,05 mm, edgeOk ;
  * (d) bord non réglé : payload, graine et rapports identiques au bord égal à
- *     l'espacement, sans aucune clé nouvelle ; empreinte égale à celle du commit
- *     de base de la fonctionnalité (même scénario, mesurée avant le lot).
+ *     l'espacement, sans aucune clé nouvelle ; empreinte de référence et jeu réel.
  * (e) tôle importée à cavité à bouche étroite (bouche 1 mm, chambre 8 × 8 sur le
  *     bord gauche), carrés de 100, bord −3 : les vides des décalages (+5 moteur,
  *     +3 bord demandé) sont des zones du moteur, aucune pièce ne couvre la
@@ -141,14 +140,15 @@ async function runJob(files, params, deps = depsOf()) {
 }
 
 /** Sommets RÉELS posés de chaque tôle livrée : [container, [[x, y], …] par pièce]. */
-function placedRings(out, payload) {
+function placedRings(out, payload, { defaultEdge = false } = {}) {
     const byId = new Map(payload.parts.map((p) => [String(p.id), p]))
     const res = []
     // `alternatives` ne garde que les SVG et le rapport : les poses se relisent
     // dans le résultat, passé au repère réel par la finalisation (`edgeReal`).
     for (const alt of out.result.alternatives) {
         for (const layout of alt.solution.layouts) {
-            expect(layout.edgeReal).toBe(true)
+            if (defaultEdge) expect('edgeReal' in layout).toBe(false)
+            else expect(layout.edgeReal).toBe(true)
             const rings = []
             for (const pi of layout.placed_items) {
                 const t = pi.transformation
@@ -261,15 +261,37 @@ describe('bout en bout, tôle rectangulaire 1000 × 500, espacement 2', () => {
         }
     })
 
-    it('(d) bord non réglé : payload, graine et rapports identiques au bord = espacement, empreinte du commit de base', async () => {
+    it('(d) bord non réglé : payload, graine et rapports identiques au bord = espacement, empreinte et jeu réels', async () => {
         const unset = await runJob(files, params(undefined))
         const blank = await runJob(files, params(''))
         const same = await runJob(files, params(2))
         for (const k of ['requestedEdge', 'edgeShift', 'sheetFrames']) expect(k in unset.payload).toBe(false)
         for (const spec of unset.reportSpecs) expect('edge' in spec).toBe(false)
         expect(unset.out.liveLayout.edgeReal).toBeUndefined()
-        for (const alt of unset.out.result.alternatives) {
-            for (const l of alt.solution.layouts) expect('edgeReal' in l).toBe(false)
+        expect(unset.out.allAlternativesInvalid).toBe(false)
+        expect(unset.out.localDiscarded).toEqual([])
+        expect(unset.out.alternatives.length).toBeGreaterThan(0)
+        for (const alt of unset.out.alternatives) {
+            expect(verifyOf(alt)).toMatchObject({
+                insideSheet: true, overlapFree: true, spacingOk: true, unplaced: 0, duplicatePoses: 0,
+            })
+        }
+        const sheets = placedRings(unset.out, unset.payload, { defaultEdge: true })
+        expect(sheets).toHaveLength(unset.out.alternatives.length)
+        for (const sheet of sheets) {
+            const { min, count } = rectEdgeGaps([sheet], 1000, 500)
+            expect(count).toBe(total)
+            expect(min).toBeGreaterThanOrEqual(unset.payload.requestedSpace)
+            // Pour ces polygones disjoints, mesurer les sommets contre les
+            // arêtes dans les deux sens, indépendamment du rapport arrondi.
+            let gap = Infinity
+            for (const ring of sheet.rings) {
+                for (const other of sheet.rings) {
+                    if (ring === other) continue
+                    for (const p of ring) gap = Math.min(gap, outsideDepth(p, other))
+                }
+            }
+            expect(gap).toBeGreaterThanOrEqual(unset.payload.requestedSpace)
         }
         const fp = fingerprint(unset)
         for (const other of [blank, same]) {
@@ -280,9 +302,6 @@ describe('bout en bout, tôle rectangulaire 1000 × 500, espacement 2', () => {
             expect(JSON.stringify(other.reportSpecs)).toBe(JSON.stringify(unset.reportSpecs))
             expect(fingerprint(other)).toEqual(fp)
         }
-        // Empreinte du même scénario au commit de base (e35ad595, avant le lot),
-        // mesurée sur un extrait `git archive` de ce commit : un écart dit que
-        // le chemin par défaut a changé.
         expect(fp).toEqual(BASE_FINGERPRINT)
     })
 })
@@ -582,15 +601,15 @@ function fingerprint(job) {
     }
 }
 
-// Mesurée au commit e35ad595 (avant la distance au bord) : ce même fichier lancé
-// sur un extrait `git archive` de ce commit (ses sources, son moteur, son bundle
-// géométrie et son worker), scénario (d). Un changement VOULU du chemin par
-// défaut (constructeur, moteur, rapport, SVG) remesure ces valeurs ; un
-// changement non voulu est exactement ce que ce verrou doit attraper.
+// Le payload et la graine gardent la référence e35ad595. Avec jagua-rs 2.0,
+// les deux recherches BPP changent de poses et les alternatives changent
+// d'ordre. Les archives d20ced3d et c8ba9d6f donnent les mêmes empreintes.
+// Remettre le seul WASM de 56f10373 (0.7.2) rétablit les anciennes valeurs.
+// Toute évolution voulue demande une nouvelle mesure sur ce scénario.
 const BASE_FINGERPRINT = {
     payload: '978116725d6b38e0f623edb68f8b7bf899f749e50c14c153e863dfd5812123ae',
     seed: '1190311913150033760',
-    engine: 'e91761a70dc267aed89bb1561c94610b068d8ac481104ffdc95afea026fe296f',
-    reports: 'f93252f08630191e2b24ee15957605ff4ed6fcdb452eb8f8d0aa11a405a985d2',
-    svgs: 'aef2a182a6c794cfd58913d8d38cbc926c9fe4b4443f589923f7425b75c5b941',
+    engine: 'b3f8c19ddfc53765fd00cc6bdb84459da5fd7502bc75fe59c537dec908636b38',
+    reports: 'ce3bfc2c8378ddc3012a5f53aedfeec98b650dd2045743a88c53e551b6c61e28',
+    svgs: '76521d783c5966eada74cccbb00317bc4d015ca2ad5855e48570183159772b4a',
 }
