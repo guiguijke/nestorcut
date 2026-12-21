@@ -2,7 +2,7 @@ use crate::config::*;
 use crate::consts::LBF_SAMPLE_CONFIG;
 use crate::sample::search::SampleConfig;
 use crate::optimizer::compress::compression_phase;
-use crate::optimizer::explore::exploration_phase;
+use crate::optimizer::explore::exploration_with_backoff;
 use crate::optimizer::lbf::LBFBuilder;
 use crate::optimizer::separator::{Separator, SeparatorConfig};
 use crate::util::listener::{OptimizationPhase, ReportType, SolutionListener};
@@ -50,13 +50,14 @@ fn limit_stagnation(sep: &mut SeparatorConfig) {
     sep.strike_limit = sep.strike_limit.min(2);
 }
 
+// Number of serial candidates and whether parallel exploration may reduce its step.
 fn configure_candidates(
     instance: &SPInstance,
     exploration: &mut ExplorationConfig,
     compression: &mut CompressionConfig,
-) -> usize {
+) -> (usize, bool) {
     if exploration.separator_config.n_workers == 1 {
-        return serial_candidates(instance, exploration, compression);
+        return (serial_candidates(instance, exploration, compression), false);
     }
     // Repeated parts offer interchangeable moves. Shorten unproductive
     // attempts without increasing the number of physical workers.
@@ -75,8 +76,9 @@ fn configure_candidates(
             };
             limit_stagnation(sep);
         }
+        return (1, true);
     }
-    1
+    (1, false)
 }
 
 /// A candidate is a separate ordering of the same moves. It does not own a thread.
@@ -138,10 +140,10 @@ pub fn optimize_with_policy(
 ) -> anyhow::Result<SPSolution> {
     let mut next_rng = || Xoshiro256PlusPlus::seed_from_u64(rng.next_u64());
     let (mut exploration, mut compression) = (*expl_config, *cmpr_config);
-    let candidates = if timed_spp {
+    let (candidates, backoff) = if timed_spp {
         configure_candidates(&instance, &mut exploration, &mut compression)
     } else {
-        1
+        (1, false)
     };
     let (expl_config, cmpr_config) = (&exploration, &compression);
 
@@ -164,11 +166,12 @@ pub fn optimize_with_policy(
     terminator.new_timeout(expl_config.time_limit);
     let mut expl_separator = Separator::new(start_prob, next_rng(), expl_config.separator_config);
     expl_separator.add_serial_candidates(candidates);
-    let solutions = exploration_phase(
+    let solutions = exploration_with_backoff(
         &mut expl_separator,
         sol_listener,
         terminator,
         expl_config,
+        backoff,
     );
     let final_explore_sol = solutions.into_iter().next_back().unwrap();
     let cmpr_prob = into_problem(expl_separator);
@@ -261,7 +264,8 @@ mod tests {
             let mut cfg = DEFAULT_SPARROW_CONFIG;
             cfg.expl_cfg.separator_config.n_workers = 1;
             cfg.cmpr_cfg.separator_config.n_workers = 1;
-            let count = configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+            let (count, backoff) = configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+            assert!(!backoff);
             assert_eq!(count, expected, "quantity {qty}");
             if count == 1 {
                 assert_eq!(cfg.expl_cfg.shrink_step, DEFAULT_SPARROW_CONFIG.expl_cfg.shrink_step);
@@ -287,7 +291,8 @@ mod tests {
                 let mut cfg = DEFAULT_SPARROW_CONFIG;
                 cfg.expl_cfg.separator_config.n_workers = workers;
                 cfg.cmpr_cfg.separator_config.n_workers = workers;
-                let count = configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+                let (count, backoff) = configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg);
+                assert_eq!(backoff, workers > 1);
                 assert_eq!(count, if workers == 1 { candidates } else { 1 });
                 for sep in [cfg.expl_cfg.separator_config, cfg.cmpr_cfg.separator_config] {
                     assert_eq!(sep.n_workers, workers);
@@ -306,7 +311,7 @@ mod tests {
         cfg.cmpr_cfg.separator_config.iter_no_imprv_limit = 17;
         cfg.cmpr_cfg.separator_config.strike_limit = 1;
         let mut single = cfg;
-        assert_eq!(configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), 2);
+        assert_eq!(configure_candidates(&instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), (2, false));
         let limits = |sep: SeparatorConfig| (sep.iter_no_imprv_limit, sep.strike_limit);
         assert_eq!(limits(cfg.expl_cfg.separator_config), (50, 2));
         assert_eq!(limits(cfg.cmpr_cfg.separator_config), (17, 1));
@@ -323,7 +328,7 @@ mod tests {
         cfg.expl_cfg.separator_config.n_workers = 2;
         cfg.cmpr_cfg.separator_config.n_workers = 3;
         cfg.cmpr_cfg.separator_config.iter_no_imprv_limit = 17;
-        assert_eq!(configure_candidates(&series(), &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), 1);
+        assert_eq!(configure_candidates(&series(), &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), (1, true));
         assert_eq!(cfg.expl_cfg.shrink_step, 0.003);
         for (sep, workers, limit) in [
             (cfg.expl_cfg.separator_config, 2, 50),
@@ -343,7 +348,7 @@ mod tests {
         let unchanged = |instance: &SPInstance| {
             let mut cfg = DEFAULT_SPARROW_CONFIG;
             let before = format!("{cfg:?}");
-            assert_eq!(configure_candidates(instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), 1);
+            assert_eq!(configure_candidates(instance, &mut cfg.expl_cfg, &mut cfg.cmpr_cfg), (1, false));
             assert_eq!(format!("{cfg:?}"), before);
         };
         instance.items[0].1 = 1;

@@ -21,6 +21,41 @@ use std::cmp::Reverse;
 
 /// Algorithm 12 from https://doi.org/10.48550/arXiv.2509.13329
 pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionListener, term: &impl Terminator, config: &ExplorationConfig) -> Vec<SPSolution> {
+    exploration_with_backoff(sep, sol_listener, term, config, false)
+}
+
+// Allow two disrupted layouts to challenge the same target before trying
+// a smaller reduction. Stop at Sparrow's original exploration step.
+fn reduced_step(step: f32, failures: usize) -> Option<f32> {
+    let floor = crate::config::DEFAULT_SPARROW_CONFIG.expl_cfg.shrink_step;
+    (failures >= 3 && step > floor).then(|| (step * 0.5).max(floor))
+}
+
+#[test]
+fn retry_waits_for_disruptions_and_never_relaxes_past_the_incumbent() {
+    let mut step = 0.003;
+    for expected in [0.0015, 0.001] {
+        assert_eq!(reduced_step(step, 2), None);
+        let next = reduced_step(step, 3).unwrap();
+        assert_eq!(next, expected);
+        let best = 100.0;
+        let retry = best * (1.0 - next);
+        assert!(best * (1.0 - step) < retry && retry < best);
+        step = next;
+    }
+    assert_eq!(reduced_step(step, usize::MAX), None);
+    assert_eq!(reduced_step(0.0005, 3), None);
+}
+
+pub(super) fn exploration_with_backoff(
+    sep: &mut Separator,
+    sol_listener: &mut impl SolutionListener,
+    term: &impl Terminator,
+    config: &ExplorationConfig,
+    backoff: bool,
+) -> Vec<SPSolution> {
+    let backoff = backoff && sep.thread_pool.is_some() && config.max_conseq_failed_attempts.is_none();
+    let mut step = config.shrink_step;
     let start = Instant::now();
     let initial_eval_count = sep.total_evals;
     let width_lower_bound = super::strip_width_lower_bound(&sep.prob);
@@ -48,12 +83,12 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
                 sol_listener.report(ReportType::ExplFeas, &local_best.0);
             }
             // Shrink the strip width and clear the infeasible solution pool
-            let next_width = current_width * (1.0 - config.shrink_step);
+            let next_width = current_width * (1.0 - step);
             if next_width < width_lower_bound || next_width >= current_width {
                 info!("[EXPL] stopping at strip width lower bound: {:.3}", width_lower_bound);
                 break;
             }
-            info!("[EXPL] shrinking strip by {}%: {:.3} -> {:.3}", config.shrink_step * 100.0, current_width, next_width);
+            info!("[EXPL] shrinking strip by {}%: {:.3} -> {:.3}", step * 100.0, current_width, next_width);
             if sep.change_strip_width(next_width, None).is_err() {
                 break;
             }
@@ -71,6 +106,25 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
             if infeas_sol_pool.len() >= config.max_conseq_failed_attempts.unwrap_or(usize::MAX) {
                 info!("[EXPL] max consecutive failed attempts ({}), terminating", infeas_sol_pool.len());
                 break;
+            }
+
+            if backoff && let Some(smaller) = reduced_step(step, infeas_sol_pool.len()) {
+                let retry = best_width * (1.0 - smaller);
+                if retry > current_width && retry < best_width {
+                    // Snapshots are width-specific. Start from the last feasible
+                    // layout and discard all failures at the narrower width.
+                    if term.kill() || sep.change_strip_width(best_width, None).is_err() {
+                        break;
+                    }
+                    sep.rollback(feasible_sols.last().unwrap(), None);
+                    if sep.change_strip_width(retry, None).is_err() {
+                        break;
+                    }
+                    current_width = retry;
+                    step = smaller;
+                    infeas_sol_pool.clear();
+                    continue;
+                }
             }
 
             // Restore to a random solution from the pool, with better solutions having more chance to be selected

@@ -125,7 +125,7 @@ pub fn place_rings(r: &Rings, t: &ExtTransformation) -> Rings {
     }
 }
 
-fn bbox(ring: &[(f32, f32)]) -> (f32, f32, f32, f32) {
+pub(crate) fn bbox(ring: &[(f32, f32)]) -> (f32, f32, f32, f32) {
     let mut bb = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for (x, y) in ring {
         bb.0 = bb.0.min(*x);
@@ -138,7 +138,7 @@ fn bbox(ring: &[(f32, f32)]) -> (f32, f32, f32, f32) {
 
 /// Écart entre deux AABB (0 si elles se recouvrent). Minorant EXACT de la
 /// distance des anneaux qu'elles contiennent : c'est le pré-filtre.
-fn bbox_gap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+pub(crate) fn bbox_gap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
     let dx = (b.0 - a.2).max(a.0 - b.2).max(0.0);
     let dy = (b.1 - a.3).max(a.1 - b.3).max(0.0);
     if dx == 0.0 && dy == 0.0 {

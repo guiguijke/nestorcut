@@ -1,3 +1,4 @@
+pub(crate) mod clearance;
 use crate::bpp::constructive::DirBias;
 use crate::config::EngineConfig;
 use crate::merge::{SpMergeMode, SpRun, merge_sp_runs};
@@ -863,6 +864,7 @@ sink,
         // sont définitives ici. Même fonction que le chemin BPP.
         let mut exported = exported;
         for run in &exported { crate::adapter::check_layout(&run.solution.layout)?; }
+        clearance::repair(&ext_instance, config, &mut exported);
         let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
         if let Some(source) = source {
             source.repair(&mut exported, config)?;
@@ -1055,6 +1057,7 @@ sink,
     // §19.3 : garde d'embouchure (mode plat).
     let mut exported = exported;
     for run in &exported { crate::adapter::check_layout(&run.solution.layout)?; }
+    clearance::repair(&ext_instance, config, &mut exported);
     let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
     if let Some(source) = source {
         source.repair(&mut exported, config)?;

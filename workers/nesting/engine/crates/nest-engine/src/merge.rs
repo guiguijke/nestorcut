@@ -613,6 +613,7 @@ fn merge_sp_json(
             );
         }
     }
+    crate::spp::clearance::repair(&ext_instance, config, &mut sp_runs);
     let source = if config.min_item_separation.unwrap_or_default() == 0.0 {
         let source: crate::spp_contact::Source =
             serde_json::from_value(instance_value.clone()).context("reading SPP source contours")?;
