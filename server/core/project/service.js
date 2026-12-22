@@ -61,8 +61,17 @@ export async function createProjectWithFiles(domain, event, userId) {
  * navigateur et vivent dans IndexedDB ; la géométrie ne transite jamais.
  * Aucun fichier à la création (l'import arrive ensuite, côté client).
  */
-export async function createLocalProject(domain, userId) {
+export async function createLocalProject(domain, userId, copyFrom = null) {
   const db = await connectDB();
+  // La session a pu changer dans un autre onglet pendant la lecture des
+  // dessins. Recontrôler le propriétaire avant d'attribuer le nouveau projet.
+  if (copyFrom !== null) {
+    const source = typeof copyFrom === 'string' && copyFrom && await db.collection(domain.projectsCollection).findOne(
+      { slug: copyFrom, ownerId: userId, isDemo: { $ne: true }, local: { $ne: true } },
+      { projection: { _id: 1 } }
+    );
+    if (!source) throw createError({ statusCode: 404, message: 'Not found' });
+  }
   const projectName = generateEntityName();
   const projectSlug = `${standardSlugify(projectName, {
     keepCase: false,
@@ -178,7 +187,7 @@ export async function assertProjectAccess(domain, userId, slug) {
  * the 403 check is skipped and its files are listed by the technical demo
  * owner instead of the caller.
  */
-export async function getProjectFiles(domain, userId, slug) {
+export async function getProjectFiles(domain, userId, slug, { archiveCopy = false } = {}) {
   const db = await connectDB();
   const project = await db.collection(domain.projectsCollection).findOne(
     { slug: slug },
@@ -202,6 +211,9 @@ export async function getProjectFiles(domain, userId, slug) {
   }
 
   const isDemo = Boolean(project.isDemo);
+  if (archiveCopy && (isDemo || project.local || project.ownerId !== userId)) {
+    throw createError({ statusCode: 404, message: 'Not found' });
+  }
   if (!isDemo && domain.rejectForeignProject && project.ownerId !== userId) {
     throw createError({
       statusCode: 404,
@@ -232,7 +244,7 @@ export async function getProjectFiles(domain, userId, slug) {
   const committed = new Set(projectFiles.filter(f => f.splitStaging && f.explodedInto).flatMap(f => f.explodedInto));
   const files = await Promise.all(projectFiles
     .filter(f => !f.explodedInto && (f.processingStatus !== "split_staged" || committed.has(f.slug)))
-    .map(file => FILE_MAPPERS[domain.id](userId, file)));
+    .map(file => FILE_MAPPERS[domain.id](userId, file, archiveCopy)));
 
   return {
     name: project.name,
@@ -256,8 +268,11 @@ const mapProcessingStatus = (processingStatus) => {
   return processingStatus;
 };
 
-const mapBinFileToUi = async (userId, file) => {
+const mapBinFileToUi = async (userId, file, archiveCopy) => {
   const completed = file.processingStatus === "completed";
+  if (archiveCopy && (!completed || file.purgedAt || file.explodeRequested || file.importScaleReset)) {
+    throw createError({ statusCode: 409, message: 'Archive unavailable' });
+  }
   // Lot 2c : un fichier garé par la garde d'import (lot 2a) reste
   // « pending » en base — le worker ne le reprendra pas. Le montrer « en
   // cours » indéfiniment est un mensonge : c'est un échec, avec une cause.
@@ -298,8 +313,9 @@ const mapBinFileToUi = async (userId, file) => {
     // Demo project only: suggested initial quantity (undefined elsewhere).
     demoQuantity: file.demoQuantity,
     parts: parts.map((part, index) => ({
-      width: Math.round(part.width * 10) / 10,
-      height: Math.round(part.height * 10) / 10,
+      width: archiveCopy ? part.width : Math.round(part.width * 10) / 10,
+      height: archiveCopy ? part.height : Math.round(part.height * 10) / 10,
+      ...(archiveCopy ? { coordinates: part.coordinates, holes: part.holes || [], handles: part.handles } : {}),
       // Display color persisted at import; deterministic fallback for
       // legacy files so the list matches the live view and result SVG.
       color: resolvePartColor(part, file.slug, index),
@@ -309,6 +325,11 @@ const mapBinFileToUi = async (userId, file) => {
     // l'échelle ») et parent d'éclatement (héritage de quantité côté UI).
     // Champs additifs — absents sur les fichiers d'avant.
     importScaleApplied: Boolean(file.importScaleApplied),
+    ...(archiveCopy ? {
+      importScale: file.importScaleApplied ? file.importScale : undefined,
+      explodedFrom: file.explodedFrom,
+      explodedIndex: file.explodedIndex,
+    } : {}),
     explodedFromSlug: file.explodedFromSlug ?? null,
     // Purge 24 h (D-PRV-10) : géométrie/blobs purgés → l'UI affiche
     // « expiré » et masque compteur/preview. Champs additifs.

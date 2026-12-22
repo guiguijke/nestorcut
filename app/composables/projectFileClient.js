@@ -4,8 +4,9 @@
  * rouvrir un fichier en NOUVEAU projet « Cet appareil ». Le format, ses
  * empreintes et ses contrôles sont dans utils/projectFile.js.
  *
- * Le serveur ne voit que la création `{ local: true }` d'un projet neuf (et sa
- * suppression si l'ouverture échoue à mi-chemin) : ni le nom du fichier, ni le
+ * Le serveur ne voit que la création d'un projet neuf (`{ local: true }`,
+ * avec le slug source pour une copie d'archive uniquement) et son éventuelle
+ * suppression si l'ouverture échoue à mi-chemin : ni le nom du fichier, ni le
  * titre, ni le dessin, comme pour tout projet « Cet appareil ».
  *
  * Imports dynamiques relatifs, comme projects.js : IndexedDB et fflate ne se
@@ -93,12 +94,12 @@ export async function saveProjectFile({ slug, title, unit, appVersion, settings 
  * échoue ensuite, le projet créé est supprimé (jamais de projet à moitié).
  *
  * @param {File|Blob} file
- * @param {{ seedProjectSnapshot: (path: string, snap: object) => void }} deps
+ * @param {{ seedProjectSnapshot: (path: string, snap: object) => void, copyFrom?: string, isCurrent?: () => boolean }} deps
  *        filesStore.actions.seedProjectSnapshot
  * @returns {Promise<{ slug: string }>}
  * @throws {ProjectFileError|Error}
  */
-export async function openProjectFile(file, { seedProjectSnapshot }) {
+export async function openProjectFile(file, { seedProjectSnapshot, copyFrom, isCurrent }) {
     const { readProjectFile, materializeProject, PROJECT_FILE_LIMITS, ProjectFileError } = await import('../utils/projectFile')
     const { makeSheetRecord } = await import('../utils/sheetShape')
     const { newSheetSlug } = await import('../utils/sheetImportModel')
@@ -118,7 +119,12 @@ export async function openProjectFile(file, { seedProjectSnapshot }) {
         snapshotVersion: SNAPSHOT_VERSION,
     })
 
-    const data = await $fetch(API_ROUTES.PROJECT(), { method: 'POST', body: { local: true } })
+    // Jamais lu dans le fichier : seul le parcours de copie d'une archive
+    // indique au serveur quel propriétaire revérifier.
+    if (isCurrent && !isCurrent()) throw new ProjectFileError('invalid', 'project_changed')
+    const body = copyFrom ? { local: true, copyFrom } : { local: true }
+    const data = await $fetch(API_ROUTES.PROJECT(), { method: 'POST', body })
+    if (!data?.slug || data.slug === copyFrom) throw new ProjectFileError('invalid', 'project_slug')
     try {
         const { saveLocalFile } = await import('./localFilesStore')
         const { saveSheet } = await import('./localSheetsStore')

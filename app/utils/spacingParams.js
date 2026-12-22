@@ -170,8 +170,8 @@ export function edgeShiftMm(spaceMm, edgeMm) {
  * @returns {null|'demo'|'dwg'|'off'}
  */
 export function edgeDistanceBlock({ local, isDemo, hasDwg, browserCompute }) {
-    if (local) return null
     if (isDemo) return 'demo'
+    if (local) return null
     if (hasDwg) return 'dwg'
     if (!browserCompute) return 'off'
     return null

@@ -1,5 +1,6 @@
 import { connectDB } from '~~/server/db/mongo'
 import { buildPlanFields } from '~~/server/utils/planFields'
+import { computePolicy } from '~~/app/utils/computePolicy'
 
 // Relecture du palier seul (onglet resté ouvert). Jamais le coffre, jamais
 // l'utilisateur entier : voir AGENTS.md 65b.
@@ -18,7 +19,7 @@ export default defineEventHandler(async (event) => {
     }
 
     const config = useRuntimeConfig(event)
-    const plan = await buildPlanFields(userId, user, config.public.localComputeEnabled)
+    const plan = await buildPlanFields(userId, user, computePolicy(config.public).compute)
     setHeader(event, 'Cache-Control', 'no-store')
     return { id: user.id, ...plan }
 })

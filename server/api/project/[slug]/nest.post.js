@@ -5,6 +5,7 @@ import { defineEventHandler, readBody } from 'h3'
 import { connectDB } from '~~/server/db/mongo'
 import { DOMAINS } from '~~/server/core/domains'
 import { enqueueNestingJob } from '~~/server/core/project/service'
+import { browserDemo, browserDemoFiles } from '~~/server/core/project/browserDemo'
 import { trackEvent } from '~~/server/tracking/add'
 import { edgeShiftMm } from '~~/app/utils/spacingParams'
 import { effectiveSheets } from '~~/app/utils/sheetStock'
@@ -57,7 +58,9 @@ export default defineEventHandler(async (event) => {
 
     // The shared demo project is nestable by everyone (its own free quota);
     // regular projects require ownership (404, never reveal existence).
-    const project = await db.collection('projects').findOne({ slug: projectSlug })
+    const config = useRuntimeConfig(event)
+    const localDemo = projectSlug === browserDemo.slug && computePolicy(config.public).browserOnly
+    const project = localDemo ? browserDemo : await db.collection('projects').findOne({ slug: projectSlug })
     if (!project || (!project.isDemo && project.ownerId !== userId)) {
         throw createError({
             statusCode: 404,
@@ -65,7 +68,7 @@ export default defineEventHandler(async (event) => {
         })
     }
     const isDemo = Boolean(project.isDemo)
-    if (isDemo || project.local !== true) assertServerProcessingAllowed(event)
+    if (!localDemo && (isDemo || project.local !== true)) assertServerProcessingAllowed(event)
 
     const body = await readBody(event)
     /**
@@ -74,6 +77,14 @@ export default defineEventHandler(async (event) => {
     const { files, params } = body
 
     const filteredFiles = files.filter((file) => file.count > 0)
+    if (localDemo) {
+        // A demo can neither point to private IndexedDB files nor duplicate
+        // a source under the same key. Reject before touching quota or jobs.
+        const allowed = new Set(browserDemoFiles.map(file => file.slug))
+        if (files.some(file => !allowed.delete(file.slug))) {
+            throw createError({ statusCode: 409, statusMessage: 'browser_only' })
+        }
+    }
 
     // Global rotation setting: N rotations spread evenly around the circle.
     // Falls back to the historical 4 rotations (0/90/180/270) if not provided.
@@ -115,7 +126,7 @@ export default defineEventHandler(async (event) => {
     const filesQuery = isDemo
         ? { projectSlug, isDemo: true }
         : { slug: { $in: filteredFiles.map((file) => file.slug) } }
-    const userDxfFilesDatabase = await db
+    const userDxfFilesDatabase = localDemo ? [] : await db
         .collection('user_dxf_files')
         .find(filesQuery)
         .project({
@@ -481,7 +492,6 @@ export default defineEventHandler(async (event) => {
     let dbParams
     let charge
     let compute
-    const config = useRuntimeConfig(event)
     // R-1 (audit 2026-08-31 §R-1) : la charge de quota avait lieu AVANT
     // des validations qui peuvent échouer (403 directions, 409
     // concurrent_limit, échec d'insertion) — une unité gratuite brûlée
@@ -498,7 +508,7 @@ export default defineEventHandler(async (event) => {
             // more machine time.
             // Local compute (flag ON) burns no server vcores — skip the monthly
             // demo quota. Server-side demo still consumes it (anti-abuse).
-            const demoLocal =
+            const demoLocal = localDemo ||
                 resolveComputeLocation(config.public.localComputeEnabled, true, 'demo', project) === 'local'
             charge = demoLocal
                 ? { type: 'demo', skippedQuota: true }
@@ -674,6 +684,7 @@ export default defineEventHandler(async (event) => {
 
             const activeJobs = (await db.collection('nesting_jobs').find({
                 ownerId: userId,
+                projectSlug: { $ne: browserDemo.slug },
                 status: { $in: ['pending', 'processing', 'awaiting_local'] },
             }).project({ _id: 1 }).toArray()).length
             const maxParallel = maxParallelNestsForTier(compute.level)
@@ -739,6 +750,7 @@ export default defineEventHandler(async (event) => {
             const maxParallel = maxParallelNestsForTier(compute.level)
             const active = (await db.collection('nesting_jobs').find({
                 ownerId: userId,
+                projectSlug: { $ne: browserDemo.slug },
                 status: { $in: ['pending', 'processing', 'awaiting_local'] },
             }).project({ _id: 1, enqueueToken: 1 }).toArray())
                 .sort((a, b) => (String(a._id) < String(b._id) ? -1 : String(a._id) > String(b._id) ? 1 : 0))

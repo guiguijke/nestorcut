@@ -125,7 +125,7 @@
                 <!-- Tôle importée d'un DXF : projet local seulement (la géométrie
                      reste dans le navigateur). -->
                 <button
-                    v-if="isLocalProject"
+                    v-if="isLocalProject && !isDemoProject"
                     class="size__add size__import"
                     data-testid="settings-import-sheet"
                     :disabled="formatsAtLimit"
@@ -311,7 +311,7 @@
             </div>
         </div>
         <SheetImportDialog
-            v-if="isLocalProject"
+            v-if="isLocalProject && !isDemoProject"
             v-model:open="importOpen"
             :projectSlug="String(route.params.slug || '')"
             :replaceIndex="importIndex"

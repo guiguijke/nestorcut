@@ -7,6 +7,7 @@ import {
     UNLIMITED_FEATURE_KEYS,
     UNLIMITED_DIALOG_FEATURE_KEYS,
     PRO_FEATURE_KEYS,
+    planFeatures,
     formatPlanMoney,
     annualPlanSavings,
     commonAnnualSavings,
@@ -19,6 +20,21 @@ import {
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
 const NOW = new Date('2026-11-07T10:00:00Z')
+
+it('advertises only local capabilities in both browser-only offers', () => {
+    const unlimited = planFeatures(UNLIMITED_FEATURE_KEYS, true)
+    expect(unlimited).toEqual(planFeatures(UNLIMITED_DIALOG_FEATURE_KEYS, true))
+    expect(unlimited).toContain('plans.browser.four')
+    expect(unlimited).not.toContain('plans.unlimited.f5')
+    expect(planFeatures(PRO_FEATURE_KEYS, true)).toEqual(['plans.pro.f1', 'plans.browser.eight'])
+    const subscription = read('../components/Subscription.vue')
+    for (const key of ['sub.proActiveDesc', 'sub.proDesc']) {
+        expect(subscription).toContain(`browserOnly ? 'plans.browser.eight' : '${key}'`)
+    }
+    for (const list of [UNLIMITED_FEATURE_KEYS, UNLIMITED_DIALOG_FEATURE_KEYS, PRO_FEATURE_KEYS]) {
+        expect(planFeatures(list, false)).toEqual(list)
+    }
+})
 
 describe('annual price comparison from the catalogue', () => {
     const annual = { interval: 'year', amount: 240, currency: 'usd' }

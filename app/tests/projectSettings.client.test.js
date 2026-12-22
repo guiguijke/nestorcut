@@ -64,9 +64,42 @@ it('browser-only keeps existing projects readable without sending files or reque
     expect(store.getters.localImportError).toBe('privacy.reimport')
     expect(store.getters.nestError).toBe('privacy.reimport')
     expect(globalThis.$fetch).not.toHaveBeenCalled()
+    await open('cloud')
+    expect(store.getters.localImportError).toBe('privacy.reimport')
+    await open('other')
+    expect(store.getters.localImportError).toBe('')
+    expect(store.getters.nestError).toBe('')
 })
 
 describe('démo et réglages du projet quitté', () => {
+    it('démo navigateur : importe les dessins embarqués, garde les quantités et soumet uniquement leurs références', async () => {
+        const importLocalBytes = vi.fn(async (_bytes, name, projectSlug, { replace }) => [
+            { ...file(replace.slug), name, projectSlug },
+        ])
+        await setup(() => vi.doMock('~/composables/localImport', () => ({
+            importLocalBytes, localRecordToUiFile: record => record,
+        })))
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { browserOnly: 'true' } }))
+        const slug = 'demo-marine-lpl-001.dxf'
+        globalThis.$fetch.mockImplementation(async url => {
+            if (url === '/api/demo-files') return [{ name: 'one.dxf', slug, dxf: btoa('DXF'), demoQuantity: 40 }]
+            return { name: 'Demo', slug: 'demo', local: true, isDemo: true, files: [] }
+        })
+        demoSetup()
+        await open('demo')
+        expect(importLocalBytes).toHaveBeenCalledWith(new TextEncoder().encode('DXF'), 'one.dxf', 'demo', { replace: { slug } })
+        expect(store.getters.projectFiles[0]).toMatchObject({ slug, count: 40 })
+        expect(store.getters.edgeBlock).toBe('demo')
+        await open('demo')
+        globalThis.$fetch.mockClear()
+        await store.actions.addFiles([new File(['drawing'], 'own.dxf')], 'demo')
+        expect(globalThis.$fetch).not.toHaveBeenCalled()
+        await store.actions.nest('demo')
+        expect(globalThis.$fetch).toHaveBeenCalledOnce()
+        const [url, request] = globalThis.$fetch.mock.calls[0]
+        expect(url).toBe(API_ROUTES.NEST('demo'))
+        expect(JSON.parse(request.body).files).toEqual([{ slug, count: 40, rotation: expect.any(String) }])
+    })
     it('A → démo → A : les réglages de A reviennent, ceux de la démo restent à la démo', async () => {
         await setup()
         await open('a')

@@ -35,7 +35,7 @@
                 v-model="privacyChoice"
                 class="create__privacy"
             />
-            <p v-else-if="browserOnly" class="create__privacy">{{ t('privacy.device.body') }}</p>
+            <p v-else-if="browserOnly" class="create__privacy">{{ t('privacy.browserOnly') }}</p>
             <!-- Lot E4-d : l'interrupteur « Import avancé » a disparu — le
                  dépôt est l'import ordinaire, l'échelle et l'éclatement se
                  demandent sur la fiche après import. -->
@@ -81,7 +81,7 @@
         <!-- Compte neuf : la démo en avant, au lieu d'une ligne tronquée
              dans la liste de gauche. -->
         <section
-            v-if="demoProject && !browserOnly"
+            v-if="demoProject"
             class="home__demo demo"
             data-testid="home-demo"
         >

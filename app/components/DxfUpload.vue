@@ -66,8 +66,8 @@ const props = defineProps({
 const emit = defineEmits(["files", "rejected", "oversize"]);
 
 const { extensions } = toRefs(props);
-// Hide DWG in the picker but still let Home inspect a mixed drop as one
-// batch. It can then reject DWG explicitly without importing a subset.
+// In browser-only mode, inspect the entire drop before filtering by size
+// or extension. Otherwise the project could silently acquire a partial order.
 const { browserOnly } = computePolicy(useRuntimeConfig().public)
 const pickerExtensions = computed(() => browserOnly
     ? extensions.value.filter(ext => ext !== '.dwg')
@@ -94,6 +94,13 @@ const updateDragStatus = (newValue = true) => {
 // borne d'un dessin ne le vise pas ; sa lecture a ses propres bornes.
 const withinSize = (file) => fileExt(file.name) === '.nestorcut' || file.size <= MAX_UPLOAD_FILE_BYTES
 const setFiles = (newFiles) => {
+    if (browserOnly) {
+        const dwg = newFiles.filter(file => fileExt(file.name) === '.dwg')
+        if (dwg.length) {
+            emit('rejected', dwg)
+            return
+        }
+    }
     const allowed = unref(extensions)
     const typed = newFiles.filter((file) => allowed.includes(fileExt(file.name)))
     const sized = typed.filter(withinSize)
@@ -114,6 +121,7 @@ const onDrop = (event) => {
 };
 const onDXFChange = (event) => {
     const addedFiles = Array.from(event.target.files);
+    event.target.value = ''
     setFiles(addedFiles);
 };
 

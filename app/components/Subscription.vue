@@ -73,7 +73,7 @@
             <div class="subscription__status">
                 <UiBadge tone="ok" dot>{{ t('sub.proPrivacy') }}</UiBadge>
             </div>
-            <p class="subscription__desc">{{ t('sub.proActiveDesc') }}</p>
+            <p class="subscription__desc">{{ t(browserOnly ? 'plans.browser.eight' : 'sub.proActiveDesc') }}</p>
         </div>
 
         <div v-else-if="isActive && !isPastDue && !subscriptionEnding && data?.privacyPlan" class="subscription__card">
@@ -83,7 +83,7 @@
                 <span class="subscription__interval">/ {{ intervalLabel(data.privacyPlan.interval) }}</span>
             </div>
             <AnnualPlanSavings v-if="billingInterval === 'year'" :plan="catalog?.privacyPlan" />
-            <p class="subscription__desc">{{ t('sub.proDesc') }}</p>
+            <p class="subscription__desc">{{ t(browserOnly ? 'plans.browser.eight' : 'sub.proDesc') }}</p>
             <p v-if="!isStripeActive && !paidDisabled" class="subscription__terms" data-testid="subscription-terms-pro">
                 {{ t(proTerms.key, proTerms.params) }}
             </p>
@@ -129,7 +129,7 @@
                     {{ t('sub.resetsAt', { date: quotaResetLabel }) }}
                 </div>
                 <ul class="subscription__features" data-testid="subscription-features">
-                    <li v-for="key in UNLIMITED_DIALOG_FEATURE_KEYS" :key="key">{{ t(key) }}</li>
+                    <li v-for="key in planFeatures(UNLIMITED_DIALOG_FEATURE_KEYS, browserOnly)" :key="key">{{ t(key) }}</li>
                 </ul>
                 <p v-if="!paidDisabled" class="subscription__terms" data-testid="subscription-terms">
                     {{ t(unlimitedTerms.key, unlimitedTerms.params) }}
@@ -165,7 +165,7 @@
                 </div>
                 <AnnualPlanSavings v-if="billingInterval === 'year'" :plan="catalog?.privacyPlan" />
                 <ul class="subscription__features">
-                    <li v-for="key in PRO_FEATURE_KEYS" :key="key">{{ t(key) }}</li>
+                    <li v-for="key in planFeatures(PRO_FEATURE_KEYS, browserOnly)" :key="key">{{ t(key) }}</li>
                 </ul>
                 <p v-if="!paidDisabled" class="subscription__terms" data-testid="subscription-terms-pro">
                     {{ t(proTerms.key, proTerms.params) }}
@@ -208,7 +208,8 @@ import { formatQuotaReset } from '~/utils/quotaReset'
 import { hasPaidAccess } from '~/utils/entitlementUi'
 import { flagOn } from '~/utils/runtimeFlag'
 import { trackEvent } from '~/utils/track'
-import { UNLIMITED_DIALOG_FEATURE_KEYS, PRO_FEATURE_KEYS, checkoutTerms, upgradeTerms, formatPlanMoney, isEndingSubscription, offerButtonName, commonAnnualSavings } from '~/utils/planBenefits'
+import { computePolicy } from '~/utils/computePolicy'
+import { planFeatures, UNLIMITED_DIALOG_FEATURE_KEYS, PRO_FEATURE_KEYS, checkoutTerms, upgradeTerms, formatPlanMoney, isEndingSubscription, offerButtonName, commonAnnualSavings } from '~/utils/planBenefits'
 import { writeCheckoutIntent } from '~/utils/checkoutReturn'
 import { contextMessage, checkoutSourceOf, checkoutReturnPath, checkoutErrorCode } from '~/utils/buyCreditsContext'
 
@@ -221,6 +222,7 @@ const props = defineProps({
 
 const { t, locale } = useLocale()
 const config = useRuntimeConfig()
+const { browserOnly } = computePolicy(config.public)
 const route = useRoute()
 // Relecture L4 : la date suit la langue de l'app, pas celle du navigateur.
 import { intlTag } from '~/utils/i18n'

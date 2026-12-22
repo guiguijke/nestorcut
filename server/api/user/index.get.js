@@ -1,5 +1,6 @@
 import { connectDB } from '~~/server/db/mongo'
 import { buildPlanFields } from '~~/server/utils/planFields'
+import { computePolicy } from '~~/app/utils/computePolicy'
 import { getVaultStatus } from '~~/server/utils/vault'
 
 export default defineEventHandler(async (event) => {
@@ -13,7 +14,7 @@ export default defineEventHandler(async (event) => {
     const user = await db.collection('users').findOne({ id: userId })
 
     const config = useRuntimeConfig(event)
-    const plan = await buildPlanFields(userId, user, config.public.localComputeEnabled)
+    const plan = await buildPlanFields(userId, user, computePolicy(config.public).compute)
 
     const vault = await getVaultStatus(userId)
 

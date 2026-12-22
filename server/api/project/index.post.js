@@ -25,6 +25,12 @@ export default defineEventHandler(async (event) => {
       // Lot E4-d : plus d'interrupteur « Import avancé » — le dépôt est
       // l'import ordinaire, l'échelle et l'éclatement se demandent sur la
       // fiche après import (PATCH /api/files/:slug/scale, POST …/explode).
+      if (body.copyFrom !== undefined) {
+        if (!computePolicy(config.public).browserOnly || typeof body.copyFrom !== 'string') {
+          throw createError({ statusCode: 404, message: "Not found" });
+        }
+        return await createLocalProject(DOMAINS.bin, userId, body.copyFrom);
+      }
       return await createLocalProject(DOMAINS.bin, userId);
     }
   }

@@ -28,6 +28,7 @@ vi.mock('~~/server/features/payment/stripe', () => ({
 }))
 
 import nestHandler from '~~/server/api/project/[slug]/nest.post.js'
+import { browserDemoFiles } from '~~/server/core/project/browserDemo'
 import createProject from '~~/server/api/project/index.post.js'
 import addFiles from '~~/server/api/project/[slug]/addfiles.post.js'
 import scale from '~~/server/api/files/[slug]/scale.patch.js'
@@ -93,7 +94,7 @@ describe('Browser-only deployment', () => {
         vi.clearAllMocks()
     })
 
-    it('never starts a remote job or charges a user for a cloud project or demo', async () => {
+    it('never starts a remote job or charges a user for a cloud project or unrelated demo file', async () => {
         const user = freeUser({ demoNestingUsed: 0 })
         state.db = baseDb([user], { projects: [
             { slug: 'cloud', ownerId: 'u1', localCompute: false },
@@ -108,6 +109,43 @@ describe('Browser-only deployment', () => {
         await expect(nestHandler(ev('u1', 'private'))).rejects.toMatchObject({ statusCode: 404 })
         expect(state.enqueued).toHaveLength(0)
         expect([user.freeNestingUsed, user.demoNestingUsed]).toEqual([0, 0])
+    })
+
+    it('runs only the packaged demo locally without any project, preparation or quota', async () => {
+        const user = freeUser({ demoNestingUsed: 10 })
+        state.db = baseDb([user], { projects: [], user_dxf_files: [] })
+        const body = nestBody([[1500, 3000, 3]])
+        body.files = browserDemoFiles.map(({ slug, demoQuantity }) => ({ slug, count: demoQuantity }))
+        body.params.demoWalks = 8
+        await nestHandler(ev('u1', 'demo', body))
+        expect(state.enqueued[0]).toMatchObject({
+            projectSlug: 'demo',
+            initialStatus: 'awaiting_local',
+            charge: { type: 'demo', skippedQuota: true },
+            localConfig: { level: 'demo', concurrency: 8, walks: 8, maxDirections: 1, timeBudgetSec: 600 },
+            extraFields: { requested: 304 },
+        })
+        expect(state.enqueued[0].fileMetadata).toHaveLength(24)
+        const first = body.files[0]
+        for (const files of [[first, first], [first, { slug: 'f-priv.dxf', count: 1 }]]) {
+            await expect(nestHandler(ev('u1', 'demo', { ...body, files }))).rejects.toMatchObject({ statusCode: 409 })
+        }
+        await expect(nestHandler(ev('u1', 'demo', { ...body, files: [{ ...first, count: 501 }] }))).rejects.toMatchObject({ statusCode: 400 })
+        body.params.directions = ['left', 'bottom']
+        await expect(nestHandler(ev('u1', 'demo', body))).rejects.toMatchObject({ statusCode: 403 })
+        expect(state.enqueued).toHaveLength(1)
+        expect([user.freeNestingUsed, user.demoNestingUsed]).toEqual([0, 10])
+    })
+
+    it('does not count the demo as an active private job', async () => {
+        const user = freeUser()
+        state.db = baseDb([user], {
+            projects: [{ slug: 'p1', ownerId: 'u1', local: true }],
+            nesting_jobs: [{ ownerId: 'u1', projectSlug: 'demo', status: 'awaiting_local', createdAt: new Date() }],
+        })
+        await nestHandler(ev('u1', 'p1', nestBody([[100, 100, 1]])))
+        expect(state.enqueued[0].projectSlug).toBe('p1')
+        expect(user.freeNestingUsed).toBe(1)
     })
 
     it('allows metadata-only creation, blocks uploads before parsing and supports rollback', async () => {

@@ -101,7 +101,8 @@ import {
 } from '~~/shared/constants/payment.constants'
 import { rememberLoginOffer } from '~/utils/planLoginIntent'
 import { flagOn } from '~/utils/runtimeFlag'
-import { UNLIMITED_FEATURE_KEYS, PRO_FEATURE_KEYS, signedInPlanCta, offerButtonName, formatPlanMoney, commonAnnualSavings } from '~/utils/planBenefits'
+import { computePolicy } from '~/utils/computePolicy'
+import { planFeatures, UNLIMITED_FEATURE_KEYS, PRO_FEATURE_KEYS, signedInPlanCta, offerButtonName, formatPlanMoney, commonAnnualSavings } from '~/utils/planBenefits'
 
 onMounted(() => {
     trackEvent('page_view', { page: 'plans' })
@@ -123,16 +124,18 @@ const paidDisabled = computed(() => flagOn(useRuntimeConfig().public.paidPlansDi
 // Shared with the landing via the 'payment-plans' cache key (deduplicated +
 // cached for a few minutes). See composables/usePlans.js.
 const { data: plans } = usePlans()
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
 
 // Measured queue/compute stats per tier (public endpoint, 60 s server-side
 // cache). Client-only: SSR would render the "collecting" fallback anyway.
 const { data: queueTimes, status: queueTimesStatus } = useFetch('/api/metrics/queue-times', {
     server: false,
+    immediate: !browserOnly,
 })
 // Ready = a response arrived. `!== 'pending'` was true on the server
 // ('idle', server: false) but false at hydration (the client fetch is
 // already pending): hydration mismatch on the measured block.
-const queueTimesReady = computed(() => ['success', 'error'].includes(unref(queueTimesStatus)))
+const queueTimesReady = computed(() => !browserOnly && ['success', 'error'].includes(unref(queueTimesStatus)))
 
 // Below this sample size a percentile is noise — show the honest fallback.
 const MIN_MEASURED_JOBS = 5
@@ -262,7 +265,7 @@ const tiers = computed(() => {
                 // coupe payants) et rapport (à l'écran, copie et CSV payants).
                 t('plans.free.customSheets'),
                 t('plans.free.report'),
-                t('plans.free.f4'),
+                t(browserOnly ? 'plans.browser.local' : 'plans.free.f4'),
             ],
             cta: t('plans.cta.startFree'),
             trackingTag: 'plans_free',
@@ -278,7 +281,7 @@ const tiers = computed(() => {
             highlighted: true,
             description: t('plans.unlimited.desc'),
             features: [
-                ...UNLIMITED_FEATURE_KEYS.map((key) => t(key)),
+                ...planFeatures(UNLIMITED_FEATURE_KEYS, browserOnly).map((key) => t(key)),
             ],
             // When paid plans are disabled, the card stays visible (price +
             // features) but the CTA shows "Coming soon" and does nothing.
@@ -295,9 +298,9 @@ const tiers = computed(() => {
             intervalLabel: t(`plans.interval.${billingInterval.value}`),
             badge: t('plans.badge.compute'),
             badgeKind: 'pro',
-            description: t('plans.pro.desc'),
+            description: t(browserOnly ? 'plans.browser.pro' : 'plans.pro.desc'),
             features: [
-                ...PRO_FEATURE_KEYS.map((key) => t(key)),
+                ...planFeatures(PRO_FEATURE_KEYS, browserOnly).map((key) => t(key)),
             ],
             cta: proAvailable && !paidDisabled.value ? t('plans.cta.getPro') : t('plans.cta.comingSoon'),
             comingSoon: !proAvailable || paidDisabled.value,
@@ -309,8 +312,8 @@ const tiers = computed(() => {
 const comparisonRows = computed(() => [
     { label: t('plans.compare.nestingsIncluded'), values: [t('plans.value.perMonth', { n: FREE_NESTING_LIMIT }), t('plans.value.unlimited'), t('plans.value.unlimited')] },
     { label: t('plans.compare.altLayouts'), values: ['1', '3', '3'] },
-    { label: t('plans.compare.vcores'), values: ['1', '4', '8'] },
-    { label: t('plans.compare.priority'), values: [false, t('plans.value.standard'), t('plans.value.priority')] },
+    { label: t(browserOnly ? 'plans.browser.parallel' : 'plans.compare.vcores'), values: ['1', '4', '8'] },
+    ...(browserOnly ? [] : [{ label: t('plans.compare.priority'), values: [false, t('plans.value.standard'), t('plans.value.priority')] }]),
     { label: t('plans.compare.multiSheet'), values: [true, true, true] },
     // O2 : le calcul multi-tôles est ouvert à tous ; c'est le téléchargement
     // qui distingue les offres.
@@ -330,7 +333,7 @@ const comparisonRows = computed(() => [
     { label: t('plans.compare.heterogeneous'), values: [true, true, true] },
     { label: t('plans.compare.export'), values: [true, true, true] },
     // Email de fin de nesting : chaîne inatteignable (AGENTS #38) — pas de claim.
-    { label: t('plans.compare.zeroKnowledge'), values: [true, true, true] },
+    { label: t(browserOnly ? 'plans.browser.local' : 'plans.compare.zeroKnowledge'), values: [true, true, true] },
     { label: t('plans.compare.trial'), values: [false, true, true] },
 ])
 

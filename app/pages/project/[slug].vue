@@ -25,7 +25,8 @@
         <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
         <p v-if="privacyStatus" class="content__privacy">{{ privacyStatus }}</p>
         <div v-if="serverArchive && filesGetters.projectSlug === apiPath" class="content__notice" data-testid="project-readonly">
-            {{ t('privacy.reimport') }}
+            <ArchiveCopy v-if="!isDemo" :key="pageSlug" :slug="pageSlug" :title="pageTitle" />
+            <template v-else>{{ t('privacy.reimport') }}</template>
             <NuxtLink to="/home">{{ t('home.newNesting') }}</NuxtLink>
         </div>
         <div v-if="isDemo && !serverArchive" class="demo-banner">
@@ -55,7 +56,7 @@
         <div v-if="localImportNotice" class="content__notice content__notice--warn">
             {{ localImportNoticeText }}
         </div>
-        <p v-if="isLocalProject && filesCount === 0 && !localImportError" class="content__privacy">
+        <p v-if="isLocalProject && !isDemo && filesCount === 0 && !localImportError" class="content__privacy">
             {{ t('localImport.emptyBrowser') }}
         </p>
         <div v-if="localImportError" ref="importErrorEl" class="content__error" data-testid="import-error">
@@ -863,7 +864,7 @@ const isLocalProject = computed(() =>
     Boolean(filesGetters.projectLocal && filesGetters.projectSlug === unref(apiPath))
 );
 const { browserOnly } = computePolicy(useRuntimeConfig().public);
-const serverArchive = computed(() => browserOnly && (isDemo.value || !isLocalProject.value));
+const serverArchive = computed(() => browserOnly && !isLocalProject.value);
 const privacyMode = computed(() =>
     projectPrivacyMode(
         { local: isLocalProject.value, isDemo: isDemo.value },
@@ -1209,6 +1210,7 @@ watch(pageSlug, async (s, prev) => {
         API_ROUTES.PROJECT(s),
         import.meta.server ? { headers: projectReqHeaders } : {},
     )
+    if (s !== unref(pageSlug)) return
     const pending = consumePendingLocalFiles()
     // Lot J8-e : les fichiers en attente se consomment dans les DEUX modes —
     // au-delà du premier lot, la création serveur reporte le reste ici, et

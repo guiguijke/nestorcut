@@ -30,6 +30,21 @@ export const UNLIMITED_DIALOG_FEATURE_KEYS = UNLIMITED_FEATURE_KEYS.filter((key)
 /** Clés i18n des avantages de Pro. */
 export const PRO_FEATURE_KEYS = ['plans.pro.f1', 'plans.pro.f2', 'plans.pro.f3']
 
+// Keep the subscription dialog and /plans in sync without changing entitlements.
+export function planFeatures(keys, browserOnly) {
+    if (!browserOnly) return keys
+    return keys.flatMap(key => {
+        switch (key) {
+            case 'plans.unlimited.f5':
+            case 'plans.pro.f3':
+                return []
+            case 'plans.unlimited.f4': return ['plans.browser.four']
+            case 'plans.pro.f2': return ['plans.browser.eight']
+            default: return [key]
+        }
+    })
+}
+
 /** Prix avec SA devise (jamais un symbole en dur), au format de la langue. */
 export function formatPlanMoney(amount, currency, locale = 'en') {
     return new Intl.NumberFormat(intlTag(locale), {

@@ -17,6 +17,7 @@ import { isUnlimitedSheet, hasUnlimitedSheet, sheetsForProject } from '~/utils/s
 import { isValidRatio, maxFillBlockReason } from '~/utils/maxFill'
 import { flagOn } from '~/utils/runtimeFlag'
 import { computePolicy } from '~/utils/computePolicy'
+import { DEMO_PROJECT_SLUG } from '~~/shared/constants/demo.constants'
 import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
 import { isUntouchedFactorySheet, factorySheetOf } from '~/utils/factorySheet'
@@ -466,6 +467,27 @@ async function getProject(path, fetchOpts = {}) {
         // (watch/async) and 401'd → navigateTo('/home') on F5.
         const data = await $fetch(path, fetchOpts)
         if (path !== state.lastProjectRequest) return
+        if (import.meta.client && data.local && data.isDemo && data.slug === DEMO_PROJECT_SLUG) {
+            // Read only the packaged drawings. A stale/extra IndexedDB row
+            // must never become part of a quota-exempt calculation.
+            const { browserDemoUiFiles } = await import('../utils/browserDemo')
+            let files
+            try {
+                files = await browserDemoUiFiles()
+            } catch (error) {
+                if (path !== state.lastProjectRequest) return
+                console.error('Error loading demo files:', error)
+                files = []
+            }
+            if (path !== state.lastProjectRequest) return
+            state.projectLocal = true
+            state.projectDemo = true
+            setProjectFiles(files, path, state)
+            state.localImportError = files.length ? '' : 'localImport.parseError'
+            state.localImportErrorParams = {}
+            setProjectName(data.name, state)
+            return
+        }
         state.projectLocal = Boolean(data.local)
         state.projectDemo = Boolean(data.isDemo)
         if (data.local) {
@@ -482,6 +504,7 @@ async function getProject(path, fetchOpts = {}) {
             const { localRecordToUiFile } = await import('./localImport')
             const { titleFromFileName } = await import('../utils/projectTitle')
             const records = await listLocalFiles(data.slug)
+            if (path !== state.lastProjectRequest) return
             setProjectFiles(records.map(localRecordToUiFile), path, state)
             // Display name, IndexedDB only — never PATCH. Lot J11-a (A1) :
             // un projet issu d'un `.job` porte le NOM DU FICHIER `.job`
@@ -567,6 +590,10 @@ function setProjectFiles(files, path, state = filesState()) {
     }))
     state.projectSlug = path ?? null
     if (!sameProject) {
+        state.localImportError = ''
+        state.localImportErrorParams = {}
+        state.localImportNotice = ''
+        state.localImportNoticeParams = {}
         // Reset the "already nested" marker so the Nest button reflects the
         // newly loaded project rather than the previous one.
         state.lastParams = ''
@@ -683,9 +710,10 @@ async function awaitFilesDone(projectPath, timeoutMs = 300000) {
 
 // A stale project or a pending batch must never fall back to multipart
 // upload after a navigation. Check the actual store as well as the UI.
-function serverProjectLocked(state, slug) {
+function serverProjectLocked(state, slug, { allowDemoNest = false } = {}) {
     if (typeof useRuntimeConfig !== 'function' || !computePolicy(useRuntimeConfig().public).browserOnly) return false
-    return !state.projectLocal || state.projectDemo || (slug && state.projectSlug !== API_ROUTES.PROJECT(slug))
+    return !state.projectLocal || (state.projectDemo && !(allowDemoNest && slug === DEMO_PROJECT_SLUG))
+        || (slug && state.projectSlug !== API_ROUTES.PROJECT(slug))
 }
 
 /** Applique l'échelle réglée dans l'aperçu à la fiche ouverte (E4-b). */
@@ -1587,7 +1615,7 @@ function updateRotation(value, index) {
 }
 async function nest(slug) {
     const state = filesState()
-    if (serverProjectLocked(state, slug)) {
+    if (serverProjectLocked(state, slug, { allowDemoNest: true })) {
         state.nestError = 'privacy.reimport'
         state.nestRefusals += 1
         return
