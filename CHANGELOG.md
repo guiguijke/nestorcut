@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.39
+
+*FR*
+
+- Si une pièce ne trouve pas sa place, NestorCut peut indiquer combien il manque en largeur ou en hauteur et proposer une rotation à vérifier. Vous gardez la main sur les réglages.
+- En placement libre, les pièces percées identiques s’alignent plus régulièrement avec les petites pièces logées dans leurs trous. Les petites pièces restantes peuvent se ranger en bandes.
+- Pour les contours en segments droits, NestorCut vérifie le jeu affiché sur les tracés de coupe.
+- Le moteur reconnaît certains assemblages sans chute et peut comparer plusieurs placements de départ pour les séries de barres longues.
+
+*EN*
+
+- If a part cannot be placed, NestorCut can show how much extra width or height it needs and suggest a rotation to check. You decide whether to change the settings.
+- In free nesting, identical parts with holes line up more evenly, keeping the smaller parts inside their holes. Remaining small parts can form neat rows.
+- For outlines made of straight segments, NestorCut checks the displayed gap against the cutting paths.
+- The engine recognizes some layouts that leave no scrap and can compare several starting layouts for batches of long bars.
+
+*PT*
+
+- Se uma peça não couber, o NestorCut pode indicar quanto falta na largura ou na altura e sugerir uma rotação para você verificar. Você decide se altera as configurações.
+- Na disposição livre, as peças idênticas com furos ficam mais alinhadas e mantêm as peças menores dentro dos furos. As peças pequenas restantes podem formar fileiras.
+- Para contornos formados por segmentos retos, o NestorCut confere o espaçamento exibido com base nos traçados de corte.
+- O motor reconhece algumas disposições sem sobras e pode comparar várias disposições iniciais para lotes de barras longas.
+
+*IT*
+
+- Se un pezzo non trova posto, NestorCut può indicare quanto manca in larghezza o in altezza e suggerire una rotazione da verificare. Decidi tu se modificare le impostazioni.
+- Nella disposizione libera, i pezzi forati identici si allineano meglio e mantengono i pezzi più piccoli nei fori. I pezzi piccoli rimanenti possono disporsi in file.
+- Per i contorni formati da segmenti rettilinei, NestorCut verifica la distanza visualizzata sui tracciati di taglio.
+- Il motore riconosce alcune disposizioni senza sfridi e può confrontare diverse disposizioni iniziali per i lotti di barre lunghe.
+
+*DE*
+
+- Wenn ein Teil keinen Platz findet, kann NestorCut die fehlende Breite oder Höhe anzeigen und eine Drehung zur Prüfung vorschlagen. Sie entscheiden, ob Sie die Einstellungen ändern.
+- Beim freien Verschachteln richtet NestorCut identische Teile mit Aussparungen gleichmäßiger aus. Kleine Teile bleiben in den Aussparungen. Die übrigen Kleinteile lassen sich in Reihen anordnen.
+- Bei Konturen aus geraden Strecken prüft NestorCut den angezeigten Abstand anhand der Schnittlinien.
+- Die Software erkennt bestimmte Anordnungen ohne Verschnitt und kann bei Serien langer Stäbe mehrere Ausgangsanordnungen vergleichen.
+
+*ES*
+
+- Si una pieza no encuentra sitio, NestorCut puede indicar cuánto falta de ancho o de alto y sugerir un giro que puedes comprobar. Tú decides si cambias los ajustes.
+- En la distribución libre, las piezas perforadas idénticas quedan mejor alineadas y conservan las piezas pequeñas en sus huecos. Las piezas pequeñas restantes pueden agruparse en filas.
+- Para los contornos formados por segmentos rectos, NestorCut comprueba la separación indicada a partir de las líneas de corte.
+- El motor reconoce algunas distribuciones sin desperdicio y puede comparar varias distribuciones iniciales para lotes de barras largas.
+
 ## V0.9.38
 
 *FR*

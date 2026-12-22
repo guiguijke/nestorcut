@@ -93,7 +93,7 @@ export default defineNuxtConfig({
             // la machine (IndexedDB). Exige localComputeEnabled. Ships dark ;
             // NUXT_PUBLIC_LOCAL_IMPORT_ENABLED=true pour activer.
             localImportEnabled: false,
-            // Default from 0.9.38. Both browser paths are enabled even on
+            // In 0.9.39 both browser paths remain enabled by default even on
             // older installations with the two legacy switches set to false.
             browserOnly: true,
             // Chantier B (turbo hybride client+serveur, J-093 suite) : bouton
