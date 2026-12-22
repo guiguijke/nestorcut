@@ -304,6 +304,15 @@ describe('zoneSteps — rectangles successifs (miroir structure.py)', () => {
 })
 
 describe('smallLattice — pavage analytique (compression finale)', () => {
+    it.each(['x', 'y'])('ne génère que les premières cases demandées sur une immense tôle (%s)', axis => {
+        const small = { id: 2, coords: [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]], rotations: [0] }
+        const expected = smallLattice(small, 1, [0, 0, 20, 20], { want: 3, axis })
+        expect(expected).toHaveLength(3)
+        expect(smallLattice(small, 1, [0, 0, 100000, 100000], { want: 3, axis })).toEqual(expected)
+        expect(smallLattice(small, 1, [0, 0, 20, 20], { want: Infinity, axis }))
+            .toEqual(smallLattice(small, 1, [0, 0, 20, 20], { axis }))
+    })
+
     const quarterPie = () => {
         const pts = []
         const r = 27.95

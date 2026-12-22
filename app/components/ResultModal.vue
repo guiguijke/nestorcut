@@ -62,7 +62,7 @@ import { themeType } from '~~/constants/theme.constants'
 import { statusType } from '~~/constants/status.constants'
 import { trackEvent } from '~/utils/track'
 import { intlTag } from '~/utils/i18n'
-import { SQMM_PER_SQIN, fmtLengthValue as fmtLengthValueRaw } from '~/utils/units'
+import { SQMM_PER_SQIN, fmtLengthValue as fmtLengthValueRaw, fmtReportGap } from '~/utils/units'
 import { directionWordKey, displayDirectionArrow } from '~/utils/sheetView'
 import { onMounted, nextTick } from 'vue'
 import { reportExportState, reportPdfState } from '~/utils/reportExport'
@@ -871,7 +871,7 @@ const reportBadges = computed(() => {
             badges.push({
                 ok: r.spacingOk,
                 label: r.smallestGapMm != null
-                    ? t('report.spacing', { v: fmtLengthValue(r.smallestGapMm, dec), unit: unitLabel.value })
+                    ? t('report.spacing', { v: fmtReportGap(r, unref(unit), unref(locale)), unit: unitLabel.value })
                     : t('report.spacingKept'),
             })
         }
@@ -896,8 +896,7 @@ const reportBadges = computed(() => {
         const over = fmtLengthValue(Math.abs(r.smallestGapMm), unitLabel.value === '"' ? 4 : 2)
         badges.push({ ok: false, label: t('report.outsideBy', { v: over, unit: unitLabel.value }) })
     } else if (r.spacingOk != null && r.smallestGapMm != null) {
-        // Sub-mm resolution: 2 decimals in mm, 4 in inches.
-        const gap = fmtLengthValue(r.smallestGapMm, unitLabel.value === '"' ? 4 : 2)
+        const gap = fmtReportGap(r, unref(unit), unref(locale))
         badges.push({ ok: r.spacingOk, label: t('report.spacing', { v: gap, unit: unitLabel.value }) })
     }
     // A3/U1 : une tôle au-delà du plafond de vérification ne doit JAMAIS

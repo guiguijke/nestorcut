@@ -15,6 +15,7 @@ import {
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf } from '../utils/dxfEntities.js'
+import { linearCutItems } from '../utils/linearCutItems.js'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
@@ -214,6 +215,47 @@ function verifyTouchingCircleEdges(report, circles, containers) {
     }
 }
 
+// La réserve de simplification globale peut sous-estimer le jeu livré
+// dans les trous. Mesurer les segments DXF réels sur les poses finales,
+// sans requalifier une vérification invalide ou incomplète.
+async function refineHoleGaps(arts, payload, entityIndex, space) {
+    const internal = payload.engineConfig?.min_item_separation
+    if (!payload.hasHoles || !payload.cutSources || !(internal > space) || !(space > 0)
+        || payload.shapedSheets?.length || payload.leadInReserve?.length || payload.maxFill) return
+    const edge = payload.edgeShift ? payload.requestedEdge : null
+    let items
+    for (const art of arts || []) {
+        const v = art?.report?.verify
+        if (!v?.holesFilled || v.verifyStatus !== 'measured' || !v.spacingOk || !v.insideSheet
+            || !v.overlapFree || v.duplicatePoses || (edge != null && !v.edgeOk)
+            || !Number.isFinite(v.smallestGapMm) || v.smallestGapMm < 0 || v.smallestGapMm > internal) continue
+        try {
+            items ??= linearCutItems(payload.parts, payload.cutSources, entityIndex)
+            if (!items) return
+            const { geoComputeReport } = await import('./geometryClient')
+            const { verify: exact } = await geoComputeReport({
+                items, containers: art.containers, space, ...(edge != null ? { edge } : {}),
+            })
+            if (exact?.verifyStatus !== 'measured' || !Number.isFinite(exact.smallestGapMm)) continue
+            // Le balayage du rapport ne recherche les paires que jusqu'à
+            // space + 1 mm. Au-delà, le bord seul ne prouve pas l'écart.
+            if (exact.smallestGapMm > space + 1) continue
+            v.smallestGapMm = exact.smallestGapMm
+            // Le WASM arrondit au millième le plus proche. Seule la borne
+            // basse de cet intervalle peut être annoncée après « ≥ ».
+            v.smallestGapLowerMm = Math.max(0, exact.smallestGapMm - 0.0005)
+            if (exact.spacingOk === false) v.spacingOk = false
+            if (exact.insideSheet === false) v.insideSheet = false
+            if (exact.overlapFree === false) v.overlapFree = false
+            if (exact.duplicatePoses > 0) v.duplicatePoses = exact.duplicatePoses
+            if (edge != null && exact.edgeOk === false) {
+                v.edgeOk = false
+                v.edgeGapMm = exact.edgeGapMm
+            }
+        } catch { /* La borne prudente du rapport initial reste disponible. */ }
+    }
+}
+
 async function appendBppGrid(result, payload) {
     if ((result?.problem || payload?.problem) === 'spp') return null
     if (payload?.touchingCircleLayouts) return null
@@ -351,6 +393,7 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         const { perClassCountsMatch, enginePlacedById } = await import('./localBridge')
         const preEngineCounts = rawAlts.map((alt) => enginePlacedById(alt))
         let arts = await buildAlternativeArtifacts(result, payload, qa)
+        await refineHoleGaps(arts, payload, entityIndex, requestedSpace)
         const requestedById = new Map(
             (payload?.parts || []).map((p) => [String(p.id), Number(p.count) || 0]),
         )

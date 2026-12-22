@@ -160,6 +160,16 @@ export function fmtLengthMax(mm, unit, decimals, locale) {
     }).format(f)
 }
 
+/** Le jeu remesuré sur le DXF porte une borne distincte de la mesure
+ * arrondie du rapport. Les autres résultats gardent leur format habituel. */
+export function fmtReportGap(report, unit, locale) {
+    const decimals = unit === 'inch' ? 4 : 2
+    const lower = report.smallestGapLowerMm
+    return Number.isFinite(lower) && lower >= 0 && lower <= report.smallestGapMm
+        ? fmtLengthMax(lower, unit, decimals, locale)
+        : fmtLengthValue(report.smallestGapMm, unit, decimals, locale)
+}
+
 /** Plafond (mm) arrondi vers le bas à la précision affichée, pour comparer à ce que l'on annonce. */
 export function floorLengthMm(mm, unit, decimals) {
     const v = mmToDisplay(mm, unit)

@@ -239,8 +239,10 @@ export function smallLattice(small, space, zone, opts = {}) {
     }
     for (const deg0 of [0, 90]) {
         if (allowed.has(deg0)) {
-            consider(bboxGrid(coords, small.id, space, zone, deg0))
-            consider(bboxGridBrick(coords, small.id, space, zone, deg0))
+            // Ces deux familles émettent uniquement l'angle autorisé. Leur
+            // préfixe suffit, même si la tôle peut contenir des millions de cases.
+            consider(bboxGrid(coords, small.id, space, zone, deg0, want))
+            consider(bboxGridBrick(coords, small.id, space, zone, deg0, want))
         }
         if (allowed.has(deg0) && allowed.has((deg0 + 180) % 360)) {
             for (const yPhase of [0, 1]) {
@@ -279,7 +281,7 @@ function placementsFar(placements, coords, axis) {
 }
 
 /** Grille axis-alignée, pas = bbox+space. Valide pour n'importe quel polygone. */
-function bboxGrid(coords, itemId, space, zone, deg0) {
+function bboxGrid(coords, itemId, space, zone, deg0, want) {
     const rot = rotateRing(coords, deg0)
     const c0 = ringCentroid(rot)
     const bb = bbox(rot)
@@ -296,8 +298,8 @@ function bboxGrid(coords, itemId, space, zone, deg0) {
     const cx0 = ix0 + xL
     const cy0 = iy0 + yD
     const cells = []
-    for (let i = 0; cx0 + i * px + xR <= ix1 + 1e-9; i++) {
-        for (let j = 0; cy0 + j * py + yU <= iy1 + 1e-9; j++) {
+    for (let i = 0; cells.length < want && cx0 + i * px + xR <= ix1 + 1e-9; i++) {
+        for (let j = 0; cells.length < want && cy0 + j * py + yU <= iy1 + 1e-9; j++) {
             cells.push({ cx: cx0 + i * px, cy: cy0 + j * py })
         }
     }
@@ -311,7 +313,7 @@ function bboxGrid(coords, itemId, space, zone, deg0) {
 }
 
 /** Grille bbox en quinconce (rangées impaires décalées de px/2). */
-function bboxGridBrick(coords, itemId, space, zone, deg0) {
+function bboxGridBrick(coords, itemId, space, zone, deg0, want) {
     const rot = rotateRing(coords, deg0)
     const c0 = ringCentroid(rot)
     const bb = bbox(rot)
@@ -328,10 +330,10 @@ function bboxGridBrick(coords, itemId, space, zone, deg0) {
     const cx0 = ix0 + xL
     const cy0 = iy0 + yD
     const cells = []
-    for (let j = 0; cy0 + j * py + yU <= iy1 + 1e-9; j++) {
+    for (let j = 0; cells.length < want && cy0 + j * py + yU <= iy1 + 1e-9; j++) {
         const odd = j % 2 === 1
         const ox = odd ? px / 2 : 0
-        for (let i = 0; cx0 + ox + i * px + xR <= ix1 + 1e-9; i++) {
+        for (let i = 0; cells.length < want && cx0 + ox + i * px + xR <= ix1 + 1e-9; i++) {
             if (odd && cx0 + ox + i * px - xL < ix0 - 1e-9) continue
             cells.push({ cx: cx0 + ox + i * px, cy: cy0 + j * py })
         }
@@ -700,20 +702,187 @@ export function planLattice(caseInfo, sheetW, sheetH, space, objective = 'x') {
              zoneBTransposed: false, perLine: perCol, lines: cols, remainder }
 }
 
-function planFilledHosts(rect, sheetW, sheetH, space, objective, holePlan) {
-    const [x0, y0, x1, y1] = rect.bbox
-    const width = x1 - x0, height = y1 - y0
-    let gap = space
-    const { hostSource, requestedSpace } = holePlan
+function filledHostGap(bounds, space, { hostSource, requestedSpace }) {
     const flattening = hostSource?.tol
     const raw = hostSource?.parts?.length === 1 ? hostSource.parts[0].coordinates : null
     if (Number.isFinite(requestedSpace) && requestedSpace >= 0 && requestedSpace <= space
         && Number.isFinite(flattening) && flattening >= 0
-        && raw && isAxisRect(raw) && bbox(raw).every((v, i) => v === rect.bbox[i])) {
+        && raw && isAxisRect(raw) && bbox(raw).every((v, i) => v === bounds[i])) {
         // Bound both raw outer contours' flattening and coordinate rounding.
         // Sheet edges and the validated hole plan keep the engine clearance.
-        gap = Math.min(space, requestedSpace + 2 * flattening + 0.001)
+        return Math.min(space, requestedSpace + 2 * flattening + 0.001)
     }
+    return space
+}
+
+// Finition libre : conserver les lignes du moteur et leurs cases communes
+// avec le profil équilibré. Seuls les hôtes excédentaires changent de case.
+// Les inserts ajoutés dans l'ordre des hôtes par expandMeta les suivent
+// rigidement. Le pont vérifie le candidat sur les sources avant adoption.
+export function alignFilledHosts(items, host, meta, space, source, bias) {
+    const n = host.count
+    const perHost = meta.slots?.[0]
+    if (!(n > 1 && perHost > 0) || meta.slots.length !== n || !meta.slots.every(k => k === perHost)
+        || items.length < n * (1 + perHost) || !isAxisRect(host.coords)) return null
+    const bounds = bbox(host.coords)
+    const gap = filledHostGap(bounds, space, source)
+    if (!(gap < space)) return null
+    if (items.length > n * (1 + perHost)) {
+        return filledHostBands(items, host, meta, space, source, bias, bounds, gap)
+    }
+    const origins = []
+    let width, height, left = Infinity, bottom = Infinity
+    for (const p of items.slice(0, n)) {
+        const { rotation = 0, translation } = p.transformation
+        if (p.item_id !== meta.host || rotation % 90 !== 0) return null
+        const [x0, y0, x1, y1] = rotatedBbox(bounds, rotation)
+        width ??= x1 - x0
+        height ??= y1 - y0
+        if (x1 - x0 !== width || y1 - y0 !== height) return null
+        const x = translation[0] + x0, y = translation[1] + y0
+        left = Math.min(left, x)
+        bottom = Math.min(bottom, y)
+        origins.push([x, y])
+    }
+
+    // Tolérance de reconnaissance uniquement, jamais une tolérance de coupe.
+    const jitter = Math.min(0.5, width / 10, height / 10)
+    const cells = new Map()
+    const occupiedLines = new Set()
+    const rows = bias === 'bottom'
+    let oldRight = left, oldTop = bottom
+    for (const [i, [x, y]] of origins.entries()) {
+        const col = Math.round((x - left) / (width + space))
+        const row = Math.round((y - bottom) / (height + space))
+        const key = col + ',' + row
+        if (cells.has(key) || Math.abs(x - left - col * (width + space)) > jitter
+            || Math.abs(y - bottom - row * (height + space)) > jitter) return null
+        cells.set(key, i)
+        occupiedLines.add(rows ? row : col)
+        oldRight = Math.max(oldRight, x)
+        oldTop = Math.max(oldTop, y)
+    }
+
+    // Même nombre de colonnes (−X) ou de rangées (−Y). Une ligne
+    // complètement absente n'est pas une simple irrégularité.
+    const lines = occupiedLines.size
+    const targets = []
+    const vacancies = []
+    for (let line = 0; line < lines; line++) {
+        if (!occupiedLines.has(line)) return null
+        const count = Math.floor(n / lines) + Number(line < n % lines)
+        for (let j = 0; j < count; j++) {
+            const cell = rows ? [j, line] : [line, j]
+            const key = cell.join(',')
+            if (cells.has(key)) {
+                targets[cells.get(key)] = cell
+                cells.delete(key)
+            } else vacancies.push(cell)
+        }
+    }
+    for (const i of cells.values()) targets[i] = vacancies.pop()
+
+    const aligned = []
+    let right = left, top = bottom
+    for (const [i, [x, y]] of origins.entries()) {
+        const [col, row] = targets[i]
+        const nx = left + col * (width + gap), ny = bottom + row * (height + gap)
+        right = Math.max(right, nx)
+        top = Math.max(top, ny)
+        for (let k = 0; k <= perHost; k++) {
+            const index = k === 0 ? i : n + i * perHost + k - 1
+            const p = items[index]
+            if (k && p.item_id !== meta.fill) return null
+            const t = p.transformation
+            aligned[index] = { ...p, transformation: { ...t,
+                translation: [t.translation[0] + (nx - x), t.translation[1] + (ny - y)] } }
+        }
+    }
+    if (right > oldRight || top > oldTop) return null
+    return { placed_items: aligned, strip_width: right + width + space, used_height: top + height + space }
+}
+
+// Lorsqu'il reste des pièces libres, elles peuvent avoir repoussé les
+// hôtes jusque dans les interstices. Reconstituer le bloc équilibré puis
+// ranger le surplus par motifs réguliers, sans relancer le solveur.
+function filledHostBands(items, host, meta, space, source, bias, bounds, gap) {
+    const { small, sheet } = source
+    const n = host.count, perHost = meta.slots[0]
+    // expandMeta ajoute les occupants à la FIN, dans l'ordre des hôtes.
+    // Avant eux, le solveur peut avoir entrelacé hôtes et pièces libres.
+    const start = items.length - n * perHost
+    if (!small || small.count !== items.length - n || !sheet
+        || items.some(p => (p.transformation.rotation ?? 0) % 90 !== 0)) return null
+    const rows = bias === 'bottom'
+    const axis = rows ? 'y' : 'x'
+    const [sw, sh] = sheet
+    const plan = planFilledHosts({ id: host.id, bbox: bounds, demand: n }, sw, sh, space, axis, source)
+    if (!plan) return null
+    const result = []
+    const free = []
+    let order = 0
+    for (let i = 0; i < start; i++) {
+        const p = items[i]
+        if (p.item_id === meta.fill) { free.push(i); continue }
+        const { rotation = 0, translation } = p.transformation
+        if (p.item_id !== meta.host || order >= n) return null
+        const [x0, y0, x1, y1] = rotatedBbox(bounds, rotation)
+        if (x1 - x0 !== bounds[2] - bounds[0] || y1 - y0 !== bounds[3] - bounds[1]) return null
+        const [x, y] = plan.placements[order].transformation.translation
+        const dx = x + bounds[0] - x0 - translation[0]
+        const dy = y + bounds[1] - y0 - translation[1]
+        for (let k = 0; k <= perHost; k++) {
+            const index = k === 0 ? i : start + order * perHost + k - 1
+            const part = items[index]
+            if (k && part.item_id !== meta.fill) return null
+            const t = part.transformation
+            result[index] = { ...part, transformation: { ...t,
+                translation: [t.translation[0] + dx, t.translation[1] + dy] } }
+        }
+        order++
+    }
+    if (order !== n || !free.length) return null
+
+    // Coordonnées (axe d'avancement, axe transversal). La première bande
+    // et la poche des lignes courtes n'élargissent pas le front. Au-delà,
+    // n'accepter qu'une bande de la largeur d'une petite pièce.
+    const along = rows ? sh : sw, cross = rows ? sw : sh
+    const pitch = (rows ? bounds[3] - bounds[1] : bounds[2] - bounds[0]) + gap
+    const step = (rows ? bounds[2] - bounds[0] : bounds[3] - bounds[1]) + gap
+    const end = space + plan.lines * pitch - gap
+    const top = space + Math.ceil(n / plan.lines) * step - gap
+    let filled = 0
+    function band(a, b, c, d) {
+        if (filled >= free.length || c <= a || d <= b) return
+        const zone = rows ? [b, a, d, c] : [a, b, c, d]
+        const cells = smallLattice(small, space, zone, { want: free.length - filled, axis })
+        for (const cell of cells || []) {
+            const index = free[filled++]
+            result[index] = { ...items[index], transformation: cell.transformation }
+        }
+    }
+    band(space, top + space, end, cross - space)
+    if (plan.remainder) band(space + plan.remainder * pitch - gap + space, top - step + space, end, top)
+    const [x0, y0, x1, y1] = bbox(small.coords)
+    const pitchLimit = space + Math.max(x1 - x0, y1 - y0)
+    band(end + space, space, Math.min(along - space, end + pitchLimit), cross - space)
+    if (filled !== free.length) return null
+    const geom = id => id === host.id ? host : small
+    const layout = { placed_items: result }
+    // L'ordre visuel peut coûter une rangée de petites pièces. Un pas
+    // entier pénaliserait trop une bande courte : limiter aussi le recul
+    // à 5 % du front réellement posé, et non de la largeur de la tôle.
+    const before = layoutUsedExtent({ placed_items: items }, geom, space, axis)
+    const strip_width = layoutUsedExtent(layout, geom, space, 'x')
+    const used_height = layoutUsedExtent(layout, geom, space, 'y')
+    if ((rows ? used_height : strip_width) > before + Math.min(pitchLimit, 0.05 * before)) return null
+    return { ...layout, strip_width, used_height }
+}
+
+function planFilledHosts(rect, sheetW, sheetH, space, objective, holePlan) {
+    const [x0, y0, x1, y1] = rect.bbox
+    const width = x1 - x0, height = y1 - y0
+    const gap = filledHostGap(rect.bbox, space, holePlan)
     const rows = objective === 'y'
     const [along, across, span, cross] = rows
         ? [height, width, sheetH, sheetW] : [width, height, sheetW, sheetH]

@@ -3,9 +3,18 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { DICTS, LOCALES } from '../utils/i18n'
 import { allQuantitiesAtOne } from '../utils/quantityHint'
+import { fmtReportGap } from '../utils/units'
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
 const DONE = 'done'
+
+it('arrondit la borne du jeu vers le bas avec ou sans bord indépendant', () => {
+    const report = { smallestGapMm: 2.050, smallestGapLowerMm: 2.0495 }
+    expect(fmtReportGap(report, 'mm', 'fr')).toBe('2,04')
+    expect(fmtReportGap(report, 'inch', 'en')).toBe('0.0806')
+    expect(fmtReportGap({ smallestGapMm: 1.999 }, 'mm', 'fr')).toBe('2')
+    expect(fmtReportGap({ smallestGapMm: 0, smallestGapLowerMm: 0 }, 'mm', 'fr')).toBe('0')
+})
 
 describe('badge de la vue en direct', () => {
     it.each(LOCALES.map((l) => l.code || l))('« Terminé » ne dit pas la même chose que « tient sur la tôle » (%s)', (code) => {

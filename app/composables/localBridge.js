@@ -21,7 +21,7 @@ import { withSheetShapeSvg, shortHash } from '~~/app/utils/sheetDraw.js'
 import { sortStockFirst, unlimitedLayoutTest } from '~~/app/utils/sheetStock.js'
 import { maxFillCounts } from '../utils/maxFillReport.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
-import { ringCentroid } from './structureClient'
+import { alignFilledHosts, ringCentroid } from './structureClient'
 
 const degToRad = (deg) => (deg * Math.PI) / 180
 
@@ -2417,6 +2417,40 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
             // elle était pleine — elles déplaceraient des pièces hors du
             // contour ou dans une zone interdite. Sautées pour tout le job.
             const shapedJob = Array.isArray(payload?.shapedSheets) && payload.shapedSheets.length > 0
+            // Une bande libre déjà rangée peut cumuler, à chaque colonne, la
+            // réserve de simplification calculée pour les courbes des trous.
+            // Resserrement sur une copie uniquement, après expansion complète
+            // et avant toute sortie. En cas de doute on garde le plan moteur.
+            let alignedClearance = null
+            const meta = payload.meta
+            if (payload.problem === 'spp' && layouts.length === 1 && !alt.structural
+                && (alt.bias === 'left' || alt.bias === 'bottom') && !edgeD && !shapedJob
+                && !payload.maxFill && !payload.leadInReserve?.length && payload.cutSources
+                && meta && !meta.packs && expandedCount > 0 && expandedCount === expansionPlanned
+                && !holeFillRecovered && space > requestedSpace) {
+                const host = partsById.get(String(meta.host))
+                const layout = layouts[0]
+                const sheet = sheetDims(payload, layout.container_id)
+                const candidate = host && alignFilledHosts(layout.placed_items, host, meta, space, {
+                    hostSource: payload.cutSources[host.file_slug], requestedSpace,
+                    small: partsById.get(String(meta.fill)), sheet,
+                }, alt.bias)
+                if (candidate) {
+                    const [bin_width, bin_height] = sheet
+                    alignedClearance = await verifySourceClearance(parts, payload.cutSources,
+                        [{ bin_width, bin_height, transforms: layoutTransforms(candidate, partsById) }],
+                        requestedSpace, null)
+                    if (alignedClearance) {
+                        layout.placed_items = candidate.placed_items
+                        // La vue finale peut lire l'une ou l'autre cote,
+                        // directement sur l'alternative ou sur la solution.
+                        for (const axis of ['strip_width', 'used_height']) {
+                            if (alt[axis] != null) alt[axis] = candidate[axis]
+                            if (alt.solution[axis] != null) alt.solution[axis] = candidate[axis]
+                        }
+                    }
+                }
+            }
             if (!selfContained && !alt.structural && finishKept !== 'spp' && !shapedJob
                 && ((payload?.problem || 'spp') !== 'spp' || layouts.length >= 2)) {
                 fillResidualBands(parts, layouts, space, payload, postPass)
@@ -2559,6 +2593,10 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
             }
             const report = markUnresolvedShapes(report0, reportShapes)
             applySpacingMargin(report, space - requestedSpace, requestedSpace, requestedEdge)
+            if (alignedClearance && report?.verify) {
+                report.verify.smallestGapMm = alignedClearance.smallestGapMm
+                report.verify.spacingOk = true
+            }
             const requiresSourceCheck = selfContained && alt.rawClearance
             // A global simplification allowance can understate the actual
             // gap. Recheck the same poses on the imported rings, retaining
