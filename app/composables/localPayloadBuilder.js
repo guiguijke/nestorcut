@@ -92,6 +92,7 @@ import { partMayFitSheet } from '~~/app/utils/partFit.js'
 import { certifyTemplateContours, TEMPLATE_EXTRA_SPACE_MM } from '~~/app/utils/templateContours.js'
 import { circleCoversRing, entityIndexOf } from '~~/app/utils/dxfEntities.js'
 import { EDGE_FIT_SLACK_MM } from '~~/app/utils/partSheetFit.js'
+import { diagnosticPoints, placementDiagnostic } from '~~/app/utils/placementDiagnostic.js'
 // Distance au bord : règle partagée (lecture, décalage moteur d = e − s).
 import { edgeShiftMm } from '~~/app/utils/spacingParams.js'
 // Remplissage maximum : proportion valable, borne d'aire (modules purs).
@@ -1018,9 +1019,10 @@ function edgeBoxBound(inputItems, sheets, margin) {
     for (const item of inputItems) {
         if (!((Number(item.count) || 0) > 0)) continue
         const rots = item.rotations?.length ? item.rotations : [0]
+        const points = diagnosticPoints(item)
         let best = -Infinity
         for (const angle of rots) {
-            const [w, h] = rotatedBBoxSize(item.coords, Number(angle) || 0)
+            const [w, h] = rotatedBBoxSize(points, Number(angle) || 0)
             for (const s of pool) {
                 best = Math.max(best, Math.min((Number(s.width) - w) / 2, (Number(s.height) - h) / 2))
             }
@@ -1034,7 +1036,9 @@ function edgeBoxBound(inputItems, sheets, margin) {
  * passe, arrondie PAR DÉFAUT au centième (`edgeBoxBound` y est exacte), un peu
  * SOUS l'ajustement exact que le moteur refuse (EDGE_FIT_SLACK_MM). */
 function maxEdgeForFit(inputItems, sheets, margin) {
-    return Math.max(0, floorCenti(edgeBoxBound(inputItems, sheets, margin) - EDGE_FIT_SLACK_MM))
+    // Une borne négative ne permet pas de conseiller zéro. L'anneau simplifié
+    // peut passer la garde à zéro alors que le contour de coupe dépasse.
+    return floorCenti(edgeBoxBound(inputItems, sheets, margin) - EDGE_FIT_SLACK_MM)
 }
 
 /** Le job se construit-il avec la distance au bord DEMANDÉE `e` ? Mêmes tôles
@@ -1633,7 +1637,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         if (!fits) {
             const [w, h] = ringBBoxSize(item.coords)
             // `shape` : la boîte passait, c'est le CONTOUR de la tôle importée qui refuse.
-            unplaceable.push({ name: item.file_slug, width: w, height: h, count: item.count, shape: boxFits })
+            unplaceable.push({ item, name: item.file_slug, width: w, height: h, count: item.count, shape: boxFits })
         }
     }
     // Distance au bord plus grande que l'espacement : une pièce qui tenait sur la
@@ -1641,13 +1645,17 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     // à CETTE distance au bord — le refus le dit, avec la valeur qui passerait.
     // Une pièce trop grande même sans distance au bord garde le refus d'avant
     // (c'est elle qu'il faut changer d'abord).
-    if (unplaceable.length && edgeShift > 0) {
-        const failing = inputItems.filter((item) => !itemFitsSheets(item.coords, item.rotations, engineSheets, space).fits)
-        if (failing.every((item) => itemFitsSheets(item.coords, item.rotations, sheets, space).fits)) {
-            throw edgeRefusal('edge_too_large', await edgeTooLargeDetail(edgeCtx, requestedEdge))
-        }
-    }
     if (unplaceable.length) {
+        const firstOffender = unplaceable[0]
+        const { item } = firstOffender
+        const diagnostic = placementDiagnostic(item, itemMap[item.id], sheets, {
+            space: requestedSpace, edge: requestedEdge ?? requestedSpace, margin: curveMargin0,
+        }, rotatedBBoxSize)
+        if (edgeShift > 0 && unplaceable.every(({ item }) => itemFitsSheets(item.coords, item.rotations, sheets, space).fits)) {
+            const err = edgeRefusal('edge_too_large', await edgeTooLargeDetail(edgeCtx, requestedEdge))
+            err.__diagnostic = diagnostic
+            throw err
+        }
         const details = unplaceable
             .slice(0, 5)
             .map((p) => `'${p.name}' (${pyFixed0(p.width)}x${pyFixed0(p.height)}mm, x${p.count})`)
@@ -1667,7 +1675,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         // générique « arrêté de façon inattendue ». Le nom RÉEL du fichier
         // voyage avec l'erreur (le slug est opaque) : `unplaceable[].name`
         // porte le slug, la correspondance se fait sur l'entrée `files`.
-        const firstOffender = unplaceable[0]
+        tooLargeErr.__diagnostic = diagnostic
         tooLargeErr.__tooLarge = {
             slug: firstOffender.name,
             name: (files || []).find((f) => f.slug === firstOffender.name)?.name || firstOffender.name,
@@ -2338,7 +2346,23 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         seed,
         itemMap,
         ringHulls,
+        // Référence locale, hors payload, graine et message au Worker.
+        // Quantités illimitées résolues et dimensions des contours relus.
+        placementSheets: sheets,
     }
+}
+
+/** Après un item_unplaceable, la cible a déjà été remappée vers le fichier
+ * d'origine. Ne jamais utiliser un id réduit pour indexer payload.parts. */
+export function diagnoseUnplaced(target, itemMap, payload, sheets) {
+    const entry = itemMap?.find(e => e.slug === target.slug && e.part === target.part)
+    if (!entry || !sheets) return null
+    const item = payload.parts?.find(p => p.id === entry.id)
+    const space = payload.requestedSpace
+    return placementDiagnostic(item, target, sheets, {
+        space, edge: payload.requestedEdge ?? space,
+        margin: (payload.engineConfig.min_item_separation ?? 0) - space,
+    }, rotatedBBoxSize)
 }
 
 /** Pose `ringHull` sur les pièces simples d'un payload (additif, projet « Cet

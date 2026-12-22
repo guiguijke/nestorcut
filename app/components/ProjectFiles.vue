@@ -34,6 +34,8 @@
             >
                 <FileGroup
                     v-if="entry.group"
+                    :id="'project-file-' + entry.file.slug"
+                    tabindex="-1"
                     :items="entry.group"
                     :drawing-name="entry.group[0].file.sheetcamDrawingName || entry.group[0].file.name"
                     :job-name="entry.group[0].file.sheetcamJobName"
@@ -44,6 +46,8 @@
                 <template v-else>
                     <FileDone
                         :file="entry.file"
+                        :id="'project-file-' + entry.file.slug"
+                        tabindex="-1"
                         :fileIndex="entry.index"
                         :canEdit="!readonly && !entry.file.expired"
                         :showReason="entry.file.slug === reasonSlug"
@@ -182,6 +186,16 @@ const groupedFiles = computed(() => {
     return out
 })
 
+// Les sections du même dessin SheetCam peuvent partager une seule carte.
+function revealFile(slug) {
+    const entry = groupedFiles.value.find(e => e.file.slug === slug || e.group?.some(m => m.file.slug === slug))
+    if (!entry) return
+    const card = document.getElementById('project-file-' + entry.file.slug)
+    card?.focus({ preventScroll: true })
+    card?.scrollIntoView({ block: 'center' })
+}
+defineExpose({ revealFile })
+
 // La raison de la case grisée se lit sur UNE carte qui rend vraiment la case.
 const reasonSlug = computed(() => maxFillReasonSlug(groupedFiles.value, { canEdit: !props.readonly }))
 
@@ -240,6 +254,10 @@ const openModal = (file) => {
 </script>
 
 <style lang="scss" scoped>
+.files__item:focus {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
 .files {
     display: flex;
     flex-direction: column;

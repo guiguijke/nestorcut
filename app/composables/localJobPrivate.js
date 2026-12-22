@@ -530,7 +530,7 @@ async function buildClientPayload(meta) {
         })
         sources[f.slug] = new Uint8Array(record.dxfBytes)
     }
-    const { payload, cutSources, itemMap, ringHulls } = await buildLocalPayload(
+    const { payload, cutSources, itemMap, ringHulls, placementSheets } = await buildLocalPayload(
         { files, params: meta.params, profile: meta.localConfig, sources },
         {
             importTemplateGeometry: async (bytes, tolerance) => (await import('./geometryClient')).geoImportFile(bytes, tolerance),
@@ -563,7 +563,7 @@ async function buildClientPayload(meta) {
     // gardés dans le record du navigateur, le slug opaque n'a aucun sens pour
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
-    return { payload, cutSources, sources, itemMap, fileNames, ...(sheetcam ? { sheetcam } : {}) }
+    return { payload, cutSources, sources, itemMap, placementSheets, fileNames, ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -647,6 +647,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // serveur), elle vient du document job via le registre — sans elle, un
     // refus de géométrie retomberait sur le message générique.
     let itemMap = seedItemMap || null
+    let placementSheets = null
     // Lot J4 : de quoi reecrire un `.job` SheetCam a la fin du solve. Reste
     // `null` pour tout projet ordinaire — le chemin est alors inchange.
     let sheetcamContext = null
@@ -660,6 +661,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             sources = built.sources
             localCutSources = built.cutSources
             itemMap = built.itemMap
+            placementSheets = built.placementSheets
             sheetcamContext = built.sheetcam || null
             fileNames = built.fileNames || null
         } catch (e) {
@@ -695,9 +697,9 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 method: 'POST',
                 body: {
                     error: errorCode,
-                    // Le code seul ne dit rien d'un « payload_build » : le
-                    // message réel de l'exception part avec (borné serveur).
-                    detail: String(e?.message || e || '').slice(0, 300),
+                    // Les refus nommés peuvent inclure des cotes et des slugs
+                    // dans leur message. Seul leur code sort du navigateur.
+                    ...(errorCode === 'payload_build' ? { detail: String(e?.message || e || '').slice(0, 300) } : {}),
                     ...(isCapacity && e.__unfit ? { unfit: e.__unfit } : {}),
                 },
             }).catch(() => {})
@@ -706,6 +708,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 error: errorCode,
                 unfit: isCapacity ? e.__unfit : undefined,
                 ...(tooLarge ? { tooLarge } : {}),
+                ...(e?.__diagnostic ? { diagnostic: e.__diagnostic } : {}),
                 ...(spacingTooLarge ? { spacingTooLarge } : {}),
                 ...(edgeDetail ? { edgeDetail } : {}),
             }
@@ -840,9 +843,17 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 ...(geom ? { geom } : {}),
             },
         })
+        // Le diagnostic reste dans le registre local. Le remboursement ne
+        // dépend jamais de sa disponibilité.
+        let diagnostic = null
+        if (unplaceable && placementSheets) {
+            const { diagnoseUnplaced } = await import('./localPayloadBuilder')
+            diagnostic = diagnoseUnplaced(unplaceable, itemMap, payload, placementSheets)
+        }
         return {
             ok: false,
             error: code || outcome.error,
+            ...(diagnostic ? { diagnostic } : {}),
             memory: outcome.memory,
             unfit,
             geom,

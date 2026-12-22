@@ -174,6 +174,7 @@ async function launch(jobSlug, projectSlug, itemMap) {
         // Lot E0 : { slug, part } de la pièce dont le moteur a refusé la
         // géométrie — scalaires, gardés comme `unfit` après éviction.
         job.geom = res?.ok ? null : (res?.geom || null)
+        job.diagnostic = res?.ok ? null : (res?.diagnostic || null)
         // Lot A1 (audit P3-4/P3-6d) : paramètres des refus ACTIONNABLES du
         // builder — { slug, name, width, height } pour une pièce/bloc trop
         // grand pour toute tôle, chiffres de la bande pour un espacement
@@ -245,6 +246,7 @@ export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
         existing.zone = null
         existing.error = null
         existing.unfit = null
+        existing.diagnostic = null
         existing.ok = null
         existing.finishedAt = null
         existing.startedAt = Date.now()

@@ -68,6 +68,7 @@
             {{ t('nest.error.maxSheets', { n: fmtNumber(MAX_SHEETS_PER_JOB, 0) }) }}
         </div>
         <ProjectFiles
+            ref="projectFilesEl"
             :projectFiles="projectFiles"
             :readonly="isDemo || serverArchive"
             :local="isLocalProject"
@@ -205,7 +206,7 @@
                     {{ liveCancelling ? t('results.cancelling') : t('results.cancel') }}
                 </button>
             </div>
-            <aside v-if="!serverArchive" class="atelier__params">
+            <aside v-if="!serverArchive" ref="settingsEl" tabindex="-1" class="atelier__params">
                 <MainSettings />
                 <div v-if="capacityPanel" ref="capacityPanelEl">
                 <CapacityPanel
@@ -222,7 +223,16 @@
              capacité est affiché, le bandeau rouge sous la scène se tait
              (la mention de remboursement vit dans le panneau). -->
         <div v-if="jobErrorText && !capacityPanel" ref="jobErrorEl" class="content__error" data-testid="job-error">
-            {{ jobErrorText }}
+            <PlacementDiagnostic
+                v-if="placementFailure"
+                :diagnostic="placementFailure.diagnostic"
+                :file-name="placementFailure.fileName"
+                :edge-limit="placementFailure.edgeLimit"
+                :demo="isDemo"
+                @reveal="projectFilesEl?.revealFile(placementFailure.diagnostic.slug)"
+                @settings="revealSettings"
+            />
+            <template v-else>{{ jobErrorText }}</template>
         </div>
         <div v-if="isDemo && !serverArchive && demoQuotaReached && !demoUnlimited" class="content__error">
             {{ t('demo.quotaEmpty') }}
@@ -457,6 +467,12 @@ const localLive = computed(() => {
 // is 8 screens tall on the demo) and the failure banner sits right under it:
 // useJobScroll brings each of them into view, once per job.
 const liveSection = ref(null);
+const projectFilesEl = ref(null);
+const settingsEl = ref(null);
+function revealSettings() {
+    settingsEl.value?.focus({ preventScroll: true })
+    settingsEl.value?.scrollIntoView({ block: 'start' })
+}
 const jobErrorEl = ref(null);
 const nestRefusalEl = ref(null);
 const importErrorEl = ref(null);
@@ -526,10 +542,21 @@ const localErrorText = computed(() => localModeCtl.mapError(localComputeError.va
 }));
 // Bandeau d'échec : le registre local quand il connaît le job (il nomme la
 // pièce), sinon le flux serveur : job du worker, ou job local après rechargement.
+// Une correction invalide aussi le message simple du même calcul. Le flux
+// serveur peut encore répéter le refus après l'édition de la commande.
+const diagnosticAttempt = ref(null)
+const stalePlacementSlug = computed(() => {
+    const attempt = diagnosticAttempt.value
+    if (!attempt || serverArchive.value) return null
+    const p = progressFor(pageSlug.value)
+    if (p?.phase !== 'error' || !p.diagnostic) return null
+    return attempt.edited || p.slug === attempt.previous ? p.slug : null
+})
 const jobErrorText = computed(() => {
+    const stale = stalePlacementSlug.value
     return jobErrorBannerText({
-        localErrorText: localComputeError.value ? localErrorText.value : '',
-        serverJob: unref(serverJob),
+        localErrorText: localComputeError.value && !stale ? localErrorText.value : '',
+        serverJob: stale && stale === serverJob.value?.slug ? null : unref(serverJob),
         t,
         mapLocalError: (code, params) => localModeCtl.mapError(code, { localOnly: unref(isLocalProject), params: params || null }),
         files: projectFiles.value,
@@ -1424,8 +1451,33 @@ const addFiles = (files) => {
     actions.addFiles(files, unref(slug))
 }
 
+// Les mesures portent sur la demande lancée ici, jamais sur une ancienne
+// erreur du registre ni sur une commande modifiée pendant le calcul.
+watch(pageSlug, () => { diagnosticAttempt.value = null })
+watch([
+    () => filesGetters.requestBody, () => filesGetters.shapeRevision,
+    () => projectFiles.value.map(f => f.parts),
+], () => {
+    if (diagnosticAttempt.value) diagnosticAttempt.value.edited = true
+})
+
+const placementFailure = computed(() => {
+    if (!diagnosticAttempt.value || stalePlacementSlug.value || serverArchive.value || nestBusy.value || nestSubmitError.value) return null
+    const progress = progressFor(pageSlug.value)
+    if (progress?.phase !== 'error' || !progress.diagnostic) return null
+    const diagnostic = progress.diagnostic
+    const file = projectFiles.value.find(f => f.slug === diagnostic.slug)
+    if (!file || file.expired) return null
+    return {
+        diagnostic,
+        fileName: file.name || file.fileName,
+        edgeLimit: progress.error === 'edge_too_large' ? progress.edgeDetail?.maxEdgeMm : null,
+    }
+})
+
 const startsNest = () => {
     if (btnIsDisable.value) return;
+    diagnosticAttempt.value = { previous: progressFor(pageSlug.value)?.slug, edited: false }
     nest(unref(slug));
 }
 </script>
