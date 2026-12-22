@@ -2,6 +2,8 @@
 //! works in f32, including centering and undoing the centering. Keep the
 //! original JSON coordinates in f64 for the final test. Only translations
 //! change, and every trial is rounded to the actual f32 wire type first.
+mod tiling;
+
 use crate::config::EngineConfig;
 use crate::merge::SpRun;
 use serde::{Deserialize, Serialize};

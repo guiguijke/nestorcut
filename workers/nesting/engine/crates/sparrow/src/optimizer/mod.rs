@@ -81,11 +81,11 @@ fn configure_candidates(
     (1, false)
 }
 
-/// A candidate is a separate ordering of the same moves. It does not own a thread.
-fn serial_candidates(
+// A candidate is a separate ordering of the same moves. It does not own a thread.
+fn serial_candidate_count(
     instance: &SPInstance,
-    exploration: &mut ExplorationConfig,
-    compression: &mut CompressionConfig,
+    exploration: &ExplorationConfig,
+    compression: &CompressionConfig,
 ) -> usize {
     if exploration.separator_config.n_workers != 1
         || compression.separator_config.n_workers != 1
@@ -105,6 +105,31 @@ fn serial_candidates(
     if affordable == 0 {
         return 1;
     }
+    if large && affordable >= 2 { 3 } else { 2 }
+}
+
+/// Whether a timed standalone strip search uses multiple edge-guided starts.
+/// The caller checks that the search is time-bounded and starts from scratch.
+pub fn uses_repeated_bar_search(
+    instance: &SPInstance,
+    expl_config: &ExplorationConfig,
+    cmpr_config: &CompressionConfig,
+) -> bool {
+    serial_candidate_count(instance, expl_config, cmpr_config) == 3
+        && lbf::has_repeated_long_bars(instance)
+}
+
+fn serial_candidates(
+    instance: &SPInstance,
+    exploration: &mut ExplorationConfig,
+    compression: &mut CompressionConfig,
+) -> usize {
+    let count = serial_candidate_count(instance, exploration, compression);
+    if count == 1 {
+        return count;
+    }
+    let n = item_count(instance);
+    let large = n >= 64 && n < 4 * instance.items.len();
     let samples = SampleConfig {
         n_container_samples: if large { 16 } else { 20 },
         n_focussed_samples: if large { 10 } else { 12 },
@@ -117,13 +142,45 @@ fn serial_candidates(
             limit_stagnation(sep);
         }
     }
-    if large && affordable >= 2 { 3 } else { 2 }
+    count
 }
 
 // Consume the entire separator so its trackers, workers and local pool are
 // released before allocating their counterparts for compression.
 fn into_problem(separator: Separator) -> SPProblem {
     separator.prob
+}
+
+// Keep the separator's random stream independent of the number of starts.
+// Charge construction to exploration and estimate the cost of the next
+// attempt before spending more than a sixth of that budget on starts.
+fn construct_mixed_series(
+    instance: SPInstance,
+    mut rng: Xoshiro256PlusPlus,
+    budget: &mut Duration,
+) -> anyhow::Result<SPProblem> {
+    let start = jagua_rs::Instant::now();
+    let samples = SampleConfig {
+        n_container_samples: 240,
+        n_focussed_samples: 2048,
+        ..LBF_SAMPLE_CONFIG
+    };
+    let mut best = LBFBuilder::new(instance, rng.clone(), samples)?.construct()?;
+    let first_cost = start.elapsed();
+    for _ in 1..3 {
+        if start.elapsed().saturating_add(first_cost) > *budget / 6 {
+            break;
+        }
+        let next = Xoshiro256PlusPlus::seed_from_u64(rng.next_u64());
+        let trial = LBFBuilder::new(best.instance.clone(), next, samples)?;
+        if let Ok(other) = trial.construct()
+            && other.prob.strip_width() < best.prob.strip_width()
+        {
+            best = other;
+        }
+    }
+    *budget = budget.saturating_sub(start.elapsed());
+    Ok(best.prob)
 }
 
 /// Only standalone, time-bounded strip searches opt into candidate tuning.
@@ -145,14 +202,14 @@ pub fn optimize_with_policy(
     } else {
         (1, false)
     };
-    let (expl_config, cmpr_config) = (&exploration, &compression);
 
     // First build an initial solution if none is provided
     let start_prob = match initial_solution {
-        None => {
-            let builder = LBFBuilder::new(instance, next_rng(), LBF_SAMPLE_CONFIG)?.construct()?;
-            builder.prob
+        // When long bars repeat, random draws miss the narrow lanes they leave.
+        None if timed_spp && uses_repeated_bar_search(&instance, expl_config, cmpr_config) => {
+            construct_mixed_series(instance, next_rng(), &mut exploration.time_limit)?
         }
+        None => LBFBuilder::new(instance, next_rng(), LBF_SAMPLE_CONFIG)?.construct()?.prob,
         Some(init_sol) => {
             info!("[OPT] warm starting from provided initial solution");
             let mut prob = jagua_rs::probs::spp::entities::SPProblem::new(instance)?;
@@ -162,6 +219,7 @@ pub fn optimize_with_policy(
     };
 
     // Begin by executing the exploration phase
+    let (expl_config, cmpr_config) = (&exploration, &compression);
     sol_listener.report_phase(OptimizationPhase::Exploration);
     terminator.new_timeout(expl_config.time_limit);
     let mut expl_separator = Separator::new(start_prob, next_rng(), expl_config.separator_config);
@@ -250,6 +308,68 @@ mod tests {
         })).unwrap();
         let importer = Importer::new(DEFAULT_SPARROW_CONFIG.cde_config, None, None);
         import_instance(&importer, &input).unwrap()
+    }
+
+    #[test]
+    fn edge_starts_fit_repeated_bars_without_uniform_draws() {
+        let input = serde_json::from_value(serde_json::json!({
+            "name": "slats", "strip_height": 100,
+            "items": [
+                {"id": 0, "demand": 5, "orientation": {"rotation":{"mode":"discrete","angles":[0,90]}},
+                 "shape": {"type":"simple_polygon","data":[[0,0],[62,0],[62,4],[0,4]]}},
+                {"id": 1, "demand": 2, "orientation": {"rotation":{"mode":"discrete","angles":[0]}},
+                 "shape": {"type":"simple_polygon","data":[[0,0],[12,0],[12,12],[0,12]]}}
+            ]
+        })).unwrap();
+        let importer = Importer::new(DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let mut instance = import_instance(&importer, &input).unwrap();
+        assert!(lbf::has_repeated_long_bars(&instance));
+        let samples = SampleConfig {
+            n_container_samples: 0,
+            n_focussed_samples: 32,
+            ..LBF_SAMPLE_CONFIG
+        };
+        let builder = LBFBuilder::new(instance.clone(), Xoshiro256PlusPlus::seed_from_u64(2), samples)
+            .unwrap().construct().unwrap();
+        assert_eq!(builder.prob.n_placed_items(), 7);
+        assert!(builder.prob.layout().is_collision_free());
+        // The bars must be upright and share the width with the small squares.
+        assert!(builder.prob.strip_width() < 21.0);
+        // The budget decision and construction must agree on mixed series.
+        // Only quantity, orientation and dimensions are read by this check.
+        let mut cfg = DEFAULT_SPARROW_CONFIG;
+        cfg.expl_cfg.separator_config.n_workers = 1;
+        cfg.cmpr_cfg.separator_config.n_workers = 1;
+        let eligible = |s: &SPInstance, c: &SparrowConfig| {
+            uses_repeated_bar_search(s, &c.expl_cfg, &c.cmpr_cfg)
+        };
+        assert!(!eligible(&instance, &cfg));
+        let mut large = instance.clone();
+        large.items.resize(32, instance.items[1].clone());
+        assert!(eligible(&large, &cfg));
+        cfg.cmpr_cfg.separator_config.n_workers = 2;
+        assert!(!eligible(&large, &cfg));
+        instance.items[0].1 = 1;
+        assert!(!lbf::has_repeated_long_bars(&instance));
+        instance.items[0].1 = 5;
+        instance.base_strip.fixed_height = 200.0;
+        assert!(!lbf::has_repeated_long_bars(&instance));
+        assert!(!lbf::has_repeated_long_bars(&series()));
+    }
+
+    #[test]
+    fn extra_starts_preserve_the_first_fit_and_debit_exploration() {
+        let rng = Xoshiro256PlusPlus::seed_from_u64(7);
+        let mut no_time = Duration::ZERO;
+        let first = construct_mixed_series(series(), rng.clone(), &mut no_time).unwrap();
+        assert_eq!(no_time, Duration::ZERO);
+        let initial = Duration::from_secs(5);
+        let mut remaining = initial;
+        let best = construct_mixed_series(series(), rng, &mut remaining).unwrap();
+        assert!(remaining < initial);
+        assert!(best.strip_width() <= first.strip_width());
+        assert!(best.layout().is_collision_free());
+        assert_eq!(best.n_placed_items(), first.n_placed_items());
     }
 
     #[test]

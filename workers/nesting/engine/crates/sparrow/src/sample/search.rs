@@ -17,10 +17,26 @@ pub struct SampleConfig {
 }
 
 /// Algorithm 6 and Figure 7 from https://doi.org/10.48550/arXiv.2509.13329
-pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut evaluator: impl SampleEvaluator, sample_config: SampleConfig, rng: &mut impl Rng) -> (Option<(DTransformation, SampleEval)>, usize) {
+pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, evaluator: impl SampleEvaluator, sample_config: SampleConfig, rng: &mut impl Rng) -> (Option<(DTransformation, SampleEval)>, usize) {
+    search_placement_seeded(l, item, ref_pk, evaluator, sample_config, rng, &[])
+}
+
+pub(crate) fn search_placement_seeded(
+    l: &Layout,
+    item: &Item,
+    ref_pk: Option<PItemKey>,
+    mut evaluator: impl SampleEvaluator,
+    sample_config: SampleConfig,
+    rng: &mut impl Rng,
+    seeds: &[DTransformation],
+) -> (Option<(DTransformation, SampleEval)>, usize) {
     let item_min_dim = f32::min(item.shape_cd().bbox().width(), item.shape_cd().bbox().height());
 
     let mut best_samples = BestSamples::new(sample_config.n_coord_descents, item_min_dim * UNIQUE_SAMPLE_THRESHOLD);
+    for &dt in seeds {
+        let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+        best_samples.report(dt, eval);
+    }
 
     //Create the two uniform samplers, one focussed around the reference placement, one for the whole container
     let focussed_sampler = match ref_pk {

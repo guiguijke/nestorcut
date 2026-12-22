@@ -90,3 +90,14 @@ chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6 et 1
     réservé aux commandes de moins de quatre exemplaires par type en moyenne.
     Les séries plus répétitives gardent deux descentes locales par candidat.
     Le plafond de mémoire reste prioritaire.
+    Pour les séries chronométrées à trois candidats avec de longues barres
+    répétées, LBF amorce des placements sur les bords des boîtes englobantes
+    des pièces voisines et applique les contrôles de collision habituels.
+    Si le budget d’exploration le permet, Sparrow construit jusqu’à trois
+    plans initiaux et conserve celui qui occupe la bande la plus courte.
+14. Dans `src/geometry/fail_fast/pole.rs`, les recherches de pôles successives
+    sur une même pièce réutilisent les distances déjà calculées. Chaque
+    cellule reprend le calcul avec les cercles ajoutés depuis sa dernière
+    visite, dans l’ordre initial. Au-delà de 16 384 cellules, le moteur
+    libère le cache et reprend la recherche d’origine.
+    Test `cached_poles_match_fresh_search_bit_for_bit`.

@@ -18,6 +18,7 @@ use log::debug;
 pub fn generate_surrogate_poles(shape: &SPolygon, n_pole_limits: &[(usize, f32)]) -> Vec<Circle> {
     let mut all_poles = vec![shape.poi];
     let mut total_pole_area = shape.poi.area();
+    let mut tree = PoleTree::default();
 
     //Generate the poles until one of the pole number / coverage limits is reached
     loop {
@@ -39,7 +40,7 @@ pub fn generate_surrogate_poles(shape: &SPolygon, n_pole_limits: &[(usize, f32)]
 
         //Unlike the pole of inaccessibility, these poles are optional: they are only searched at the default depth,
         //because searching deeper for each of them is very slow in thin shapes.
-        let Some(next) = search_pole(shape, &all_poles, POI_TREE_DEPTHS[0]) else {
+        let Some(next) = tree.next(shape, &all_poles) else {
             //in a thin shape, the search can run out of room for poles before the limits are reached
             debug!("[POLE] no further pole found after {}", all_poles.len());
             break;
@@ -78,6 +79,95 @@ pub fn compute_pole(shape: &SPolygon, poles: &[Circle]) -> Result<Circle> {
 /// Each level halves the size of the nodes, the root being the square around the shape's bounding box.
 /// Beyond about 24 levels, `f32` cannot represent the nodes' midpoints anymore.
 const POI_TREE_DEPTHS: [usize; 4] = [10, 14, 18, 22];
+
+// Local to one polygon and an append-only sequence of poles. Keep the
+// breadth-first visit order, including ties. Only the distances to newly
+// appended circles can change at an already visited cell.
+#[derive(Default)]
+struct PoleTree {
+    nodes: Vec<CachedNode>,
+    queue: VecDeque<usize>,
+    full: bool,
+}
+
+struct CachedNode {
+    node: POINode,
+    seen: usize,
+    children: usize, // index of first child, or zero for an unexpanded cell
+}
+
+impl CachedNode {
+    fn new(node: POINode, seen: usize) -> Self {
+        Self {
+            node,
+            seen,
+            children: 0,
+        }
+    }
+
+    fn update(&mut self, poles: &[Circle]) {
+        let center = self.node.bbox.centroid();
+        // The signed clearance records membership even on the boundary
+        // (+0 versus -0). Append to the original minimum in the same order.
+        let mut inside = self.node.distance.is_sign_positive();
+        let mut distance = self.node.distance.abs();
+        for pole in &poles[self.seen..] {
+            inside = inside && !pole.collides_with(&center);
+            distance = distance.min(pole.separation_distance(&center).1);
+        }
+        self.node.distance = if inside { distance } else { -distance };
+        self.seen = poles.len();
+    }
+}
+
+impl PoleTree {
+    const LIMIT: usize = 16_384;
+
+    fn next(&mut self, shape: &SPolygon, poles: &[Circle]) -> Option<Circle> {
+        let depth = POI_TREE_DEPTHS[0];
+        if self.full {
+            return search_pole(shape, poles, depth);
+        }
+        if self.nodes.is_empty() {
+            let root = POINode::new(shape.bbox.inflate_to_square(), depth, shape, poles);
+            self.nodes.push(CachedNode::new(root, poles.len()));
+        }
+        self.queue.push_back(0);
+        let mut best = None;
+        let mut radius = 0.0;
+        while let Some(index) = self.queue.pop_front() {
+            let entry = &mut self.nodes[index];
+            entry.update(poles);
+            let node = &entry.node;
+            if node.distance > radius {
+                radius = node.distance;
+                best = Some(Circle::try_new(node.bbox.centroid(), radius).unwrap());
+            }
+            if node.distance_upperbound() > radius {
+                let mut first = entry.children;
+                if first == 0 {
+                    let Some(children) = node.split(shape, poles) else {
+                        continue;
+                    };
+                    first = self.nodes.len();
+                    if first + 4 > Self::LIMIT {
+                        // Drop the cache and repeat this step without it.
+                        *self = Self {
+                            full: true,
+                            ..Self::default()
+                        };
+                        return search_pole(shape, poles, depth);
+                    }
+                    self.nodes[index].children = first;
+                    self.nodes
+                        .extend(children.map(|n| CachedNode::new(n, poles.len())));
+                }
+                self.queue.extend(first..first + 4);
+            }
+        }
+        best
+    }
+}
 
 fn search_pole(shape: &SPolygon, poles: &[Circle], depth: usize) -> Option<Circle> {
     let square_bbox = shape.bbox.inflate_to_square();
@@ -166,5 +256,42 @@ impl POINode {
 
     fn distance_upperbound(&self) -> f32 {
         self.radius + self.distance
+    }
+}
+
+#[test]
+fn cached_poles_match_fresh_search_bit_for_bit() {
+    // Symmetric ties, a slender strip and a re-entrant corner.
+    for vertices in [
+        vec![(0., 0.), (40., 0.), (40., 40.), (0., 40.)],
+        vec![(0., 0.), (810., 0.), (810., 10.), (0., 10.)],
+        vec![
+            (0., 0.),
+            (94., 0.),
+            (94., 12.),
+            (13., 7.),
+            (7., 60.),
+            (0., 60.),
+        ],
+    ] {
+        let shape =
+            SPolygon::new(vertices.into_iter().map(|(x, y)| Point(x, y)).collect()).unwrap();
+        let bits = |c: Circle| {
+            [
+                c.center.0.to_bits(),
+                c.center.1.to_bits(),
+                c.radius.to_bits(),
+            ]
+        };
+        let mut poles = vec![shape.poi];
+        let mut tree = PoleTree::default();
+        for _ in 1..64 {
+            let expected = search_pole(&shape, &poles, POI_TREE_DEPTHS[0]);
+            let cached = tree.next(&shape, &poles);
+            assert_eq!(cached.map(bits), expected.map(bits));
+            let Some(pole) = cached else { break };
+            poles.push(pole);
+        }
+        assert!(!tree.full);
     }
 }

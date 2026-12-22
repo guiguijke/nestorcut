@@ -410,6 +410,8 @@ pub(crate) fn run_spp_with_source(
         }
     };
 
+    let import_elapsed = started.elapsed();
+
     // Lot E2 : les items dont le gonflement a pris le repli — des pièces
     // dont des traits sont plus fins que l'espacement demandé. Le moteur les
     // livre quand même (c'est tout le lot E0) ; l'utilisateur doit pouvoir
@@ -435,6 +437,17 @@ pub(crate) fn run_spp_with_source(
     };
     let budget = if det_mode {
         Duration::from_secs(24 * 3600)
+    } else if sparrow_config.timed_spp
+        && config.max_strip_width.is_none()
+        && sparrow::optimizer::uses_repeated_bar_search(
+            &instance,
+            &sparrow_config.sparrow.expl_cfg,
+            &sparrow_config.sparrow.cmpr_cfg,
+        )
+    {
+        // Charge import once on these single-phase strips. Sparrow accounts
+        // for its own initial construction inside the remaining budget.
+        Duration::from_secs(config.time_budget_sec).saturating_sub(import_elapsed)
     } else {
         Duration::from_secs(config.time_budget_sec)
     };
@@ -453,6 +466,26 @@ pub(crate) fn run_spp_with_source(
     ));
 
     let max_width = config.max_strip_width;
+    if standalone_spp && !det_mode
+        && let Some(source) = source
+        && let Some(run) = source.exact_tiling(&source_instance, config)
+        && let Some(merged) = merge_sp_runs(
+            &source_instance, &[run], SpMergeMode::Flat, max_width, config.n_alternatives,
+        )
+    {
+        // The verified tiling attains the area bound for this objective.
+        sink(&format!(
+            "{{\"type\":\"done\",\"best_strip_width\":{:.3},\"density\":{:.4},\"alternatives\":{},\"elapsed_sec\":{},\"spacing_violations\":[],\"mouth_guard\":{}}}",
+            merged.best_strip_width,
+            merged.best_density,
+            merged.output.alternatives.len(),
+            started.elapsed().as_secs(),
+            crate::mouth_guard::MouthStats::default().as_json()
+        ));
+        let mut out = merged.output;
+        out.thin_items = thin_items;
+        return Ok(out);
+    }
     // P5: an explicit phase1_ratio (retry_overshoot 0.98) keeps the historical
     // split. Default = give phase 1 the full envelope; phase 2 starts at the
     // phase-1 plateau and inherits the leftover wall time.

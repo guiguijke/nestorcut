@@ -1,7 +1,11 @@
 use crate::eval::lbf_evaluator::LBFEvaluator;
 use crate::eval::sample_eval::SampleEval;
-use crate::sample::search::{search_placement, SampleConfig};
+use crate::sample::search::{search_placement_seeded, SampleConfig};
 use itertools::Itertools;
+use jagua_rs::entities::{Item, Layout};
+use jagua_rs::geometry::geo_enums::RotationRange;
+use jagua_rs::geometry::geo_traits::TransformableFrom;
+use jagua_rs::geometry::{DTransformation, Transformation};
 use jagua_rs::probs::spp::entities::{SPInstance, SPPlacement, SPProblem};
 use jagua_rs::Instant;
 use log::debug;
@@ -121,7 +125,12 @@ impl LBFBuilder {
         let item = self.instance.item(item_idx);
         let evaluator = LBFEvaluator::new(layout, item);
 
-        let (best_sample, _) = search_placement(layout, item, None, evaluator, self.sample_config, &mut self.rng);
+        // A new part has no reference placement. Focus on the exposed edges
+        // of neighbours instead, leaving the uniform draws for concavities.
+        let seeds = edge_samples(layout, item, self.sample_config.n_focussed_samples);
+        let (best_sample, _) = search_placement_seeded(
+            layout, item, None, evaluator, self.sample_config, &mut self.rng, &seeds,
+        );
 
         match best_sample {
             Some((d_transf, SampleEval::Clear { .. })) => {
@@ -130,4 +139,60 @@ impl LBFBuilder {
             _ => None
         }
     }
+}
+
+fn slender_bar(item: &Item) -> bool {
+    let b = item.shape_cd().bbox();
+    b.width().min(b.height()) * 8.0 < b.width().max(b.height())
+}
+
+pub(super) fn has_repeated_long_bars(instance: &SPInstance) -> bool {
+    instance.items.iter().any(|(item, qty)| {
+        let b = item.shape_cd().bbox();
+        *qty > 1 && slender_bar(item) && b.width().max(b.height()) > instance.base_strip.fixed_height * 0.5
+    })
+}
+
+// Bounding boxes only suggest poses. The regular LBF collision checks and
+// coordinate descent still apply to every selected pose.
+fn edge_samples(layout: &Layout, item: &Item, limit: usize) -> Vec<DTransformation> {
+    let mut seeds = Vec::new();
+    if limit == 0 {
+        return seeds;
+    }
+    let angles = match item.allowed_orientations().rotations() {
+        RotationRange::None => &[0.0][..],
+        RotationRange::Discrete(rotations) => rotations.as_slice(),
+        RotationRange::Continuous => return seeds,
+    };
+    let bounds = layout.container().outer_cd().bbox();
+    let mut shape = item.shape_cd().as_ref().clone();
+    let slender = slender_bar(item);
+    // Give each orientation a share, even when there are many neighbours.
+    let per_angle = limit / angles.len().max(1);
+    let stride = layout.placed_items().len().saturating_mul(if slender { 3 } else { 2 })
+        .div_ceil(per_angle.saturating_sub(1).max(1)).max(1);
+    const EPS_MM: f32 = 0.01;
+    for &angle in angles {
+        if seeds.len() == limit {
+            break;
+        }
+        let bbox = shape.transform_from(item.shape_cd(), &Transformation::from_rotation(angle)).bbox();
+        let mut add = |x: f32, y: f32| {
+            if seeds.len() < limit && x + bbox.width() < bounds.x_max && y + bbox.height() < bounds.y_max {
+                seeds.push(DTransformation::new(angle, (x - bbox.x_min, y - bbox.y_min)));
+            }
+        };
+        add(bounds.x_min + EPS_MM, bounds.y_min + EPS_MM);
+        for neighbour in layout.placed_items().values().step_by(stride) {
+            let r = neighbour.shape().bbox();
+            add(r.x_max + EPS_MM, r.y_min);
+            add(r.x_min, r.y_max + EPS_MM);
+            // A long bar often needs the full height of the strip.
+            if slender {
+                add(r.x_max + EPS_MM, bounds.y_min + EPS_MM);
+            }
+        }
+    }
+    seeds
 }
