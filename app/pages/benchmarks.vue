@@ -6,10 +6,9 @@
         <!-- Conditions datées : machine + version exacte des chiffres. -->
         <p class="bench__meta">
             {{ t('bench.conditions') }} :
-            {{ field(BENCHMARKS.meta.machine) }} —
-            {{ t('bench.dockerImages') }}
-            <code>{{ BENCHMARKS.meta.version }}</code>,
-            {{ BENCHMARKS.meta.runDate }}.
+            {{ BENCHMARKS.meta.browser }} · {{ BENCHMARKS.meta.cpu }} · {{ BENCHMARKS.meta.runDate }}.
+            {{ field(BENCHMARKS.meta.machine) }}.
+            WASM SHA-256 <code :title="BENCHMARKS.meta.engineSha256">{{ BENCHMARKS.meta.version }}</code>
             <template v-if="deployedSha">
                 {{ t('bench.deployedImage') }}
                 <code>{{ deployedSha.slice(0, 7) }}</code>
@@ -32,6 +31,7 @@
                             <th>{{ t('bench.col.sheets') }}</th>
                             <th>{{ t('bench.col.spacing') }}</th>
                             <th>{{ t('bench.col.parts') }}</th>
+                            <th>{{ field(BENCHMARKS.meta.elapsedLabel) }}</th>
                             <th>{{ t('bench.col.density') }}</th>
                             <th>{{ t('bench.col.physics') }}</th>
                         </tr>
@@ -46,6 +46,7 @@
                                 <template v-if="c.verdict === 'refused'">{{ t('bench.refusedBeforeCompute') }}</template>
                                 <template v-else>{{ c.placed }}/{{ c.requested }}</template>
                             </td>
+                            <td class="bench__elapsed">{{ fmtNumber(c.seconds, 1) }} s</td>
                             <td class="bench__density">
                                 <template v-if="c.densityPct != null">{{ fmtPct(c.densityPct) }}</template>
                                 <template v-else>—</template>
@@ -86,7 +87,7 @@ definePageMeta({
     middleware: 'auth-optional',
 })
 
-const { locale, t, tp, fmtPercent } = useLocale()
+const { locale, t, tp, fmtPercent, fmtNumber } = useLocale()
 // AI5 : hash du commit qui a build l'image (injecté au build par le
 // workflow). En dev local sans build-arg : repli silencieux.
 const deployedSha = useRuntimeConfig().public.gitCommitSha || ''
@@ -176,6 +177,11 @@ useHead(() => ({
         tbody tr:last-child td {
             border-bottom: none;
         }
+    }
+
+    &__elapsed {
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
     }
 
     &__case {

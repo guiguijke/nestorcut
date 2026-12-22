@@ -16,7 +16,7 @@ import init, { run_nesting, merge_alternatives } from '../../../public/engine/ne
 const root = new URL('.', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
 const wasmBytes = readFileSync(new URL('../../../public/engine/nest_wasm_bg.wasm', root));
-await init(wasmBytes);
+await init({ module_or_path: wasmBytes });
 
 let failures = 0;
 const check = (cond, label) => {
@@ -76,7 +76,8 @@ const check = (cond, label) => {
   const b = walk(seedB);
   check(a.cost_detail && typeof a.cost_detail.remnant === 'number',
     'pool: le walk exporte cost_detail (pass-through)');
-  check(a.bias === 'left' && a.iterations === 25, 'pool: champs du walk présents');
+  // b_demo, même graine et même référence que determinism_lock.py --golden.
+  check(a.bias === 'left' && a.iterations === 35, 'pool: biais et itérations du walk de référence');
 
   const runs = [a, b].map((alt) => ({
     seed: String(alt.seed),

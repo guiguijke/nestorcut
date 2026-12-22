@@ -25,7 +25,7 @@
         <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
         <p v-if="privacyStatus" class="content__privacy">{{ privacyStatus }}</p>
         <div v-if="serverArchive && filesGetters.projectSlug === apiPath" class="content__notice" data-testid="project-readonly">
-            <ArchiveCopy v-if="!isDemo" :key="pageSlug" :slug="pageSlug" :title="pageTitle" />
+            <ArchiveCopy v-if="!isDemo" :key="pageSlug" :slug="pageSlug" :title="pageTitle" :files="projectFiles" />
             <template v-else>{{ t('privacy.reimport') }}</template>
             <NuxtLink to="/home">{{ t('home.newNesting') }}</NuxtLink>
         </div>
@@ -1189,6 +1189,13 @@ const edgeOverhangMax = computed(() => {
     return -e > cap + 1e-9 ? cap : null
 })
 const sizesIsAvailable = computed(() => partFitsNoSheet.value === null && unref(edgeOverhangMax) === null);
+// Retry only the read denied for this route. Never replay the original
+// navigation, its pending uploads or a request to start a calculation.
+watch(useVaultUnlockRevision(), () => {
+    if (pageSlug.value && filesGetters.vaultBlockedPath === apiPath.value) {
+        return getProject(apiPath.value)
+    }
+})
 // [slug].vue is reused across projects: load THIS slug on every change
 // (home → new local project after visiting the demo used to keep marine files).
 watch(pageSlug, async (s, prev) => {

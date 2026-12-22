@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.38
+
+*FR*
+
+- Le navigateur réalise désormais l’import et le calcul, y compris pour la démo de 304 pièces. La démo ne consomme aucun crédit mensuel.
+- Vos anciens projets restent consultables. Si tous les fichiers sont disponibles, déverrouillez le coffre si nécessaire et choisissez Copier sur cet appareil. Le nouveau projet reprend les pièces et les réglages de cet onglet. Vérifiez les quantités avant de relancer le calcul. Les résultats restent dans l’archive. Si un fichier manque, réimportez vos dessins d’origine.
+- Pour un DWG, exportez d’abord un DXF dans votre logiciel de CAO. Un seul DWG bloque tout le lot. Remplacez chaque DWG signalé par son DXF et déposez à nouveau l’ensemble des fichiers.
+- Avant de vous déconnecter, d’effacer les données du site ou de changer d’appareil, enregistrez le projet en .nestorcut et téléchargez séparément les résultats. Ouvrez le fichier depuis l’accueil pour créer un nouveau projet.
+
+*EN*
+
+- Your browser now imports and nests parts, including the 304-part demo. The demo leaves your monthly quota untouched.
+- You can still view an earlier project. If all its files are available, unlock the vault if needed and select Copy to this device. This creates a separate project with the parts and settings from this tab. Check the quantities before running it. Results stay in the archive. If a file is missing, import your original drawings again.
+- For a DWG, export a DXF from your CAD software before importing it. A DWG in a mixed drop blocks the entire batch. Replace each named DWG with its DXF and drop all files again.
+- Before signing out, clearing site data or changing devices, save your project as a .nestorcut file and download the results separately. Open the saved file on the home page to create a new project.
+
+*PT*
+
+- O navegador faz a importação e o cálculo, inclusive na demonstração de 304 peças. A demonstração não usa sua cota mensal.
+- Você ainda pode consultar os projetos antigos. Se todos os arquivos estiverem disponíveis, desbloqueie o cofre se necessário e escolha Copiar para este dispositivo. O novo projeto inclui as peças e as configurações desta aba. Confira as quantidades antes de calcular. Os resultados ficam no projeto antigo. Se faltar algum arquivo, importe os desenhos originais novamente.
+- Para um DWG, primeiro exporte um DXF no seu programa CAD. Um único DWG bloqueia todo o lote. Substitua cada DWG indicado pelo DXF e arraste todos os arquivos novamente.
+- Antes de sair da conta, limpar os dados do site ou mudar de dispositivo, salve o projeto em .nestorcut e baixe os resultados separadamente. Abra o arquivo na página inicial para criar um novo projeto.
+
+*IT*
+
+- Il browser esegue importazione e calcolo anche per la demo da 304 pezzi. La demo non consuma la quota mensile.
+- Puoi ancora consultare i vecchi progetti. Se tutti i file sono disponibili, sblocca la cassaforte se necessario e scegli Copia su questo dispositivo. Il nuovo progetto riprende pezzi e impostazioni di questa scheda. Verifica le quantità prima del calcolo. I risultati restano nell’archivio. Se manca un file, importa di nuovo i disegni originali.
+- Per un DWG, esporta prima un DXF dal software CAD. Un solo DWG blocca l’intero gruppo. Sostituisci ciascun DWG segnalato con il suo DXF e trascina di nuovo tutti i file.
+- Prima di uscire dall’account, cancellare i dati del sito o cambiare dispositivo, salva il progetto in formato .nestorcut e scarica i risultati separatamente. Apri il file dalla pagina iniziale per creare un nuovo progetto.
+
+*DE*
+
+- Import und Berechnung laufen im Browser, auch für die Demo mit 304 Teilen. Die Demo belastet Ihr Monatskontingent nicht.
+- Sie können ältere Projekte weiterhin einsehen. Sind alle Dateien vorhanden, entsperren Sie bei Bedarf den Tresor und wählen Sie Auf dieses Gerät kopieren. Das neue Projekt enthält die Teile und Einstellungen aus diesem Tab. Prüfen Sie vor dem Start die Stückzahlen. Die Ergebnisse bleiben im Archiv. Fehlt eine Datei, importieren Sie die Originalzeichnungen erneut.
+- Exportieren Sie DWG-Dateien vor dem Import in Ihrem CAD-Programm als DXF. Eine einzige DWG blockiert den gesamten Import. Ersetzen Sie jede gemeldete DWG durch ihre DXF und ziehen Sie alle Dateien erneut ins Fenster.
+- Speichern Sie das Projekt als .nestorcut-Datei und laden Sie die Ergebnisse separat herunter, bevor Sie sich abmelden, Websitedaten löschen oder das Gerät wechseln. Öffnen Sie die Datei auf der Startseite, um ein neues Projekt anzulegen.
+
+*ES*
+
+- El navegador realiza la importación y el cálculo, incluso en la demostración de 304 piezas. La demostración no consume tu cuota mensual.
+- Puedes seguir consultando los proyectos anteriores. Si están disponibles todos los archivos, desbloquea la caja fuerte si hace falta y elige Copiar en este dispositivo. El nuevo proyecto recoge las piezas y los ajustes de esta pestaña. Comprueba las cantidades antes de calcular. Los resultados permanecen en el archivo. Si falta algún fichero, vuelve a importar los dibujos originales.
+- Si tienes un DWG, expórtalo primero a DXF desde tu programa de CAD. Un solo DWG bloquea el lote entero. Sustituye cada DWG señalado por su DXF y vuelve a arrastrar todos los archivos.
+- Antes de cerrar sesión, borrar los datos del sitio o cambiar de dispositivo, guarda el proyecto en un archivo .nestorcut y descarga los resultados por separado. Abre el archivo desde la página de inicio para crear un proyecto nuevo.
+
 ## V0.9.37
 
 *FR*

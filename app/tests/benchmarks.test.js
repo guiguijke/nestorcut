@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { BENCHMARKS } from '../../data/benchmarks'
 import { DICTS, LOCALES } from '../utils/i18n'
 
@@ -17,7 +19,12 @@ function stock(sheets) {
 
 describe('/benchmarks', () => {
     it('identifie le moteur testé et la date de mesure', () => {
-        expect(meta.version).toMatch(/^[0-9a-f]{7,40}$/i)
+        const digest = path => createHash('sha256').update(readFileSync(new URL(path, import.meta.url))).digest('hex')
+        expect(meta.engineSha256).toBe(digest('../../public/engine/nest_wasm_bg.wasm'))
+        expect(meta.geometrySha256).toBe(digest('../../public/geometry/nest_geometry_bg.wasm'))
+        expect(meta.version).toBe(meta.engineSha256.slice(0, 12))
+        expect(meta.browser).toMatch(/^Chromium \d+/)
+        expect(meta.cpu).toMatch(/\S/)
         expect(meta.runDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
         expect(new Date(meta.runDate).toISOString().slice(0, 10)).toBe(meta.runDate)
     })
@@ -32,8 +39,11 @@ describe('/benchmarks', () => {
         expect(c.requested).toBeGreaterThan(0)
         expect(Number.isFinite(c.spaceMm)).toBe(true)
         expect(c.spaceMm).toBeGreaterThanOrEqual(0)
+        expect(c.seconds).toBeGreaterThan(0)
+        expect(Number.isFinite(c.seconds)).toBe(true)
         if (c.id === 'J') {
             // Un refus avant calcul ne produit aucune mesure de placement.
+            expect(c.seconds).toBeLessThan(1)
             expect(c).toMatchObject({
                 verdict: 'refused', requested: 1000, placed: 0, spaceMm: 4,
                 layouts: null, densityPct: null, smallestGapMm: null,
@@ -67,7 +77,7 @@ describe('/benchmarks', () => {
     })
 
     it.each(LOCALES)('décrit les mesures et les verdicts en %s sans repli de langue', (locale) => {
-        for (const field of [meta.machine, meta.method, robustness, honesty, ...cases.map(c => c.geometry)]) {
+        for (const field of [meta.elapsedLabel, meta.machine, meta.method, robustness, honesty, ...cases.map(c => c.geometry)]) {
             expect(field[locale]).toMatch(/\S/)
         }
         const dict = DICTS[locale]

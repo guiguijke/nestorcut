@@ -24,6 +24,8 @@ export const useLoginDialog = () => {
 export const useVaultUnlockDialog = () => {
     return useState("vaultUnlockDialog", () => false);
 };
+// A close or a cancelled key selection must never trigger a project retry.
+export const useVaultUnlockRevision = () => useState('vaultUnlockRevision', () => 0)
 export const useVaultMenuOpen = () => {
     return useState("vaultMenuOpen", () => false);
 };

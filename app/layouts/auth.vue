@@ -43,11 +43,14 @@
         </UiButton>
         <Footer compact />
         <BuyCreditsDialog v-model:isModalOpen="buyCreditsDialog" />
-        <VaultUnlock v-if="vaultLocked" />
+        <!-- A protected read can detect expiry before the user cache does. -->
+        <VaultUnlock v-if="vaultLocked || vaultUnlockDialog" />
     </div>
 </template>
 <script setup>
 import { themeType } from '~~/constants/theme.constants';
+import { computePolicy } from '~/utils/computePolicy'
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
 const route = useRoute()
 const { t } = useLocale()
 const supportDialog = useSupportDialog();
@@ -59,12 +62,12 @@ const vaultUnlockDialog = useVaultUnlockDialog();
 // résultat rouverte.
 useCheckoutReturn();
 
-// Auto-open the unlock modal whenever the vault is enabled but locked
-// (e.g. after the 2h session TTL expired or on a fresh browser).
+// Browser projects never use the archive key. Mount the unlock dialog
+// only on an explicit request or a locked archive response in that mode.
 const { getters: authGetters } = authStore;
 const vaultLocked = computed(() => {
     const encryption = unref(authGetters.user)?.encryption;
-    return Boolean(encryption?.enabled && encryption?.locked);
+    return !browserOnly && Boolean(encryption?.enabled && encryption?.locked);
 });
 watch(vaultLocked, (locked) => {
     if (locked) vaultUnlockDialog.value = true;
@@ -75,7 +78,7 @@ watch(vaultLocked, (locked) => {
 // htmlAttrs so it is SSR-friendly and auto-syncs when the lock state changes.
 const vaultActive = computed(() => {
     const encryption = unref(authGetters.user)?.encryption;
-    return Boolean(encryption?.enabled && !encryption?.locked);
+    return !browserOnly && Boolean(encryption?.enabled && !encryption?.locked);
 });
 // On the server the head is resolved AFTER render (renderSSRHead), outside
 // any Nuxt context: authStore would read no request's state there, or

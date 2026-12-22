@@ -27,7 +27,7 @@
                         <span>{{ t('vaultMenu.helpTitle') }}</span>
                     </summary>
                     <div class="panel__help-body">
-                        <p>{{ t('vaultMenu.helpWhere') }}</p>
+                        <p>{{ t(browserOnly ? 'vault.archives' : 'vaultMenu.helpWhere') }}</p>
                         <p>{{ t('vaultMenu.helpLostKey') }}</p>
                         <p>{{ t('vaultMenu.helpUnlock') }}</p>
                         <p>{{ t('vaultMenu.helpPurge') }}</p>
@@ -121,6 +121,8 @@
 <script setup>
 import { themeType } from '~~/constants/theme.constants'
 import { vaultButtonState } from '~/composables/useVaultControls'
+import { computePolicy } from '~/utils/computePolicy'
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
 import { trackEvent } from '~/utils/track'
 
 const { t } = useLocale()

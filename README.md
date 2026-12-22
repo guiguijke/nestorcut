@@ -10,9 +10,9 @@
 
 Nesting for plotters, laser & plasma cutters, and other CNC machines.
 
-NestorCut is a SaaS nesting platform: upload your DXF/SVG/DWG parts, get
-optimized cutting layouts with a full material report — ready to cut in
-seconds. The product lives at [nestorcut.com](https://nestorcut.com) (app:
+NestorCut imports parts and computes cutting layouts in your browser.
+The hosted service manages accounts, quotas, project metadata and access
+to previous archives. The product lives at [nestorcut.com](https://nestorcut.com) (app:
 [app.nestorcut.com](https://app.nestorcut.com)).
 
 This repository is the source of that platform. It is published so that
@@ -26,8 +26,7 @@ License below) — if you want to nest parts, use the hosted service.
 
 - **True-shape nesting engine (Rust)** — separation/compaction with
   simulated annealing and multi-start parallelism (jagua-rs + sparrow)
-- **DXF, SVG & DWG import** — content-signature detection; DXF and SVG are read
-  in the browser, only DWG is converted on the server (in our own container)
+- **Local import** — DXF, SVG and SheetCam .job. Export DWG to DXF in your CAD software first.
 - **Hole nesting** — small parts nested inside larger parts' cutouts
 - **Canonical grid alternative** — for rectangular-part jobs: exact
   lattice + successive filled zones + analytic small-part tiling,
@@ -36,15 +35,19 @@ License below) — if you want to nest parts, use the hosted service.
   balanced
 - **Material report** — measured areas per sheet, reusable-offcut
   detection, CSV export
-- **Zero-knowledge vault** — client-side AES-256-GCM encryption with a key
-  file only you hold
-- **Shared demo project** — try the engine without uploading anything
-- **mm/inch units**, EN/FR interface
+- **Project backup** — save a .nestorcut file before signing out or moving
+  to another device. Download results separately. The archive vault does
+  not encrypt these local files.
+- **Legacy archives** — unlock protected files with your key and copy a
+  complete project to your browser
+- **Built-in demo** — try a 304-part job
+- **mm/inch units**, EN/FR/PT/IT/DE/ES interface
 
 ## Tech stack
 
-Nuxt 4 (frontend + API) · MongoDB (GridFS) · Python workers · Rust nesting
-engine (native + WebAssembly, in-browser mode included). Architecture:
+Nuxt 4 (frontend + API) · MongoDB (GridFS) · Rust nesting engine
+(WebAssembly). Native and Python workers remain available for testing
+and rollback under the Compose profile `legacy-workers`. Architecture:
 `AGENTS.md` §1, which also holds the internal notes for contributors.
 
 ## Credits

@@ -115,6 +115,31 @@ describe('« Imbriquer dans les trous » : pas d\'option grille aux trous vides'
     })
 
     it.each([
+        [52.021, 'H', {}, true],
+        [52.010, 'H', {}, false],
+        [52.021, 'other', {}, false],
+        [52.021, 'H', { leadInReserve: [{}] }, false],
+    ])('rechecks a conservative engine gap on matching source contours (%s, %s, %j)',
+    async (x, handle, extra, ok) => {
+        const alt = engineAlt()
+        alt.solution.layouts[0].placed_items[1] = place(0, x, 10)
+        const payload = payloadOf({
+            engineConfig: { min_item_separation: 2.116 },
+            cutSources: Object.fromEntries(parts.map(p => [p.file_slug, {
+                tol: 0.01,
+                parts: [{ coordinates: p.coords, holes: p.holes, handles: p.id === 0 ? [handle] : p.handles }],
+            }])),
+            ...extra,
+        })
+        const out = await assembleBrowserArtifacts({
+            result: { problem: 'bpp', alternatives: [alt] }, payload, sources: {}, jobSlug: 'job', withPositions: false,
+        })
+        const report = out.alternatives[0].report
+        expect(report.spacingOk).toBe(ok)
+        expect(report.smallestGapMm).toBeCloseTo(ok ? 2 : x - 50 - 0.116, 3)
+    })
+
+    it.each([
         [52.021, 'H', true],
         [52.010, 'H', false],
         [52.021, 'different', false],

@@ -96,7 +96,7 @@
             <UnitSwitcher class="header__btn" />
             <LocaleSwitcher class="header__btn" />
             <VaultMenuButton
-                v-if="isPrimaryTheme"
+                v-if="isPrimaryTheme && (!browserOnly || authGetters.user?.encryption?.enabled)"
                 class="header__btn"
             />
             <!-- Chantier B : bouton Turbo (flag dev NUXT_PUBLIC_TURBO_ENABLED,
@@ -153,6 +153,8 @@
 </template>
 <script setup>
     import { NuxtLink } from '#components'
+    import { computePolicy } from '~/utils/computePolicy'
+    const { browserOnly } = computePolicy(useRuntimeConfig().public)
     import { defaultThemeType, themeType } from '~~/constants/theme.constants'
     import { iconType } from '~~/constants/icon.constants'
     import { sizeType } from '~~/constants/size.constants'

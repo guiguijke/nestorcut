@@ -243,6 +243,7 @@ function createFilesState() {
         // plus LENTE gagnait et collait les fichiers/params d'un AUTRE projet sur
         // l'URL courante. On ne retient que la réponse de la dernière demande.
         lastProjectRequest: null,
+        vaultBlockedPath: null,
         isSvgLoaded: computed(
             () =>
                 state.projectFiles?.every(
@@ -461,6 +462,7 @@ async function getProject(path, fetchOpts = {}) {
     const state = filesState()
     const nuxtApp = import.meta.client ? null : tryUseNuxtApp()
     state.lastProjectRequest = path
+    state.vaultBlockedPath = null
     try {
         // SSR: the caller (page setup) passes useRequestHeaders(['cookie'])
         // — useApiFetch() inside this store action has no Nuxt context
@@ -521,6 +523,7 @@ async function getProject(path, fetchOpts = {}) {
         if (path !== state.lastProjectRequest) return
         const onError = () => {
             if (error?.data?.statusMessage === 'vault_locked') {
+                state.vaultBlockedPath = path
                 const vaultUnlockDialog = useVaultUnlockDialog();
                 vaultUnlockDialog.value = true;
                 return
@@ -1821,6 +1824,7 @@ export const filesStore = readonly({
     getters: {
         projectFiles: getter((state) => state.projectFiles),
         projectSlug: getter((state) => state.projectSlug),
+        vaultBlockedPath: getter((state) => state.vaultBlockedPath),
         projectName: getter((state) => state.projectName),
         projectDemo: getter((state) => state.projectDemo),
         projectLocal: getter((state) => state.projectLocal),

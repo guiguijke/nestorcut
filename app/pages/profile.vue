@@ -46,7 +46,7 @@
              l'ouvre deja a tous les plans (vault/enable.post.js : « the
              legacy hasPrivacyTier gate is gone ») et STRATEGY/AGENTS #35
              posent que la privacy n'est jamais une feature payante. -->
-        <VaultSettings class="profile__block" />
+        <VaultSettings v-if="!browserOnly || user.encryption?.enabled" class="profile__block" />
         <DeleteAccount class="profile__block" />
     </div>
 </template>
@@ -54,6 +54,7 @@
     import { cachedReportTemplate, isCurrentReportAccount, saveReportTemplate, selectReportAccount, syncReportTemplate } from '~/composables/reportTemplate'
     import { reportPdfState } from '~/utils/reportExport'
     import { flagOn } from '~/utils/runtimeFlag'
+    import { computePolicy } from '~/utils/computePolicy'
 
     const router = useRouter()
     const { t } = useLocale()
@@ -71,6 +72,7 @@
     const user = computed(() => getters.user)
 
     const config = useRuntimeConfig()
+    const { browserOnly } = computePolicy(config.public)
     const advancedState = computed(() => reportPdfState(user.value?.compute?.level, flagOn(config.public.paidPlansDisabled)).advanced)
     const templateOpen = ref(false)
     const loadingTemplate = ref(false)

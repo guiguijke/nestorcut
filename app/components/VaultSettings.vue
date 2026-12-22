@@ -3,7 +3,7 @@
         <MainTitle :label="t('vault.title')" class="vault__title" />
 
         <p class="vault__desc">
-            {{ t('vault.desc') }}
+            {{ t(browserOnly ? 'vault.archives' : 'vault.desc') }}
         </p>
 
         <!-- Loading -->
@@ -150,6 +150,8 @@ import { trackEvent } from '~/utils/track'
 
 const { t } = useLocale()
 
+import { computePolicy } from '~/utils/computePolicy'
+const { browserOnly } = computePolicy(useRuntimeConfig().public)
 // Logique vault partagée avec le panneau du header (VaultMenuButton) — voir
 // app/composables/useVaultControls.js. Seules la désactivation et la
 // destruction complète restent propres à cette page (demande explicite).

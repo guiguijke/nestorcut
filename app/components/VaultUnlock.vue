@@ -55,6 +55,7 @@ import { trackEvent } from '~/utils/track'
 const { t } = useLocale()
 
 const isOpen = useVaultUnlockDialog()
+const unlockRevision = useVaultUnlockRevision()
 
 const keyBytes = ref(null)
 const keyName = ref('')
@@ -91,6 +92,7 @@ async function unlockWithKey(base64Key, { silent = false } = {}) {
         }
         trackEvent('vault_unlocked', { silent })
         isOpen.value = false
+        unlockRevision.value++
         await authStore.actions.setUser()
     } catch (err) {
         const message = err?.data?.statusMessage || ''

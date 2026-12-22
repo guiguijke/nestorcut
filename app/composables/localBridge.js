@@ -1983,14 +1983,14 @@ export function applySpacingMargin(report, margin, requested, requestedEdge = nu
     return report
 }
 
-async function verifyRawGrid(parts, cutSources, containers, space, edge) {
+async function verifySourceClearance(parts, cutSources, containers, space, edge) {
     const items = []
     let flattening = 0
     for (const part of parts.filter(p => p.count > 0)) {
         const source = cutSources?.[part.file_slug]
         const raw = source?.parts?.length === 1 ? source.parts[0] : null
         const handles = part.handles || []
-        if (part.block || !raw || !Number.isFinite(source.tol) || source.tol < 0
+        if (part.block || part.blockParts?.length || !raw || !Number.isFinite(source.tol) || source.tol < 0
             || !handles.length || handles.length !== raw.handles?.length
             || !handles.every((h, i) => h === raw.handles[i])
             || !(raw.coordinates?.length >= 3)
@@ -2559,17 +2559,26 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
             }
             const report = markUnresolvedShapes(report0, reportShapes)
             applySpacingMargin(report, space - requestedSpace, requestedSpace, requestedEdge)
-            if (selfContained && alt.rawClearance) {
-                const raw = await verifyRawGrid(parts, payload.cutSources, reportContainers,
+            const requiresSourceCheck = selfContained && alt.rawClearance
+            // A global simplification allowance can understate the actual
+            // gap. Recheck the same poses on the imported rings, retaining
+            // the flattening allowance. Never override an independent defect.
+            const v = report?.verify
+            const recheckGap = !alt.structural && payload.cutSources && !shapedJob
+                && !payload.leadInReserve?.length && !payload.maxFill && requestedEdge === null
+                && space > requestedSpace && requestedSpace > 0 && v?.spacingOk === false
+                && v.insideSheet === true && v.overlapFree === true && !v.duplicatePoses
+            if (requiresSourceCheck || recheckGap) {
+                const raw = await verifySourceClearance(parts, payload.cutSources, reportContainers,
                     requestedSpace, requestedEdge)
-                if (!raw || !report?.verify) {
+                if (requiresSourceCheck && (!raw || !v)) {
                     out.push(null)
                     continue
                 }
-                // Keep the independent placement and overlap checks of the
-                // simplified report. Only its global gap reserve was too wide.
-                report.verify.smallestGapMm = raw.smallestGapMm
-                report.verify.spacingOk = true
+                if (raw && v) {
+                    v.smallestGapMm = raw.smallestGapMm
+                    v.spacingOk = true
+                }
             }
             applyTrueAreasToReport(report, containers, partsById)
             // Origine de chaque tôle du rapport (champ ADDITIF, seulement avec une

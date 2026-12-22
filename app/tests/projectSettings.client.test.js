@@ -49,6 +49,25 @@ const demoSetup = () => {
     store.actions.updateKerfSafety({ kerf: '0', safety: '2' })
 }
 
+it('retains the path of a locked read only until retry or project switch', async () => {
+    await setup()
+    const dialog = ref(false)
+    vi.stubGlobal('useVaultUnlockDialog', () => dialog)
+    const denied = { data: { statusMessage: 'vault_locked' } }
+    globalThis.$fetch.mockRejectedValueOnce(denied)
+    await open('vault')
+    expect(store.getters.vaultBlockedPath).toBe(API_ROUTES.PROJECT('vault'))
+    expect(dialog.value).toBe(true)
+    await open('vault')
+    expect(store.getters.vaultBlockedPath).toBeNull()
+    expect(store.getters.projectFiles[0].slug).toBe('vault-f')
+    globalThis.$fetch.mockRejectedValueOnce(denied)
+    await open('locked')
+    await open('other')
+    expect(store.getters.vaultBlockedPath).toBeNull()
+    expect(store.getters.projectFiles[0].slug).toBe('other-f')
+})
+
 it('browser-only keeps existing projects readable without sending files or requesting a calculation', async () => {
     await setup()
     vi.stubGlobal('useRuntimeConfig', () => ({ public: { browserOnly: 'true' } }))

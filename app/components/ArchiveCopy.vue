@@ -1,5 +1,6 @@
 <template>
-    <div class="archive-copy">
+    <p v-if="!canCopy" data-testid="archive-unavailable">{{ t('privacy.archiveUnavailable') }}</p>
+    <div v-else class="archive-copy">
         <p>{{ t('privacy.copyArchiveInfo') }}</p>
         <MainButton
             :theme="themeType.secondary"
@@ -16,11 +17,14 @@
 <script setup>
 import { themeType } from '~~/constants/theme.constants'
 import { sizeType } from '~~/constants/size.constants'
+import { canCopyArchive } from '~/utils/archiveAvailability'
 
 const props = defineProps({
     slug: { type: String, required: true },
     title: { type: String, required: true },
+    files: { type: Array, required: true },
 })
+const canCopy = computed(() => canCopyArchive(props.files))
 const { t } = useLocale()
 const router = useRouter()
 const vaultDialog = useVaultUnlockDialog()
@@ -31,7 +35,7 @@ let active = true
 onBeforeUnmount(() => { active = false })
 
 async function copy() {
-    if (busy.value) return
+    if (busy.value || !canCopy.value) return
     const { slug, title } = props
     const isCurrent = () => active && props.slug === slug && filesStore.getters.projectSlug === API_ROUTES.PROJECT(slug)
     if (!isCurrent()) return

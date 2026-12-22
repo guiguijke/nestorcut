@@ -1,46 +1,52 @@
 /**
- * Corpus T-A à T-K mesuré sur le worker Docker de V0.9.37.
- * Extraction des fiches avec workers/nesting/bench/densities_corpus.py.
- *
- * Méthode (reproductible) : chaque cas = un job standard du produit (BPP
- * multi-tôles, 1 direction –X, fillHoles on, 4 cœurs, budget 90 s), semé
- * par workers/nesting/bench/seed_corpus.py ; densité matière MESURÉE sur
- * le rapport vérifié (aire des pièces posées / aire des tôles utilisées),
- * physique validée (aucun recouvrement, tout dans la tôle, écart minimal
- * ≥ l'espacement demandé).
+ * Premier passage sous Chromium, corpus de workers/nesting/bench/seed_corpus.py.
+ * Rapport et exports DXF et CSV contrôlés indépendamment. Quand plusieurs
+ * solutions sont disponibles, le tableau reprend la première livrée.
+ * smallestGapMm provient des DXF, tronqué au micromètre.
  */
 export const BENCHMARKS = {
     meta: {
-        runDate: '2026-12-21',
-        // Les chiffres correspondent au premier passage de chaque cas sur cette image du worker.
-        version: '7d0da6bc',
+        runDate: '2026-12-22',
+        version: 'dd1bfeba1cbf',
+        engineSha256: 'dd1bfeba1cbf8e1df815063f8bcca4a4428001c34e655ea0ac0ebb56c3762f22',
+        geometrySha256: '18cdcb1c1c8938c987cb32b6d5e1c4a03eea6a435caa6bb0a693839f6c9f62c3',
+        browser: 'Chromium 156.0.8078.4',
+        cpu: 'AMD Ryzen 9 9900X',
+        elapsedLabel: {
+            en: 'Time',
+            fr: 'Durée',
+            pt: 'Tempo',
+            it: 'Durata',
+            de: 'Dauer',
+            es: 'Tiempo',
+        },
         machine: {
-            en: 'Docker worker on an AMD Ryzen 9 9900X (12 cores/24 threads), 4 vcores allocated per job, 90 s budget',
-            fr: 'Worker Docker sur AMD Ryzen 9 9900X (12 cœurs/24 threads), 4 vcores alloués par job, budget 90 s',
-            pt: 'Worker Docker em um AMD Ryzen 9 9900X (12 núcleos/24 threads), 4 vcores alocados por job, orçamento de 90 s',
-            it: 'Worker Docker su un AMD Ryzen 9 9900X (12 core/24 thread), 4 vcore assegnati per job, budget di 90 s',
-            de: 'Docker-Worker auf einem AMD Ryzen 9 9900X (12 Kerne/24 Threads), 4 vCores pro Job zugewiesen, Budget 90 s',
-            es: 'Worker Docker en un AMD Ryzen 9 9900X (12 núcleos/24 hilos), 4 vcores asignados por job, presupuesto de 90 s',
+            en: '90 s budget, 8 searches with up to 4 in parallel',
+            fr: 'Budget de 90 s, 8 recherches dont 4 simultanées au maximum',
+            pt: 'Limite de 90 s, 8 buscas com até 4 em paralelo',
+            it: 'Limite di 90 s, 8 ricerche di cui al massimo 4 in parallelo',
+            de: '90 s Zeitbudget, 8 Suchläufe mit bis zu 4 gleichzeitig',
+            es: 'Presupuesto de 90 s, 8 búsquedas con hasta 4 en paralelo',
         },
         method: {
-            en: 'Every case is a standard product job (multi-sheet BPP, one –X direction, nesting-in-cutouts on). Material density is measured on the verified report: area of the placed parts over the area of the used sheets. Physical validation checks zero overlap, every part inside its sheet, and a minimal gap no smaller than the requested spacing.',
-            fr: 'Chaque cas est un job standard du produit (BPP multi-tôles, un sens –X, imbrication dans les trous activée). La densité matière est mesurée sur le rapport vérifié : aire des pièces posées sur l’aire des tôles utilisées. La validation physique vérifie zéro recouvrement, toutes les pièces dans leur tôle, et un écart minimal jamais inférieur à l’espacement demandé.',
-            pt: 'Cada caso é um job padrão do produto (BPP multi-chapas, uma direção –X, aninhamento nos furos ativado). O aproveitamento de material é medido no relatório verificado: área das peças posicionadas sobre a área das chapas usadas. A validação física confere zero sobreposição, todas as peças dentro da chapa e uma folga mínima nunca inferior ao espaçamento solicitado.',
-            it: 'Ogni caso è un job standard del prodotto (BPP multi-lamiera, una direzione –X, annidamento nei fori attivo). L’utilizzo del materiale è misurato sul rapporto verificato: area dei pezzi posizionati sull’area delle lamiere usate. La validazione fisica controlla zero sovrapposizioni, tutti i pezzi dentro la lamiera e una distanza minima mai inferiore alla distanza richiesta.',
-            de: 'Jeder Fall ist ein Standard-Job des Produkts (Mehrfachblech-BPP, eine –X-Richtung, Verschachteln in Löchern aktiviert). Die Materialausnutzung wird am verifizierten Bericht gemessen: Fläche der platzierten Teile geteilt durch die Fläche der verwendeten Bleche. Die physikalische Validierung prüft null Überlappung, alle Teile innerhalb ihres Blechs und einen Mindestabstand, der den verlangten Teileabstand nie unterschreitet.',
-            es: 'Cada caso es un job estándar del producto (BPP multichapa, una dirección –X, anidado en los agujeros activado). El aprovechamiento de material se mide sobre el informe verificado: área de las piezas colocadas sobre el área de las chapas usadas. La validación física comprueba cero solapamientos, todas las piezas dentro de su chapa y una holgura mínima nunca inferior a la separación solicitada.',
+            en: 'We tested one direction (−X) with nesting in holes enabled. The table shows the first layout returned per case. Density is the area of placed parts divided by the area of sheets used. We checked the part counts and the geometry of the exported DXF files.',
+            fr: 'Nous avons testé un sens (−X) avec imbrication dans les trous. Le tableau présente le premier plan livré pour chaque cas. La densité est l’aire des pièces placées divisée par celle des tôles utilisées. Nous avons vérifié les quantités et la géométrie des DXF exportés.',
+            pt: 'Testamos um sentido (−X) com encaixe nos furos. A tabela mostra o primeiro plano de cada caso. A densidade é a área das peças posicionadas dividida pela área das chapas usadas. Verificamos as quantidades e a geometria dos DXF exportados.',
+            it: 'Abbiamo provato una direzione (−X) con inserimento nei fori. La tabella riporta il primo piano ottenuto per ogni caso. La densità è il rapporto tra l’area dei pezzi posizionati e quella delle lamiere usate. Abbiamo verificato le quantità e la geometria dei DXF esportati.',
+            de: 'Wir haben mit einer Richtung (−X) und Platzierung in Ausschnitten getestet. Die Tabelle zeigt den ersten Plan je Fall. Die Materialausnutzung ergibt sich aus der Fläche der platzierten Teile geteilt durch die Fläche der verwendeten Bleche. Wir haben die Stückzahlen und die Geometrie der exportierten DXF-Dateien geprüft.',
+            es: 'Probamos un sentido (−X) con anidado en huecos. La tabla muestra el primer plano de cada caso. La densidad es el área de las piezas colocadas dividida por la de las chapas utilizadas. Verificamos las cantidades y la geometría de los DXF exportados.',
         },
     },
     cases: [
         {
             id: 'A',
             geometry: {
-                en: 'Ringed part (100×100 mm, Ø35 cutout) + 4-lobed fan nesting inside the cutouts — the reference corpus (100 + 800 parts)',
-                fr: 'Pièce annulaire (100×100 mm, découpe Ø35) + éventail 4 lobes imbriqué dans les découpes — le corpus de référence (100 + 800 pièces)',
-                pt: 'Peça anular (100×100 mm, recorte Ø35) + leque de 4 lóbulos aninhado nos recortes — o corpus de referência (100 + 800 peças)',
-                it: 'Pezzo anulare (100×100 mm, ritaglio Ø35) + ventaglio a 4 lobi annidato nei ritagli — il corpus di riferimento (100 + 800 pezzi)',
-                de: 'Ringförmiges Teil (100×100 mm, Ausschnitt Ø35) + Fächer mit 4 Lappen, in die Ausschnitte verschachtelt — der Referenzkorpus (100 + 800 Teile)',
-                es: 'Pieza anular (100×100 mm, recorte Ø35) + abanico de 4 lóbulos anidado en los recortes — el corpus de referencia (100 + 800 piezas)',
+                en: '100 square parts (100 × 100 mm) with a 70 mm circular cutout and 800 fan-shaped parts',
+                fr: '100 carrés de 100 × 100 mm percés à Ø70 mm et 800 pièces en éventail',
+                pt: '100 quadrados de 100 × 100 mm com furo de Ø70 mm e 800 peças em leque',
+                it: '100 quadrati da 100 × 100 mm con foro Ø70 mm e 800 pezzi a ventaglio',
+                de: '100 Quadrate (100 × 100 mm) mit Ø70-mm-Ausschnitt und 800 fächerförmige Teile',
+                es: '100 cuadrados de 100 × 100 mm con un agujero de Ø70 mm y 800 piezas en abanico',
             },
             sheets: '2 × 1000×1000',
             spaceMm: 0.1,
@@ -48,7 +54,8 @@ export const BENCHMARKS = {
             requested: 900,
             layouts: 2,
             densityPct: 55.4,
-            smallestGapMm: 0.1,
+            smallestGapMm: 0.215,
+            seconds: 21.659,
             verdict: 'ok',
         },
         {
@@ -68,6 +75,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 84.4,
             smallestGapMm: 2.0,
+            seconds: 1.071,
             verdict: 'ok',
         },
         {
@@ -85,8 +93,9 @@ export const BENCHMARKS = {
             placed: 60,
             requested: 60,
             layouts: 2,
-            densityPct: 60.0,
+            densityPct: 60,
             smallestGapMm: 1.0,
+            seconds: 2.168,
             verdict: 'ok',
         },
         {
@@ -104,8 +113,9 @@ export const BENCHMARKS = {
             placed: 330,
             requested: 330,
             layouts: 2,
-            densityPct: 90.0,
-            smallestGapMm: 1.016,
+            densityPct: 90,
+            smallestGapMm: 1.015,
+            seconds: 18.846,
             verdict: 'ok',
         },
         {
@@ -124,7 +134,8 @@ export const BENCHMARKS = {
             requested: 460,
             layouts: 1,
             densityPct: 61.5,
-            smallestGapMm: 0.1,
+            smallestGapMm: 0.144,
+            seconds: 2.14,
             verdict: 'ok',
         },
         {
@@ -142,8 +153,9 @@ export const BENCHMARKS = {
             placed: 90,
             requested: 90,
             layouts: 2,
-            densityPct: 90.0,
-            smallestGapMm: 1.0,
+            densityPct: 90,
+            smallestGapMm: 1.015,
+            seconds: 14.628,
             verdict: 'ok',
         },
         {
@@ -163,6 +175,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 60.1,
             smallestGapMm: 0.5,
+            seconds: 16.474,
             verdict: 'ok',
         },
         {
@@ -180,8 +193,9 @@ export const BENCHMARKS = {
             placed: 200,
             requested: 200,
             layouts: 3,
-            densityPct: 64.0,
+            densityPct: 64,
             smallestGapMm: 1.0,
+            seconds: 12.961,
             verdict: 'ok',
         },
         {
@@ -201,6 +215,7 @@ export const BENCHMARKS = {
             layouts: null,
             densityPct: null,
             smallestGapMm: null,
+            seconds: 0.097,
             verdict: 'refused',
         },
         {
@@ -219,7 +234,8 @@ export const BENCHMARKS = {
             requested: 1000,
             layouts: 2,
             densityPct: 58.5,
-            smallestGapMm: 2.4,
+            smallestGapMm: 2.515,
+            seconds: 23.102,
             verdict: 'ok',
         },
     ],
@@ -235,11 +251,11 @@ export const BENCHMARKS = {
         es: 'El caso T-I utiliza 96 piezas de forma libre del conjunto de datos «shirts» de ESICUP, con giros de 90° en 90°. Lo reservamos para las pruebas internas porque sus unidades propias dificultan comparar el aprovechamiento del material con los valores de la tabla. La tabla incluye T-E, una variante de T-A con 12 orientaciones.',
     },
     honesty: {
-        en: 'What we do NOT claim: these densities are ours, on our corpus, at the stated budgets — not a third-party certification, and no benchmark makes one engine universally “best”. The figures come from the first run of each case on the date shown, using the engine’s Docker image identified by the SHA above.',
-        fr: 'Ce que nous ne prétendons pas : ces densités sont les nôtres, sur notre corpus, aux budgets indiqués — pas une certification tierce, et aucun benchmark ne fait d’un moteur « le meilleur » universellement. Ces chiffres proviennent du premier passage de chaque cas à la date indiquée, avec l’image Docker du moteur identifiée par le SHA ci-dessus.',
-        pt: 'O que NÃO afirmamos: esses números de aproveitamento são nossos, no nosso corpus, com os orçamentos indicados — não são uma certificação de terceiros, e nenhum benchmark faz de um motor o “melhor” universalmente. Os números vêm da primeira execução de cada caso na data indicada, com a imagem Docker do motor identificada pelo SHA acima.',
-        it: 'Ciò che NON affermiamo: questi valori sono i nostri, sul nostro corpus, con i budget indicati — non una certificazione di terze parti, e nessun benchmark rende un motore il «migliore» in assoluto. I dati provengono dalla prima esecuzione di ciascun caso nella data indicata, con l’immagine Docker del motore identificata dallo SHA riportato sopra.',
-        de: 'Was wir NICHT behaupten: Diese Werte sind unsere eigenen, auf unserem Korpus, mit den angegebenen Budgets — keine Zertifizierung durch Dritte, und kein Benchmark macht eine Engine allgemein zur „besten“. Die Werte stammen aus dem ersten Durchlauf jedes Testfalls am angegebenen Datum mit dem Docker-Image der Engine, das durch den oben genannten SHA-Wert gekennzeichnet ist.',
-        es: 'Lo que NO afirmamos: estas cifras son nuestras, sobre nuestro corpus, con los presupuestos indicados — no son una certificación de terceros, y ningún benchmark hace de un motor el «mejor» de forma universal. Las cifras proceden de la primera ejecución de cada caso en la fecha indicada, con la imagen Docker del motor identificada por el SHA anterior.',
+        en: 'We timed the first run from DXF import through export or refusal, with up to two cases running at once. Results depend on the machine and may vary between runs.',
+        fr: 'Nous avons chronométré le premier passage, de l’import DXF à l’export ou au refus, avec au plus deux cas en parallèle. Les résultats varient selon le poste et le passage.',
+        pt: 'Cronometramos a primeira execução, da importação DXF à exportação ou recusa, com até dois casos em paralelo. Os resultados variam conforme o computador e a execução.',
+        it: 'Abbiamo cronometrato la prima esecuzione, dall’importazione DXF all’esportazione o al rifiuto, con al massimo due casi in parallelo. I risultati variano in base al computer e all’esecuzione.',
+        de: 'Wir haben den ersten Durchlauf vom DXF-Import bis zum Export oder zur Ablehnung gemessen, mit maximal zwei Fällen gleichzeitig. Die Ergebnisse variieren je nach Rechner und Durchlauf.',
+        es: 'Medimos la primera ejecución desde la importación DXF hasta la exportación o el rechazo, con un máximo de dos casos en paralelo. Los resultados varían según el equipo y la ejecución.',
     },
 }
