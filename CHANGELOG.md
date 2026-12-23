@@ -4,6 +4,44 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.40
+
+*FR*
+
+- Pour chaque référence, gardez les réglages de rotation du projet, imposez un angle fixe ou choisissez les angles autorisés. Le réglage vaut pour toutes les copies de la fiche.
+- Après avoir modifié les quantités, relancez l’optimisation en un clic. Dans le même navigateur, comparez les deux dernières commandes et retrouvez le plan précédent.
+- NestorCut accélère les vérifications entre pièces. Avec un jeu nul, il peut aussi resserrer certains assemblages de pièces polygonales.
+
+*EN*
+
+- For each part number, keep the project’s rotation settings, lock the part at one angle or choose the allowed angles. The setting applies to all copies of that part.
+- After changing quantities, run the optimization again in one click. In the same browser, compare the last two orders and reopen the previous layout.
+- NestorCut checks for overlaps faster. With the gap set to zero, it can also pack some combinations of polygonal parts more tightly.
+
+*PT*
+
+- Para cada referência, mantenha as configurações de rotação do projeto, fixe um ângulo ou escolha os ângulos permitidos. A configuração vale para todas as cópias da ficha.
+- Depois de alterar as quantidades, refaça a otimização com um clique. No mesmo navegador, compare os dois últimos pedidos e reabra o plano anterior.
+- O NestorCut verifica sobreposições mais rápido. Com o espaçamento em zero, também pode agrupar algumas combinações de peças poligonais de forma mais compacta.
+
+*IT*
+
+- Per ogni codice pezzo, mantieni le impostazioni di rotazione del progetto, fissa un angolo o scegli gli angoli consentiti. L’impostazione vale per tutte le copie della scheda.
+- Dopo aver modificato le quantità, riavvia l’ottimizzazione con un clic. Nello stesso browser puoi confrontare gli ultimi due ordini e riaprire il piano precedente.
+- NestorCut verifica più rapidamente le sovrapposizioni. Con la distanza tra i pezzi impostata a zero, può anche disporre alcune combinazioni di pezzi poligonali in modo più compatto.
+
+*DE*
+
+- Übernehmen Sie für jede Teilenummer die Dreheinstellungen des Projekts, legen Sie einen festen Winkel fest oder wählen Sie die zulässigen Winkel aus. Die Einstellung gilt für alle Exemplare des Teils.
+- Nach einer Mengenänderung starten Sie die Optimierung mit einem Klick erneut. Im selben Browser können Sie die letzten beiden Aufträge vergleichen und den vorherigen Schnittplan wieder öffnen.
+- NestorCut prüft schneller, ob sich Teile überlappen. Bei einem Teileabstand von null kann es bestimmte Kombinationen von Vielecken auch dichter anordnen.
+
+*ES*
+
+- Para cada referencia, conserva los ajustes de giro del proyecto, fija un ángulo o elige los ángulos permitidos. El ajuste se aplica a todas las copias de la ficha.
+- Tras cambiar las cantidades, vuelve a optimizar con un clic. En el mismo navegador puedes comparar los dos últimos pedidos y volver a abrir el plano anterior.
+- NestorCut comprueba los solapamientos más rápido. Con la separación a cero, también puede agrupar algunas combinaciones de piezas poligonales de forma más compacta.
+
 ## V0.9.39
 
 *FR*
