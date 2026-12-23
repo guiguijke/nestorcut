@@ -1,6 +1,6 @@
 use crate::quantify::quantify_collision_poly_container;
 #[cfg(not(feature = "simd"))]
-use crate::quantify::quantify_collision_poly_poly;
+use crate::quantify::bounded_pair_loss;
 #[cfg(feature = "simd")]
 use crate::quantify::simd::circles_soa::CirclesSoA;
 #[cfg(feature = "simd")]
@@ -83,8 +83,7 @@ impl<'a> CollisionLossEvaluator<'a> {
 
                 #[cfg(not(feature = "simd"))]
                 {
-                    let loss = quantify_collision_poly_poly(other_shape, shape) * weight;
-                    (loss <= max_loss).then_some(loss)
+                    bounded_pair_loss(other_shape, shape, weight, max_loss)
                 }
             }
             BasicHazardEntity::Exterior => Some(

@@ -901,6 +901,17 @@ sink,
         let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
         if let Some(source) = source {
             source.repair(&mut exported, config)?;
+            // Finish a left-oriented sheet only after its height pass. Keep
+            // the sheet envelope and all raw-hole clearances intact.
+            if standalone_spp && gravity_on && two_phase && config.raw_holes.is_none()
+                && let Some(width) = max_width
+            {
+                for run in &mut exported {
+                    if run.bias == Some(DirBias::LeftFirst) {
+                        let _ = source.compact_strip(run, Some(width));
+                    }
+                }
+            }
         }
         let merged = merge_sp_runs(
             &source_instance,
@@ -1094,6 +1105,13 @@ sink,
     let mouth = crate::mouth_guard::guard_sp_runs(&ext_instance, config, &mut exported);
     if let Some(source) = source {
         source.repair(&mut exported, config)?;
+        // Only a free, zero-clearance strip optimises length alone. Never
+        // interfere with sheet finishing, offcut directions or merge-only runs.
+        if standalone_spp && max_width.is_none() && config.gravity() {
+            for run in &mut exported {
+                let _ = source.compact_strip(run, None);
+            }
+        }
     }
     let merged = merge_sp_runs(
         &source_instance,
