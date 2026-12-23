@@ -58,7 +58,51 @@ import { showSheetOffcutColumn } from './reportLayout.js'
 import { supplyColumn } from './reportSupply.js'
 import { maxFillRequestedBySlug } from './maxFillReport.js'
 
+// Une ancienne commande sans détail fiable conserve ses quantités placées.
+// Les demandes en remplissage maximum viennent du rapport de l'option.
+export function fixedOrderDemand(snapshot, total) {
+    const files = snapshot?.files
+    if (!Array.isArray(files) || !files.length) return null
+    const bySlug = new Map()
+    let sum = 0
+    for (const f of files) {
+        if (!f?.slug || bySlug.has(f.slug) || f.mode !== 'fixed'
+            || !Number.isSafeInteger(f.requested) || f.requested < 0) return null
+        bySlug.set(f.slug, f.requested)
+        sum += f.requested
+    }
+    return sum > 0 && sum === Number(total) ? Object.fromEntries(bySlug) : null
+}
+
 const arr = (v) => (Array.isArray(v) ? v : [])
+
+// Une pose par bloc, même si plusieurs pièces physiques sont découpées.
+// En remplissage maximum, les anciens rapports sans détail par tôle
+// donnent encore les poses de l'option par fiche.
+function measuredPoses(rows, mf) {
+    if (rows.length && rows.every(row => Number.isInteger(row.partCount))) {
+        return rows.reduce((sum, row) => sum + row.partCount, 0)
+    }
+    if (!mf) return null
+    return [...arr(mf.fiches), ...arr(mf.fixes)].reduce((n, f) => n + (Number(f.posees) || 0), 0)
+}
+
+// Les quantités du job décrivent l'option 1. Chaque autre option peut
+// laisser des demandes fixes en attente ou placer plus de pièces au maximum.
+export function reportPlacementCounts(job, report) {
+    const { requested, placed } = job
+    if (!report) return { requested, placed }
+    const missing = report.unplaced
+    if (report.maxFill) {
+        const n = measuredPoses(arr(report.sheets), report.maxFill)
+        const unplaced = Math.max(Number(missing) || 0, Number(report.maxFill.unplaced) || 0)
+        return { placed: n, requested: n + unplaced }
+    }
+    if (Number.isInteger(missing) && Number.isInteger(requested)) {
+        return { requested, placed: Math.max(0, requested - missing) }
+    }
+    return { requested, placed: measuredPoses(arr(report.sheets)) ?? placed }
+}
 const clean = (v) => (v == null ? '' : String(v).trim())
 
 /**
@@ -139,10 +183,6 @@ export function buildReportPdfModel(input) {
     // Remplissage maximum : chaque option livre ses propres lots, donc son propre posé. Les
     // scalaires du job (`inp.placed`) sont ceux de l'option 1 : on lit le rapport de l'option montrée.
     const mf = report?.maxFill
-    const mfPlaced = mf
-        ? (mf.fiches || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
-            + (mf.fixes || []).reduce((n, f) => n + (Number(f.posees) || 0), 0)
-        : null
     const requested = Number(inp.requested) || 0
     // Quantités de l'option affichée. Les rapports historiques comptaient chaque
     // bloc rigide comme une pose et détaillaient ses composants dans report.blocks.
@@ -152,8 +192,7 @@ export function buildReportPdfModel(input) {
         if (readable(previews[i], row)) return previews[i].parts.length
         return null
     })
-    const posesPerSheet = rows.every((row) => Number.isInteger(row.partCount))
-    const poseCount = rows.length && posesPerSheet ? rows.reduce((sum, row) => sum + row.partCount, 0) : (mf ? mfPlaced : Number(inp.placed) || 0)
+    const poseCount = measuredPoses(rows, mf) ?? (Number(inp.placed) || 0)
     const blockExtras = Math.max(0, (Number(report?.blocks?.pieces) || 0) - (Number(report?.blocks?.placed) || 0))
     const physicalBySheet = counts.reduce((sum, count, i) => sum + (count ?? rows[i].partCount ?? 0), 0)
     const physical = Math.max(poseCount + blockExtras, physicalBySheet)

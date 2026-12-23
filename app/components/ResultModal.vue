@@ -13,7 +13,7 @@
                 />
                 <HelpDot v-if="(alternatives || []).length >= 2" topic="alternatives" />
             </span>
-            <div class="result-space__panes">
+            <div :key="resultModalData.slug" class="result-space__panes">
                 <ResultViewer
                     class="result-space__viewer"
                     :d="bundle"
@@ -41,7 +41,21 @@
                     @download-all-jobs="downloadLocalAllJobs"
                     @copy-slug="copySlug"
                     @close="resultDialog = false"
-                />
+                >
+                    <template #comparison>
+                        <p v-if="orderIsDifferent" class="order-warning" role="status" data-testid="order-outdated">
+                            {{ t('order.outdated') }}
+                        </p>
+                        <button v-if="orderReturn" type="button" class="order-return"
+                                data-testid="order-return" @click="returnToComparison">
+                            {{ t('order.return') }}
+                        </button>
+                        <OrderComparison v-else-if="orderComparison"
+                                         :comparison="orderComparison" :option="activeAlt"
+                                         :reoptimization="resultModalData.localRecord?.reoptimization"
+                                         :can-open="Boolean(previousOrder)" @previous="openPreviousOrder" />
+                    </template>
+                </ResultReport>
             </div>
             <p v-if="pdfError" role="alert">{{ pdfError }}</p>
             <p v-else-if="pdfBusy" role="status">{{ t('reportPdf.working') }}</p>
@@ -52,10 +66,11 @@
 <script setup>
 import { composeThinPartsLine } from '~/composables/importFindings'
 import { filesStore } from '~/composables/files'
+import { compareOrders, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { altDensityPctOf, whyFirstKind } from '~/utils/resultQuality'
 import { zoneBadge } from '~/utils/reportLayout'
 import { edgeReportModel, overhangMarginMm, widenSvgViewBox } from '~/utils/overhangView'
-import { numbersMissingReason } from '~/utils/reportPdfModel'
+import { fixedOrderDemand, numbersMissingReason, reportPlacementCounts } from '~/utils/reportPdfModel'
 import { iconType } from '~~/constants/icon.constants'
 import { sizeType } from '~~/constants/size.constants'
 import { themeType } from '~~/constants/theme.constants'
@@ -302,8 +317,7 @@ const isUnfit = computed(() => unref(activeVerdict) === 'unfit')
 // Z3 (vérif 2026-09-05) : solution partielle — bandeau ambre avec leviers
 // (le posé est découpage : jamais le bandeau rouge unfit).
 const isPartial = computed(() => unref(activeVerdict) === 'partial')
-const partialUnplacedCount = computed(() =>
-    (unref(activeReport)?.unplaced || 0) || unref(unfitData)?.unplaced || 0)
+const partialUnplacedCount = computed(() => unref(unfitData)?.unplaced ?? 0)
 const partialHasLevers = computed(() => {
     const u = unref(unfitData) || {}
     return Boolean(u.sheetsNeeded || u.maxParts != null || u.maxSpacingMm != null)
@@ -325,7 +339,7 @@ const unfitData = computed(() => {
         maxParts: jobUnfit?.maxPartsAtSpacing ?? null,
         maxSpacingMm: jobUnfit?.maxSpacingForFitMm ?? null,
         maxSpacingZeroFits: jobUnfit?.maxSpacingZeroFits === true,
-        unplaced: jobUnfit?.unplaced ?? null,
+        unplaced: r.unplaced ?? jobUnfit?.unplaced ?? null,
         overflowMm,
         reason: jobUnfit?.reason ?? (overflowMm != null ? 'strip' : 'layout'),
     }
@@ -370,7 +384,7 @@ onMounted(() => {
     isFullScreen.value = localStorage.getItem('isFullScreen') === 'true'
 })
 
-watch(resultDialog, async (isOpen) => {
+function resetResultView(isOpen, option = 0) {
     // Fabrication en cours d'un autre résultat : abandonnée, ses suites ne touchent plus rien ici.
     pdfToken += 1
     pdfBusy.value = false
@@ -378,7 +392,7 @@ watch(resultDialog, async (isOpen) => {
     if (isOpen) {
         openSeq += 1
         activePart.value = 0
-        activeAlt.value = 0
+        activeAlt.value = option
         viewMode.value = 'color'
         // §2.4 (02/11) : `locked_sheets_view` au plus une fois par ouverture.
         // La session de suivi n'est ARMÉE qu'ici, après la remise à zéro de
@@ -394,6 +408,11 @@ watch(resultDialog, async (isOpen) => {
     } else {
         viewSession = false
     }
+}
+const orderReturn = ref(null)
+watch(resultDialog, (isOpen) => {
+    orderReturn.value = null
+    resetResultView(isOpen)
 })
 
 // Alternative layouts (best density first). When empty (legacy jobs), the
@@ -437,6 +456,11 @@ const selectViewMode = (mode) => {
 
 // ---- nesting report (measured verification, per active alternative) ------
 const activeReport = computed(() => unref(alternatives)[unref(activeAlt)]?.report || null)
+const activeCounts = computed(() => reportPlacementCounts(unref(resultModalData), unref(activeReport)))
+const allPlaced = computed(() => {
+    const { requested, placed } = unref(activeCounts)
+    return requested != null && requested === placed && !unref(isUnfit) && !unref(isPartial)
+})
 // AB2 (L2-bis) : options écartées au filet final (diagnostic conservé).
 const discardedCount = computed(() => unref(resultModalData).discardedCount || 0)
 // C03 : seed absent → masqué (pas de « seed — »).
@@ -669,21 +693,10 @@ const reportPdfInput = () => {
     const names = recAlt?.fileNames || {}
     const projectFiles = unref(onJobProject) ? (filesStore.getters.projectFiles || []) : []
     const fileName = (slug) => names[slug] || projectFiles.find((f) => f.slug === slug)?.name || slug
-    // Quantité demandée par fichier : celle du projet à l'écran, seulement si elle
-    // redonne EXACTEMENT le total demandé de ce résultat (réglages inchangés depuis).
-    let requestedBySlug = null
-    if (projectFiles.length) {
-        const map = {}
-        let sum = 0
-        for (const f of projectFiles) {
-            const n = Number(f.count) || 0
-            if (n > 0) {
-                map[f.slug] = n
-                sum += n
-            }
-        }
-        if (sum > 0 && sum === Number(data?.requested)) requestedBySlug = map
-    }
+    // Deux commandes de même total peuvent permuter les quantités. Le PDF
+    // d'un résultat rouvert ne doit jamais les emprunter au projet à l'écran.
+    const snapshot = latestOrderJob([data], data?.projectSlug)?.localRecord.orderSnapshot
+    const requestedBySlug = fixedOrderDemand(snapshot, data?.requested)
     const projectLabel = (globalGetters.projectsList || []).find((p) => p.slug === data.projectSlug)?.name
     const rawEdge = unref(requestedEdgeMm)
     const edgeMm = rawEdge != null && rawEdge !== '' && Number.isFinite(Number(rawEdge)) ? Number(rawEdge) : null
@@ -700,8 +713,8 @@ const reportPdfInput = () => {
         resultId: String(data.slug || ''),
         optionNumber: altIdx + 1,
         dateText: new Date().toLocaleDateString(intlTag(unref(locale)), { year: 'numeric', month: 'long', day: 'numeric' }),
-        requested: data.requested,
-        placed: data.placed,
+        requested: unref(activeCounts).requested,
+        placed: unref(activeCounts).placed,
         report: unref(activeReport),
         sheets: unref(reportSheets),
         totals: unref(reportTotals),
@@ -914,11 +927,10 @@ const reportBadges = computed(() => {
     // §1.2c : « All parts placed » n'est JAMAIS vert quand le verdict est
     // unfit (pièces posées mais hors tôle = pas découpables).
     // Le remplissage maximum détaille déjà ses quantités par fiche dans le rapport.
-    if (!unref(placementRows).length) {
-        const allPlaced = unref(resultModalData).requested === unref(resultModalData).placed
+    if (!unref(placementRows).length && unref(allPlaced)) {
         badges.push({
-            ok: allPlaced && !unref(isUnfit),
-            label: tp('report.allPlaced', unref(resultModalData).placed),
+            ok: true,
+            label: tp('report.allPlaced', unref(activeCounts).placed),
             quantityCheck: true,
         })
     }
@@ -1181,6 +1193,40 @@ const onJobProject = computed(() => isOnJobProject(
     filesStore.getters.projectSlug,
     unref(resultModalData)?.projectSlug,
 ))
+// L'ancienne proposition reste consultable avec ses propres fichiers et
+// verrous. Le changement de plan n'écrit jamais dans la commande du projet.
+const orderIsDifferent = computed(() => resultDialog.value && isLocal.value && onJobProject.value
+    && quantityChanged(resultModalData.value, filesStore.getters.requestBody))
+const orderComparison = computed(() => resultDialog.value && isLocal.value && !orderReturn.value
+    ? compareOrders(resultModalData.value, activeAlt.value)
+    : null)
+function findOrder(slug) {
+    if (!slug) return null
+    const job = getters.resultsList.find(item => item.slug === slug)
+    return job && latestOrderJob([job], resultModalData.value.projectSlug)
+}
+const previousOrder = computed(() => findOrder(orderComparison.value?.previousSlug))
+function showOrder(job, alt) {
+    globalStore.actions.setModalResultData(job)
+    resetResultView(true, alt)
+}
+function openPreviousOrder() {
+    const job = previousOrder.value
+    if (!job) return
+    const alt = orderComparison.value.previousAltId
+    orderReturn.value = { slug: resultModalData.value.slug, alt: activeAlt.value }
+    showOrder(job, alt)
+}
+function returnToComparison() {
+    const job = findOrder(orderReturn.value?.slug)
+    if (!job) {
+        resultDialog.value = false
+        return
+    }
+    const alt = orderReturn.value.alt
+    orderReturn.value = null
+    showOrder(job, alt)
+}
 // D10 : refus de capacité rouvert depuis la carte — panneau d'actions au
 // lieu des lignes brutes (« capacity_exceeded »).
 const capacityErrorPanel = computed(() =>
@@ -1304,6 +1350,8 @@ const bundle = computed(() => ({
     fmtAreaStacked,
     unitLabel: unref(unitLabel),
     resultModalData: unref(resultModalData),
+    activeCounts: unref(activeCounts),
+    allPlaced: unref(allPlaced),
     alternatives: unref(alternatives),
     activeAlt: unref(activeAlt),
     activePart: unref(activePart),
@@ -1409,6 +1457,22 @@ const onExportIntent = ({ action, trackingTag }) => {
 </script>
 
 <style lang="scss" scoped>
+.order-warning {
+    padding: var(--sp-2);
+    border-left: 3px solid var(--info);
+    color: var(--label-primary);
+    background: var(--info-bg);
+    font-size: var(--fs-13);
+    text-align: left;
+}
+.order-return {
+    padding: var(--sp-2);
+    font-weight: 600;
+    color: var(--accent-primary);
+    cursor: pointer;
+    text-decoration: underline;
+}
+
 /* U3 passe 2 — l'espace de resultat. Le dialogue est plein ecran ; c'est
    le volet rapport qui defile, jamais la boite. */
 .result-space {

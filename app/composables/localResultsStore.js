@@ -58,6 +58,26 @@ export async function listLocalResults(projectSlug) {
     })
 }
 
+// L'index de projet trie par slug, pas par date. Le curseur ne garde qu'un
+// seul candidat en mémoire et relit aussi les suppressions d'un autre onglet.
+// Important à la finition d'un calcul, avant de générer ses nouveaux exports.
+export async function latestLocalResult(projectSlug, accepts) {
+    if (!projectSlug) return null
+    const db = await openDb()
+    return new Promise((resolve, reject) => {
+        let best = null
+        const request = tx(db, 'readonly').index('projectSlug').openCursor(projectSlug)
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+            const cursor = request.result
+            if (!cursor) return resolve(best)
+            const record = cursor.value
+            if ((!best || record.createdAt > best.createdAt) && accepts(record)) best = record
+            cursor.continue()
+        }
+    })
+}
+
 export async function purgeProject(projectSlug) {
     const db = await openDb()
     const all = projectSlug == null ? [] : await listLocalResults(projectSlug)

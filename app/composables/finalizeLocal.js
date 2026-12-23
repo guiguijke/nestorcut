@@ -19,6 +19,7 @@ import { linearCutItems } from '../utils/linearCutItems.js'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
 import { compareStockScores, deliveredScore, unlimitedLayoutTest } from '../utils/sheetStock.js'
+import { competeWithPrevious } from './resumeOrder'
 
 /** Contour d'une tôle importée (repère de la tôle : la tôle ENTIÈRE, la
  * VRAIE — à distance au bord, le contour d'origine de `sheetFrames`, jamais le
@@ -352,7 +353,13 @@ async function appendBppGrid(result, payload) {
  * puis remises dans l'ordre affiché).
  * @returns {{ alternatives, liveLayout, placed, allAlternativesInvalid, localDiscarded, result, jobSheets }}
  */
-export async function assembleBrowserArtifacts({ result, payload, sources, jobSlug, qa = null, withPositions = true }) {
+export async function assembleBrowserArtifacts({ resume, ...args }) {
+    const free = await assemblePlan(args)
+    if (!resume) return free
+    return competeWithPrevious(free, resume, args.payload, result => assemblePlan({ ...args, result }, true))
+}
+
+async function assemblePlan({ result, payload, sources, jobSlug, qa = null, withPositions = true }, resuming = false) {
     // Entités réelles des sources (positions des pièces), lues une fois par source.
     const entityIndex = entityIndexOf(sources)
     const circleShapes = new Map()
@@ -368,7 +375,7 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
     const qaDiscarded = []
     let structMultiDiag = null
     try {
-        structMultiDiag = await appendBppGrid(result, payload)
+        if (!resuming) structMultiDiag = await appendBppGrid(result, payload)
     } catch (e) {
         structMultiDiag = { built: false, error: String(e) }
     }

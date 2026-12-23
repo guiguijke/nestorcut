@@ -53,19 +53,19 @@
                 <!-- E4-a : le badge compte les BLOCS demandés ; le décompte
                      des pièces du dessin voyage en annotation (§8.1.3). -->
                 <UiBadge
-                    v-if="!placementRows.length && resultModalData.requested === resultModalData.placed"
+                    v-if="!placementRows.length && allPlaced"
                     tone="ok"
                     dot
                     data-testid="badge-all-placed"
                 >
-                    {{ blocksInfo ? t('result.allPlacedBlocks', { m: blocksInfo.pieces, n: blocksInfo.placed }) : t('result.allPlaced') }}
+                    {{ blocksInfo && blocksInfo.placed === activeCounts.placed ? t('result.allPlacedBlocks', { m: blocksInfo.pieces, n: blocksInfo.placed }) : t('result.allPlaced') }}
                 </UiBadge>
                 <template v-else-if="!placementRows.length || isPartial">
                     <UiBadge tone="warn" dot data-testid="badge-partial-placed">
-                        {{ t('result.placed', { n: resultModalData.placed }) }}
+                        {{ t('result.placed', { n: activeCounts.placed }) }}
                     </UiBadge>
                     <span class="result-report__state-note">
-                        {{ t('result.neededToPlace', { n: resultModalData.requested }) }}
+                        {{ t('result.neededToPlace', { n: activeCounts.requested }) }}
                     </span>
                 </template>
                 <span
@@ -77,6 +77,7 @@
                 </span>
             </div>
         </header>
+        <slot name="comparison" />
             <!-- D10 (02/11) : refus de capacité rouvert (le panneau de la page
                  disparaît au rechargement) — les leviers et l'action au lieu
                  des lignes brutes et du code `capacity_exceeded`. -->
@@ -583,6 +584,8 @@ const showOffcutCol = computed(() =>
     showSheetOffcutColumn(props.d.reportSheets, props.d.activeReportOffcut || props.d.activeOffcut))
 const unitLabel = computed(() => props.d.unitLabel)
 const resultModalData = computed(() => props.d.resultModalData)
+const activeCounts = computed(() => props.d.activeCounts)
+const allPlaced = computed(() => props.d.allPlaced)
 const isHaveError = computed(() => props.d.isHaveError)
 const isUnfit = computed(() => props.d.isUnfit)
 const isPartial = computed(() => props.d.isPartial)

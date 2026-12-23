@@ -76,6 +76,13 @@
             @addFiles="addFiles"
             class="content__files"
         />
+        <div v-if="orderChanged && !runningJob && !localComputeRunning && !nestBusy"
+             class="order-notice" data-testid="order-changed">
+            <span role="status">{{ t('order.changed') }}</span>
+            <button type="button" data-testid="order-open-last" @click="openLastOrder">
+                {{ t('order.openLast') }}
+            </button>
+        </div>
         <section ref="liveSection" class="atelier">
             <div class="atelier__stage stage" :class="{ 'stage--live': stageLive }">
                 <div class="stage__head">
@@ -318,6 +325,7 @@ import {
 import { isLocalComputeEnabled } from "~/composables/localCompute";
 import { hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
 import { invalidateLocalRecords } from "~/composables/localHydrate";
+import { latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useLocalMode } from "~/composables/useLocalMode";
 import { itemGeometryParams } from "~/composables/localGeomError";
 import { belongsToProject, pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
@@ -964,9 +972,20 @@ const pageTitle = computed(() => {
     return filesGetters.projectName || t('project.files', { n: unref(filesCount) })
 });
 
+// La commande sauvegardée avec le dernier plan reste la référence, même
+// après rechargement, annulation ou refus du calcul suivant.
+const lastOrder = computed(() => isLocalProject.value
+    ? latestOrderJob(resultsList.value, pageSlug.value)
+    : null)
+const orderChanged = computed(() => !!lastOrder.value && quantityChanged(lastOrder.value, filesGetters.requestBody))
+const openLastOrder = () => {
+    if (!lastOrder.value) return
+    globalStore.actions.setModalResultData(lastOrder.value)
+    resultDialog.value = true
+}
 const stageLive = computed(() => {
     if (unref(localComputeRunning) && unref(localLive)) return unref(localLive)
-    return unref(liveResult) || unref(localReveal) || null
+    return unref(liveResult) || (orderChanged.value ? null : unref(localReveal)) || null
 });
 
 // Le job entier est fini : sur l'appareil, plus aucun calcul en cours, le bouton
@@ -1271,6 +1290,9 @@ watch(pageSlug, async (s, prev) => {
     })
 }, { immediate: true })
 const btnLabel = computed(() => {
+    if (orderChanged.value) return maxFillOn.value
+        ? t('order.reoptimizeMax')
+        : tp('order.reoptimize', filesCount.value)
     // Une fiche cochée « Insérer le maximum de pièces » : on ne compte pas de pièces.
     if (unref(maxFillOn)) return t('settings.nestMax')
     return tp('settings.nestFiles', unref(filesCount))
@@ -1656,6 +1678,31 @@ const startsNest = () => {
         flex-wrap: wrap;
         gap: 8px;
         margin-top: 12px;
+    }
+}
+
+.order-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    margin-bottom: var(--sp-3);
+    color: var(--label-primary);
+    background: var(--info-bg);
+    border-left: 3px solid var(--info);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-13);
+    line-height: 1.45;
+
+    span { flex: 1 1 20rem; }
+    button {
+        min-height: 36px;
+        color: var(--accent-primary);
+        font-weight: 600;
+        text-decoration: underline;
+        cursor: pointer;
     }
 }
 

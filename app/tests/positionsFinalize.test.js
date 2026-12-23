@@ -158,6 +158,50 @@ describe('finalisation : positions des pièces d\'un disque importé de 153 mm',
 })
 
 describe('rapport PDF : identifiants de fichier de chaque forme de l’aperçu (svgSlugs)', () => {
+    it('two copies of a rigid two-contour drawing remain two placements in the comparison', async () => {
+        const twin = enc(entitiesHeader + [5, 25].map((x, i) =>
+            `0\nCIRCLE\n5\nC${i + 1}\n8\n0\n10\n${x}\n20\n10\n40\n5\n`).join('') + '0\nENDSEC\n0\nEOF\n')
+        const block = {
+            ...parts[3], id: 0, count: 2, handles: ['C1', 'C2'],
+            block: { parts: 2 }, blockParts: [5, 25].map(x => ({ coords: ringOf(x, 10, 5), holes: [] })),
+        }
+        const payload = payloadOf({ parts: [block] })
+        payload.instance.items = [{ id: 0, demand: 2 }]
+        const result = resultOf()
+        result.alternatives[0].solution.layouts[0].placed_items = [place(0, 40, 50), place(0, 80, 90)]
+        const { alternatives } = await assembleBrowserArtifacts({
+            result, payload, sources: { rect: twin }, jobSlug: 'pair',
+        })
+        const [alt] = alternatives
+        expect(alt.svgSlugs).toEqual([['rect', 'rect', 'rect', 'rect']])
+        expect(alt.svgPoses).toEqual([[0, 0, 1, 1]])
+        expect(alt.report.blocks).toMatchObject({ placed: 2, pieces: 4 })
+        const { orderResultFields, compareOrders } = await import('../composables/orderComparison')
+        const { loadLocalRecords, invalidateLocalRecords } = await import('../composables/localHydrate')
+        const store = await import('../composables/localResultsStore')
+        const previous = { slug: 'old', projectSlug: 'p', createdAt: 1, alternatives }
+        const current = { ...previous, slug: 'pair', createdAt: 2 }
+        const request = {
+            alternatives, ownerId: 'owner', projectSlug: 'p', fileNames: { rect: 'Pair.dxf' },
+            fetched: { mode: 'client-built', files: [{ slug: 'rect', count: 2, rotations: [0] }], params: {} },
+        }
+        vi.stubGlobal('authStore', { getters: { user: { id: 'owner' } } })
+        const read = vi.spyOn(store, 'listLocalResults').mockResolvedValue([previous, current])
+        try {
+            Object.assign(previous, orderResultFields({ ...request, jobSlug: 'old' }))
+            Object.assign(current, orderResultFields({ ...request, jobSlug: 'pair', previous }))
+            await loadLocalRecords(true)
+            const job = hydrateLocalItem({ slug: 'pair', projectSlug: 'p', status: 'done' }, current)
+            const comparison = compareOrders(job)
+            expect(comparison.after).toMatchObject({ requested: 2, placed: 2, densityPct: alt.report.totals.densityPct })
+            expect(comparison.rows[0].after.placed).toBe(2)
+        } finally {
+            invalidateLocalRecords()
+            read.mockRestore()
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('une liste par tôle, dans l’ordre des formes du SVG, sans rien changer au SVG', async () => {
         const out = await assembleBrowserArtifacts({ result: resultOf(), payload: payloadOf(), sources, jobSlug: 'job' })
         const alt = out.alternatives[0]

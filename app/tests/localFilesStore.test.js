@@ -57,6 +57,16 @@ function createFakeIndexedDB() {
             }),
             getAll: () => wrap(() => [...store.data.values()]),
             index: (indexName) => ({
+                openCursor: (key) => {
+                    const rows = [...store.data.values()].filter(r => r[store.indexes.get(indexName)] === key)
+                    const req = makeRequest()
+                    const advance = () => queueMicrotask(() => {
+                        req.result = rows.length ? { value: rows.shift(), continue: advance } : null
+                        req.onsuccess?.()
+                    })
+                    advance()
+                    return req
+                },
                 getAll: (key) => wrap(() => {
                     const field = store.indexes.get(indexName)
                     return [...store.data.values()].filter((rec) => rec?.[field] === key)
@@ -241,6 +251,16 @@ describe('localFilesStore', () => {
 })
 
 describe('localResultsStore — regression apres refactor (openDb partage)', () => {
+    it('selects by result date within the given project and re-reads purges', async () => {
+        for (const [slug, createdAt, projectSlug] of [
+            ['a', 1, 'p'], ['b', 8, 'p'], ['c', 9, 'p'], ['d', 4, 'p'], ['e', 10, 'q'],
+        ]) await resultsStore.saveLocalResult({ slug, projectSlug, createdAt })
+        const last = () => resultsStore.latestLocalResult('p', rec => rec.slug !== 'c')
+        expect((await last()).slug).toBe('b')
+        await resultsStore.purgeProject('p')
+        expect(await last()).toBeNull()
+    })
+
     it('save/get/list/purge inchanges', async () => {
         await resultsStore.saveLocalResult({ slug: 'j1', projectSlug: 'p1', createdAt: 1 })
         await resultsStore.saveLocalResult({ slug: 'j2', projectSlug: 'p1', createdAt: 2 })

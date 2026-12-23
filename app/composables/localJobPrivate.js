@@ -14,6 +14,8 @@
  */
 import { markRaw } from 'vue'
 import { saveLocalResult } from './localResultsStore'
+import { currentOrderOwner, orderCompatibilityKey, orderResultFields, previousOrderResult } from './orderComparison'
+import { previousPlan, resumeSeedFor } from './resumeOrder'
 import {
     normalizeLayouts,
     realSheetDims,
@@ -564,7 +566,8 @@ async function buildClientPayload(meta) {
     // gardés dans le record du navigateur, le slug opaque n'a aucun sens pour
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
-    return { payload, cutSources, sources, itemMap, placementSheets, fileNames, ...(sheetcam ? { sheetcam } : {}) }
+    const revisions = records.map(r => r.storageRevision)
+    return { payload, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -633,6 +636,7 @@ async function runMaxFillJob(jobSlug, payload, { runPool, onLive, walks, concurr
 }
 
 export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap } = {}) {
+    const ownerId = currentOrderOwner()
     // §M.3 (audit 2026-08-29, durci 2026-08-31) : fetch SANS timeout — un
     // serveur qui ne répond jamais laissait le slot du registre occupé à vie
     // (running=1, bouton « Imbriquer » muet jusqu'au rechargement). Borné :
@@ -655,6 +659,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     let localCutSources = null
     // Slug -> nom affiché du fichier (projet « Cet appareil » seulement).
     let fileNames = null
+    let revisions = null
     if (fetched?.mode === 'client-built') {
         try {
             const built = await buildClientPayload(fetched)
@@ -665,6 +670,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             placementSheets = built.placementSheets
             sheetcamContext = built.sheetcam || null
             fileNames = built.fileNames || null
+            revisions = built.revisions
         } catch (e) {
             // Géométrie locale absente ou instance invalide : refund propre,
             // jamais de quota consommé sur un job qui n'a pas pu démarrer.
@@ -944,6 +950,19 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         console.warn('structural grid pass failed', e)
     }
 
+    // La recherche libre a déjà eu tout son budget. L'historique ne fournit
+    // qu'une proposition supplémentaire, jamais une contrainte du solveur.
+    // Ne jamais inclure les poses précédentes dans le payload ni sa graine.
+    let previous = null
+    let resume = null
+    let reoptimization = null
+    if (ownerId && projectSlug && fetched?.mode === 'client-built') {
+        try {
+            previous = await previousOrderResult({ projectSlug, jobSlug, ownerId })
+            resume = previousPlan(previous, payload, revisions, orderCompatibilityKey(fetched))
+        } catch { /* historique local indisponible : conserver le calcul libre */ }
+    }
+
     // Artefacts calculés navigateur (SVG/rapport/DXF), forme serveur.
     // assembleBrowserArtifacts applique l'expansion meta + post-pass et
     // MUTE les layouts — `placed` est donc recalculé APRÈS. P4 : Worker
@@ -957,6 +976,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     {
         const assembled = await assembleBrowserArtifactsOffThread({
             result, payload: localCutSources ? { ...payload, cutSources: localCutSources } : payload, sources, jobSlug,
+            ...(resume ? { resume } : {}),
             // Positions des pièces : seulement pour un job construit dans le navigateur.
             withPositions: fetched?.mode === 'client-built',
             // §17.2 : le harnais peut demander l'état MOTEUR des layouts,
@@ -978,6 +998,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             return { ok: false, error: assembled.cutExportError }
         }
         alternatives = assembled.alternatives || []
+        reoptimization = assembled.reoptimization
         liveLayout = assembled.liveLayout || null
         placed = assembled.placed || 0
         if (assembled.maxFillStats) requested = assembled.maxFillStats.requested
@@ -1126,11 +1147,25 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         }
     }
 
+    let orderFields = {}
+    if (ownerId && projectSlug && fetched?.mode === 'client-built') {
+        try {
+            orderFields = orderResultFields({
+                fetched, payload, alternatives, projectSlug, jobSlug, ownerId, previous, fileNames, itemMap,
+            })
+            if (orderFields?.orderSnapshot) {
+                const seed = resumeSeedFor(payload, result, revisions)
+                if (seed) orderFields.resumeSeed = seed
+                if (reoptimization) orderFields.reoptimization = reoptimization
+            }
+        } catch { /* un échec du comparatif ne doit pas faire perdre les DXF */ }
+    }
     try {
         await saveLocalResult({
             slug: jobSlug,
             projectSlug: projectSlug || null,
             createdAt: Date.now(),
+            ...orderFields,
             ...(jobError ? { sheetcamJobError: jobError } : {}),
             // Lot J4-bis : les constats de reserve d'amorce (refus, trous
             // retires du nesting) voyagent jusqu'au record, donc jusqu'a

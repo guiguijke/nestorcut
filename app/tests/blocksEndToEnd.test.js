@@ -91,6 +91,7 @@ import { attachRingHulls, buildLocalPayload } from '../composables/localPayloadB
 import { runPool } from '../composables/localPool'
 import { runMaxFill } from '../composables/localMaxFill'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
+import { resumeSeedFor, previousPlan } from '../composables/resumeOrder'
 import { nestedInForLayout, normalizeLayouts } from '../composables/localBridge'
 import { geoCanonicalDxf, geoImportFile, geoImportSheet, geoOffsetRing, geoOpenHoles, geoPinwheelCapacity } from '../composables/geometryClient'
 import { readDxfEntities } from '../utils/dxfEntities'
@@ -156,6 +157,82 @@ const dxf = entities => new TextEncoder().encode([
     0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
     0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
 ].join('\n'))
+
+it('rejoue le plan réduit sans réemployer ses exports et préserve le calcul libre quand il gagne', async () => {
+    const ring = centered(30, 12).slice(0, -1)
+    const sources = { rect: await geoCanonicalDxf(dxf([0, 'LWPOLYLINE', 5, '10', 8, 'CUT', 90, 4,
+        70, 1, ...ring.flatMap(([x, y]) => [10, x, 20, y])])) }
+    const { parts } = await geoImportFile(sources.rect)
+    const make = async count => {
+        const files = [{ slug: 'rect', name: 'rect.dxf', count, parts, rotations: [0] }]
+        const { payload, ringHulls, cutSources } = await buildLocalPayload({ files, sources, params: {
+            sheets: [{ width: 120, height: 50, count: 2 }], space: 2, edgeDistance: 3, directions: ['left'],
+        } }, deps)
+        attachRingHulls(payload, ringHulls)
+        return { ...payload, cutSources }
+    }
+    const result = (...sheets) => ({ problem: 'bpp', alternatives: [{
+        bias: 'left', structural: true, selfContained: true,
+        solution: { layouts: sheets.map(xs => ({ container_id: 0, edgeReal: true, placed_items: xs.map(x => ({
+            item_id: 0, transformation: { rotation: 0, translation: [x, 12] },
+        })) })) },
+    }] })
+    const initial = await make(3)
+    const first = await assembleBrowserArtifacts({ result: result([20, 54, 88]), payload: initial, sources, jobSlug: 'first' })
+    expect(first.placed).toBe(3)
+    const record = {
+        slug: 'first', orderSnapshot: { compatibilityKey: 'key', files: [{ slug: 'rect', mode: 'fixed', requested: 3 }] },
+        liveLayout: first.liveLayout, alternatives: first.alternatives,
+        resumeSeed: resumeSeedFor(initial, first.result, ['rev']),
+    }
+    const payload = await make(2)
+    const resume = previousPlan(record, payload, ['rev'], 'key')
+    const next = (plan, prior = resume) => assembleBrowserArtifacts({ result: plan, payload, sources, jobSlug: 'next', resume: prior })
+    const kept = await next(result([20], [54]))
+    expect(kept.reoptimization).toEqual({ candidate: 'kept', sheets: 1, placed: 2, from: 'first' })
+    expect(kept.placed).toBe(2)
+    expect(kept.liveLayout.items).toEqual(first.liveLayout.items.slice(0, 2))
+    expect(kept.alternatives[0].positions[0].rows).toHaveLength(2)
+    expect(kept.jobSheets).toHaveLength(1)
+    const dxfs = kept.alternatives[0].dxfs
+    expect(dxfs).toHaveLength(1)
+    const cut = [...readDxfEntities(dxfs[0].content).values()].flat().filter(e => e.layer !== 'BIN_BOUNDARY')
+    expect(cut).toHaveLength(2)
+    expect(Math.min(...cut.flatMap(e => e.verts.map(p => p[0])))).toBeCloseTo(5, 5)
+    const free = await next(result([19, 52]))
+    expect(free.reoptimization.candidate).toBe('outscored')
+    expect(free.liveLayout.items[0][3]).toBe(19)
+    for (const pose of [[0, 0, 90, 54, 12], [0, 0, 0, 21, 12], [0, 0, 0, 500, 12]]) {
+        const invalid = await next(result([20], [54]), { ...resume, items: [resume.items[0], pose] })
+        expect(invalid.reoptimization.candidate).toBe('invalid')
+        expect(invalid.alternatives[0].dxfs).toHaveLength(2)
+    }
+    expect(previousPlan(record, initial, ['rev'], 'key')).toBeNull()
+    expect(previousPlan(record, payload, ['changed'], 'key')).toBeNull()
+    expect(previousPlan(record, payload, ['rev'], 'other')).toBeNull()
+    // Stock constant, commande en hausse : 3/4 livrables au lieu de 2/4.
+    const larger = await make(4)
+    const previous = previousPlan(record, larger, ['rev'], 'key')
+    const increase = (plan, prior = previous) => assembleBrowserArtifacts({
+        result: plan, payload: larger, sources, jobSlug: 'larger', resume: prior,
+    })
+    const partial = await increase(result([20], [54]))
+    expect(partial.reoptimization).toEqual({ candidate: 'kept', sheets: 1, placed: 3, from: 'first' })
+    expect(partial.placed).toBe(3)
+    expect(partial.liveLayout.items).toEqual(first.liveLayout.items)
+    expect(partial.alternatives[0].report.unplaced).toBe(1)
+    expect(partial.alternatives[0].positions[0].rows).toHaveLength(3)
+    const [sheet] = partial.alternatives[0].dxfs
+    expect([...readDxfEntities(sheet.content).values()].flat().filter(e => e.layer !== 'BIN_BOUNDARY')).toHaveLength(3)
+    expect((await increase(result([20, 54, 88], [20]))).placed).toBe(4)
+    const corrupted = await increase(result([20], [54]), {
+        ...previous, items: [previous.items[0], [0, 0, 90, 54, 12], previous.items[2]],
+    })
+    expect(corrupted.reoptimization.candidate).toBe('invalid')
+    expect(corrupted.placed).toBe(2)
+    expect(corrupted.alternatives[0].report.unplaced).toBe(2)
+    expect(first.liveLayout.items).toHaveLength(3)
+})
 
 it('conserve les angles propres à chaque fiche, du moteur au DXF', async () => {
     const files = [], sources = {}

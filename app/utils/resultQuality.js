@@ -18,6 +18,18 @@ export function altDensityPctOf(alt) {
     return alt.density != null ? alt.density * 100 : null
 }
 
+/** Plus grande chute rectangulaire réutilisable mesurée, toutes tôles
+ * confondues. Une bande trop étroite peut avoir une aire supérieure. */
+export function reusableOffcutMm2(alt) {
+    let largest = null
+    for (const sheet of alt?.report?.sheets ?? []) {
+        const cut = sheet?.offcut
+        if (!sheet?.shaped && cut?.reusable && Number.isFinite(cut.areaMm2)
+            && cut.areaMm2 > (largest ?? 0)) largest = cut.areaMm2
+    }
+    return largest
+}
+
 /** Pourquoi l'option 1 est proposée en premier : 'offcut' si sa chute est
  * bien la plus grande (à `toleranceMm2` près), sinon 'grid' (rangées
  * régulières, découpes prévisibles) — jamais un mensonge. */

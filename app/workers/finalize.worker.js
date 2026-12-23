@@ -8,9 +8,9 @@
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal.js'
 
 self.onmessage = async (event) => {
-    const { id, result, payload, sources, jobSlug, qa, withPositions } = event.data || {}
+    const { id, result, payload, sources, jobSlug, qa, withPositions, resume } = event.data || {}
     try {
-        const out = await assembleBrowserArtifacts({ result, payload, sources, jobSlug, qa, withPositions })
+        const out = await assembleBrowserArtifacts({ result, payload, sources, jobSlug, qa, withPositions, resume })
         self.postMessage({ id, ok: true, ...out })
     } catch (err) {
         console.error('[finalize.worker]', err)

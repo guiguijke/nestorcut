@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildReportPdfModel } from '~~/app/utils/reportPdfModel'
+import { buildReportPdfModel, fixedOrderDemand, reportPlacementCounts } from '~~/app/utils/reportPdfModel'
 import { buildReportPdf } from '~~/app/utils/reportPdf'
 import { parseSheetSvg } from '~~/app/utils/sheetSvgReport'
 import { reportPdfState } from '~~/app/utils/reportExport'
@@ -57,6 +57,53 @@ function input(over = {}) {
         ...over,
     }
 }
+
+describe('displayed layout quantities', () => {
+    const first = { requested: 91, placed: 91 }
+
+    it('can change from complete to partial or back when switching options', () => {
+        expect(reportPlacementCounts(first, { unplaced: 2 })).toEqual({ requested: 91, placed: 89 })
+        expect(reportPlacementCounts({ ...first, placed: 89 }, { unplaced: 0 })).toEqual(first)
+        expect(reportPlacementCounts(first, null)).toEqual(first)
+    })
+
+    it('counts poses for mixed blocks and single parts, never individual block contours', () => {
+        const report = {
+            sheets: [sheetRow(0, 3, { physicalPartCount: 15 }), sheetRow(1, 2)],
+            blocks: { placed: 3, pieces: 15 }, maxFill: { unplaced: 1 }, unplaced: 1,
+        }
+        expect(reportPlacementCounts(first, report)).toEqual({ requested: 6, placed: 5 })
+        expect(reportPlacementCounts({ requested: 6, placed: 6 }, { ...report, maxFill: null }))
+            .toEqual({ requested: 6, placed: 5 })
+    })
+
+    it('uses the maximum and fixed poses of an older option without per-sheet details', () => {
+        const maxFill = { fiches: [{ posees: 76 }], fixes: [{ posees: 13 }], unplaced: 0 }
+        expect(reportPlacementCounts(first, { maxFill })).toEqual({ requested: 89, placed: 89 })
+    })
+})
+
+describe('saved order in the advanced report', () => {
+    const snapshot = (a, b) => ({ files: [
+        { slug: 'a', mode: 'fixed', requested: a }, { slug: 'b', mode: 'fixed', requested: b },
+    ] })
+    it('keeps the original requests even after swapping two quantities without changing the total', () => {
+        const table = saved => buildReportPdfModel(input({ requestedBySlug: fixedOrderDemand(saved, 4) })).partsTable
+        const original = snapshot(3, 1)
+        expect(table(snapshot(1, 3)).rows.map(r => r.requested)).toEqual(['1', '3'])
+        expect(table(original).rows.map(r => r.requested)).toEqual(['3', '1'])
+        expect(table(null).columns.some(c => c.key === 'requested')).toBe(false)
+        expect(table(null).rows.map(r => r.placed)).toEqual(['3', '1'])
+    })
+    it('distinguishes a known zero from a missing or inconsistent request', () => {
+        expect(fixedOrderDemand(snapshot(4, 0), 4)).toEqual({ a: 4, b: 0 })
+        expect(fixedOrderDemand(snapshot(4, undefined), 4)).toBeNull()
+        expect(fixedOrderDemand(snapshot(4, 1), 4)).toBeNull()
+        const mixed = snapshot(4, 0)
+        mixed.files[1].mode = 'max'
+        expect(fixedOrderDemand(mixed, 4)).toBeNull()
+    })
+})
 
 describe('buildReportPdfModel : contenu avancé', () => {
     const m = buildReportPdfModel(input())
