@@ -22,7 +22,7 @@ import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
 import { isUntouchedFactorySheet, factorySheetOf } from '~/utils/factorySheet'
 import { SNAPSHOT_VERSION, snapshotUnit } from '~/utils/projectSnapshot'
-import { rotationAngles } from '~/utils/partSheetFit'
+import { buildRotationAngles, readPieceRotation } from '~/utils/rotationChoice'
 
 // Calcul navigateur activé ? (override runtime en CHAÎNE, AGENTS #29). Hors
 // Nuxt (tests sans configuration) : coupé, donc rien n'est envoyé de plus.
@@ -263,7 +263,7 @@ function createFilesState() {
                 // à la place de la quantité (qui reste gardée sur la fiche).
                 count: file.ratio != null ? effectiveRatio(file, state.maxFillCount) : file.count,
                 // Per-file rotation override wins; otherwise use the global setting.
-                rotation: file.rotation || JSON.stringify(buildRotationAngles(Number(state.params.rotationCount))),
+                rotation: file.rotation ?? JSON.stringify(buildRotationAngles(state.params.rotationCount)),
                 ...(file.ratio != null ? { ratio: effectiveRatio(file, state.maxFillCount) } : {}),
                 ...(file.ratio != null && file.maxFillPriority != null && !state.params.maxFillExact
                     && state.maxFillCount >= 2 ? { maxFillPriority: file.maxFillPriority } : {}),
@@ -789,6 +789,7 @@ async function explodeFiche(file) {
     state.localImportErrorParams = {}
     const parentCount = Number(file.count) || 1
     const parentRatio = file.ratio ?? null
+    const parentRotation = file.rotation ?? null
     const parentSlug = file.slug
     try {
         if (state.projectLocal) {
@@ -810,6 +811,9 @@ async function explodeFiche(file) {
     state.projectFiles.forEach((f, index) => {
         if (f.explodedFromSlug === parentSlug && f.count !== parentCount) {
             updateCount(String(parentCount), index)
+        }
+        if (f.explodedFromSlug === parentSlug && parentRotation !== null) {
+            updateRotation(parentRotation, index)
         }
         // La case et la proportion de la fiche d'origine, comme la quantité.
         if (f.explodedFromSlug === parentSlug && parentRatio !== null) {
@@ -1531,19 +1535,6 @@ function removeSheet(index) {
     state.params = { ...state.params, sheets: sheets.filter((_, i) => i !== index) }
     scheduleSnapshotPersist()
 }
-/**
- * Builds the array of allowed rotation angles (in degrees) from a rotation
- * count. N rotations are spread evenly around the full circle, always
- * including 0°. Examples:
- *   1 -> [0]
- *   2 -> [0, 180]
- *   4 -> [0, 90, 180, 270]
- *   8 -> [0, 45, 90, ..., 315]
- * Clamped to [1, 360] to stay sane.
- */
-function buildRotationAngles(count) {
-    return rotationAngles(count)
-}
 function increment(index, event) {
     const state = filesState()
     const step = event && event.shiftKey ? 10 : 1
@@ -1610,11 +1601,13 @@ function updateRatio(value, index) {
     scheduleSnapshotPersist()
 }
 function updateRotation(value, index) {
-    const state = filesState()
-    if (state.projectFiles[index]) {
-        state.projectFiles[index].rotation = value
-    }
+    const file = filesState().projectFiles?.[index]
+    if (!file) return false
+    const angles = readPieceRotation(value)
+    if (value !== null && !angles) return false
+    file.rotation = angles ? JSON.stringify(angles) : null
     scheduleSnapshotPersist()
+    return true
 }
 async function nest(slug) {
     const state = filesState()
@@ -1642,6 +1635,7 @@ async function nest(slug) {
         state.nestRefusals += 1
     }
     try {
+        let submittedBody
         try {
             state.nestError = ''
             state.nestUnfit = null
@@ -1652,12 +1646,15 @@ async function nest(slug) {
                 refuseSubmission('nest.error.tooManyFormats')
                 return
             }
+            // Conserver le JSON exact du clic, y compris si l'utilisateur
+            // change la rotation d'une fiche pendant la requête.
+            submittedBody = state.requestBody
             const data = await $fetch(API_ROUTES.NEST(slug), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
                 },
-                body: state.requestBody
+                body: submittedBody
             })
             if (stillOnSubmittedProject()) setModalNestData(data)
             // Refresh the cached user so the free-quota banner reflects the
@@ -1754,9 +1751,7 @@ async function nest(slug) {
 
         await Promise.all([getProjects()])
 
-        // Succès tardif de A alors que B est chargé : state.requestBody est
-        // celui de B — le ranger dans lastParams grisait le bouton Nest de B.
-        if (stillOnSubmittedProject() && !state.nestRearmed) state.lastParams = state.requestBody
+        if (stillOnSubmittedProject() && !state.nestRearmed) state.lastParams = submittedBody
     } catch (err) {
         console.error('Nest operation failed:', err)
     } finally {

@@ -90,6 +90,69 @@ it('browser-only keeps existing projects readable without sending files or reque
     expect(store.getters.nestError).toBe('')
 })
 
+describe('rotations par fiche', () => {
+    const sent = () => JSON.parse(store.getters.requestBody).files
+
+    it('suit les identifiants au tri et au rechargement, sans figer les rotations héritées', async () => {
+        vi.useFakeTimers()
+        const memory = new Map()
+        vi.stubGlobal('sessionStorage', {
+            getItem: key => memory.get(key) ?? null,
+            setItem: (key, value) => memory.set(key, value),
+        })
+        const files = [file('a'), file('b'), file('c')]
+        const reload = async () => {
+            await setup()
+            globalThis.$fetch.mockResolvedValueOnce({ slug: 'parts', files })
+            await open('parts')
+        }
+        await reload()
+        store.actions.updateRotation('[0]', 0)
+        store.actions.updateRotation('[90]', 1)
+        expect(store.actions.updateRotation('[90,null]', 1)).toBe(false)
+        store.actions.updateParams({ rotationCount: 2 })
+        expect(sent().map(f => f.rotation)).toEqual(['[0]', '[90]', '[0,180]'])
+        files.reverse()
+        store.actions.setProjectFiles(files, API_ROUTES.PROJECT('parts'))
+        expect(store.actions.projectFileSettings().files.map(f => f.rotation)).toEqual([null, '[90]', '[0]'])
+        await vi.advanceTimersByTimeAsync(1000)
+        await reload()
+        store.actions.updateParams({ rotationCount: 8 })
+        expect(sent().map(f => f.rotation)).toEqual(['[0,45,90,135,180,225,270,315]', '[90]', '[0]'])
+        store.actions.updateRotation(null, 1)
+        store.actions.updateParams({ rotationCount: 4 })
+        expect(sent().map(f => f.rotation)).toEqual(['[0,90,180,270]', '[0,90,180,270]', '[0]'])
+        store.actions.setProjectFiles(files, API_ROUTES.PROJECT('other'))
+        expect(store.getters.projectFiles.map(f => f.rotation)).toEqual([null, null, null])
+    })
+
+    it('préserve les contraintes du bloc en remplissage maximum et après éclatement local', async () => {
+        const parent = { ...file('block'), block: { width: 100, height: 50 } }
+        let records = [parent, file('other')]
+        await setup(() => {
+            vi.doMock('~/composables/localFilesStore', () => ({
+                listLocalFiles: async () => records, getLocalFile: async () => parent,
+            }))
+            vi.doMock('~/composables/localImport', () => ({
+                localRecordToUiFile: r => r,
+                explodeLocalFiche: async record => {
+                    records = ['left', 'right'].map(slug => ({ ...file(slug), explodedFromSlug: record.slug }))
+                    records.push(file('other'))
+                },
+            }))
+        })
+        globalThis.$fetch.mockResolvedValue({ slug: 'parts', local: true, files: [] })
+        await open('parts')
+        store.actions.updateRotation('[15,195]', 0)
+        store.actions.toggleMaxFill(0, true)
+        expect(sent()[0]).toMatchObject({ slug: 'block', rotation: '[15,195]', ratio: 1 })
+        await store.actions.explodeFiche(store.getters.projectFiles[0])
+        expect(sent().map(f => f.rotation)).toEqual(['[15,195]', '[15,195]', '[0,90,180,270]'])
+        store.actions.updateRotation('[90]', 1)
+        expect(sent().map(f => f.rotation)).toEqual(['[15,195]', '[90]', '[0,90,180,270]'])
+    })
+})
+
 describe('démo et réglages du projet quitté', () => {
     it('démo navigateur : importe les dessins embarqués, garde les quantités et soumet uniquement leurs références', async () => {
         const importLocalBytes = vi.fn(async (_bytes, name, projectSlug, { replace }) => [
@@ -109,6 +172,7 @@ describe('démo et réglages du projet quitté', () => {
         expect(importLocalBytes).toHaveBeenCalledWith(new TextEncoder().encode('DXF'), 'one.dxf', 'demo', { replace: { slug } })
         expect(store.getters.projectFiles[0]).toMatchObject({ slug, count: 40 })
         expect(store.getters.edgeBlock).toBe('demo')
+        store.actions.updateRotation('[90]', 0)
         await open('demo')
         globalThis.$fetch.mockClear()
         await store.actions.addFiles([new File(['drawing'], 'own.dxf')], 'demo')
@@ -117,7 +181,7 @@ describe('démo et réglages du projet quitté', () => {
         expect(globalThis.$fetch).toHaveBeenCalledOnce()
         const [url, request] = globalThis.$fetch.mock.calls[0]
         expect(url).toBe(API_ROUTES.NEST('demo'))
-        expect(JSON.parse(request.body).files).toEqual([{ slug, count: 40, rotation: expect.any(String) }])
+        expect(JSON.parse(request.body).files).toEqual([{ slug, count: 40, rotation: '[90]' }])
     })
     it('A → démo → A : les réglages de A reviennent, ceux de la démo restent à la démo', async () => {
         await setup()

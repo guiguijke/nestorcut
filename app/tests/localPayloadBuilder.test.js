@@ -431,6 +431,30 @@ describe('canonicalJson + deterministicSeed', () => {
 describe('meta pre-passe — branches de repli', () => {
     const metaInput = FIXTURE_C.input
 
+    it('conserve la pièce libre si un des angles de l’hôte enfreint son verrouillage', async () => {
+        const input = structuredClone(metaInput)
+        input.files[0].rotations = [0]
+        input.files[1].rotations = [0, 90]
+        const calls = []
+        const { payload } = await buildLocalPayload(input, {
+            openHoles: stubOpenHoles(FIXTURE_C.opened['1']),
+            pinwheelCapacity: stubPinwheel([0], calls),
+        })
+        expect(calls).toEqual([])
+        expect(payload.meta).toBeNull()
+        expect(payload.instance.items.map(it => it.allowed_orientations)).toEqual([[0], [0, 90]])
+    })
+
+    it('garde le préremplissage si l’angle relatif compense la rotation obligatoire de l’hôte', async () => {
+        const input = structuredClone(metaInput)
+        input.files[0].rotations = [0]
+        input.files[1].rotations = [90]
+        const { payload } = await buildLocalPayload(input, { openHoles: stubOpenHoles(FIXTURE_C.opened['1']) })
+        expect(payload.meta).toMatchObject({ host: 1, fill: 0, ringRotations: [[270]] })
+        expect(payload.instance.items.map(it => it.allowed_orientations)).toEqual([[90]])
+        expect(payload.parts.map(it => it.rotations)).toEqual([[0], [90]])
+    })
+
     it('capacite partielle : pre-pass s\'engage quand meme (D-MOT-16)', async () => {
         const deps = {
             openHoles: stubOpenHoles(FIXTURE_C.opened['1']),

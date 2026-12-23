@@ -116,6 +116,7 @@ describe('Browser-only deployment', () => {
         state.db = baseDb([user], { projects: [], user_dxf_files: [] })
         const body = nestBody([[1500, 3000, 3]])
         body.files = browserDemoFiles.map(({ slug, demoQuantity }) => ({ slug, count: demoQuantity }))
+        body.files[0].rotation = '[90]'
         body.params.demoWalks = 8
         await nestHandler(ev('u1', 'demo', body))
         expect(state.enqueued[0]).toMatchObject({
@@ -126,6 +127,7 @@ describe('Browser-only deployment', () => {
             extraFields: { requested: 304 },
         })
         expect(state.enqueued[0].fileMetadata).toHaveLength(24)
+        expect(state.enqueued[0].fileMetadata[0].rotations).toEqual([90])
         const first = body.files[0]
         for (const files of [[first, first], [first, { slug: 'f-priv.dxf', count: 1 }]]) {
             await expect(nestHandler(ev('u1', 'demo', { ...body, files }))).rejects.toMatchObject({ statusCode: 409 })
@@ -135,6 +137,41 @@ describe('Browser-only deployment', () => {
         await expect(nestHandler(ev('u1', 'demo', body))).rejects.toMatchObject({ statusCode: 403 })
         expect(state.enqueued).toHaveLength(1)
         expect([user.freeNestingUsed, user.demoNestingUsed]).toEqual([0, 10])
+    })
+
+    it('transmet uniquement les rotations autorisées pour chaque fiche locale', async () => {
+        state.db = baseDb([freeUser()], { projects: [{ slug: 'p1', ownerId: 'u1', local: true }] })
+        const body = nestBody([[1500, 3000, 1]])
+        body.params.rotationCount = 2
+        const all = Array.from({ length: 360 }, (_, i) => i)
+        const rotations = ['[0]', '[90]', '[10,170,250]', JSON.stringify(all), null, undefined]
+        body.files = rotations.map((rotation, i) => ({ slug: 'p' + i, count: 1, rotation }))
+        await nestHandler(ev('u1', 'p1', body))
+        const expected = [[0], [90], [10, 170, 250], all, [0, 180], [0, 180]]
+        const { fileMetadata, localConfig, params, initialStatus } = state.enqueued[0]
+        expect(fileMetadata.map(f => f.rotations)).toEqual(expected)
+
+        // Le navigateur demande les paramètres du calcul après le POST.
+        // Une nouvelle saisie ne modifie pas les angles déjà déposés.
+        body.files[0].rotation = '[90]'
+        state.db = fakeDb({ nesting_jobs: [{
+            slug: 'job-1', ownerId: 'u1', status: initialStatus, files: fileMetadata, params, localConfig,
+        }] })
+        const payload = await payloadHandler(ev('u1', 'job-1', null, 'GET'))
+        expect(payload.mode).toBe('client-built')
+        expect(payload.files.map(f => f.rotations)).toEqual(expected)
+    })
+
+    it('refuse les rotations invalides avant imputation, sans repli sur le réglage global', async () => {
+        const user = freeUser()
+        state.db = baseDb([user], { projects: [{ slug: 'p1', ownerId: 'u1', local: true }] })
+        const body = nestBody([[1500, 3000, 1]])
+        for (const rotation of ['[]', 'broken', '[90,null]', '[true]', '["90"]', '[-1]', '[360]', '[10.5]']) {
+            body.files = [{ slug: 'p0', count: 1, rotation }]
+            await expect(nestHandler(ev('u1', 'p1', body))).rejects.toMatchObject({ statusCode: 400 })
+        }
+        expect(state.enqueued).toHaveLength(0)
+        expect(user.freeNestingUsed).toBe(0)
     })
 
     it('does not count the demo as an active private job', async () => {

@@ -41,6 +41,31 @@ const geomOf = (id) => ({
 const pinwheelStub = async () => [0, 90, 180, 270]
 const SHEETS = [{ width: 1000, height: 1000, count: 2 }]
 
+it('garde la dernière colonne de petites pièces à 90° quand il reste juste sa largeur', async () => {
+    const items = makeItemsWithHole(8, 9)
+    items[1].rotations = [90]
+    // Trois colonnes de 100 + 2, puis une seule bande de 28 mm.
+    const sheets = [{ width: 340, height: 320, count: 1 }]
+    const stats = {}
+    const layouts = await buildGridLayoutsMulti(items, id => items[id], sheets, 2, stats,
+        { pinwheelCapacity: pinwheelStub })
+    expect(layouts, JSON.stringify(stats.errors)).toHaveLength(1)
+    expect(layouts[0].placed_items).toHaveLength(17)
+    expect(layouts[0].placed_items.filter(pi => pi.item_id === 1).every(pi => pi.transformation.rotation === 90)).toBe(true)
+})
+
+it.each([90, 180, 270])('respecte l’orientation unique à %i° des petites pièces de la dernière tôle', async rotation => {
+    const items = makeItemsWithHole(100, 500)
+    items[1].rotations = [rotation]
+    const stats = {}
+    const layouts = await buildGridLayoutsMulti(items, id => items[id], SHEETS, 2, stats,
+        { pinwheelCapacity: pinwheelStub })
+    expect(layouts, JSON.stringify(stats.errors)).toHaveLength(2)
+    const placed = layouts.flatMap(l => l.placed_items).filter(pi => pi.item_id === 1)
+    expect(placed).toHaveLength(500)
+    expect(placed.every(pi => pi.transformation.rotation === rotation)).toBe(true)
+})
+
 describe('hostGridCapacity — miroir host_grid_capacity', () => {
     it('81 hôtes à s=0,1 ; ≤ 81 à s=2 ; hôte trop grand → 0', () => {
         expect(hostGridCapacity(BBOX_SQUARE, 1000, 1000, 0.1)).toBe(81)

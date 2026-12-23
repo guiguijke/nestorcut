@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
     fillResidualBands,
     layoutAabb,
+    regridHelices,
     residualBands,
     validateBatch,
 } from '../composables/residualClient'
@@ -14,6 +15,21 @@ const QUARTERS = [0, 90, 180, 270]
 const HOST = { id: 0, coords: SQUARE, holes: [[[35, 0], [0, 35], [-35, 0], [0, -35]]], rotations: QUARTERS }
 const FAN_PART = { id: 1, coords: FAN, holes: [], rotations: QUARTERS }
 const PARTS = [HOST, FAN_PART]
+
+it('annule une remise en grille qui ferait pivoter une pièce nichée bloquée à 0°', () => {
+    const host = { item_id: 0, transformation: { rotation: 90, translation: [150, 150] } }
+    const insert = { item_id: 1, transformation: { rotation: 0, translation: [150, 150] } }
+    const layout = { placed_items: [host, insert] }
+    const before = structuredClone(layout)
+    const parts = new Map([['0', HOST], ['1', { ...FAN_PART, rotations: [0] }]])
+    const align = () => regridHelices(layout, [{ host, fans: [insert] }], parts, 500, 300, 2, {})
+    expect(align()).toEqual({ moved: 0, freeRects: [] })
+    expect(layout).toEqual(before)
+    parts.set('1', FAN_PART)
+    expect(align().moved).toBe(2)
+    expect(host.transformation.rotation).toBe(0)
+    expect(insert.transformation.rotation).toBe(-90)
+})
 
 it('valide une pose restaurée et rejette une seconde pièce à la même pose', () => {
     const part = { id: 8, coords: [[0, 0], [20, 0], [20, 20], [0, 20]], holes: [] }

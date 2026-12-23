@@ -71,6 +71,7 @@
             ref="projectFilesEl"
             :projectFiles="projectFiles"
             :readonly="isDemo || serverArchive"
+            :rotation-count="serverArchive ? null : effectiveRotationCount(params?.rotationCount)"
             :local="isLocalProject"
             @addFiles="addFiles"
             class="content__files"
@@ -228,6 +229,8 @@
                 :diagnostic="placementFailure.diagnostic"
                 :file-name="placementFailure.fileName"
                 :edge-limit="placementFailure.edgeLimit"
+                :can-apply-rotation="Boolean(rotationSuggestion)"
+                @apply-rotation="applySuggestedRotation"
                 :demo="isDemo"
                 @reveal="projectFilesEl?.revealFile(placementFailure.diagnostic.slug)"
                 @settings="revealSettings"
@@ -299,6 +302,7 @@ import { safetyPatchForTargetMm, edgeDistanceNumber, edgeShiftMm } from "~/utils
 import { overhangMarginMm, minSheetCase } from "~/utils/overhangView";
 import { capacityPanelModel } from "~/utils/capacityPanel";
 import { firstPartFittingNoSheet, maxEdgeForPartMm, maxOverhangMm } from "~/utils/partSheetFit";
+import { buildRotationAngles, effectiveRotationCount, readPieceRotation } from '~/utils/rotationChoice'
 import { hasPaidAccess } from "~/utils/entitlementUi";
 import { freeDownloadNoteVisible, importedSheetLockVisible, sheetDownloadState } from "~/utils/sheetDownloadState";
 import { FREE_DOWNLOAD_SHEET_CAP, MAX_SHEETS_PER_JOB, MAX_SHEET_FORMATS } from "~~/shared/constants/payment.constants";
@@ -1456,7 +1460,9 @@ const addFiles = (files) => {
 watch(pageSlug, () => { diagnosticAttempt.value = null })
 watch([
     () => filesGetters.requestBody, () => filesGetters.shapeRevision,
-    () => projectFiles.value.map(f => f.parts),
+    // Épingler les angles courants remplace aussi l'héritage, même si les
+    // angles transmis à ce calcul restent les mêmes.
+    () => projectFiles.value.map(f => [f.parts, f.rotation]),
 ], () => {
     if (diagnosticAttempt.value) diagnosticAttempt.value.edited = true
 })
@@ -1474,6 +1480,27 @@ const placementFailure = computed(() => {
         edgeLimit: progress.error === 'edge_too_large' ? progress.edgeDetail?.maxEdgeMm : null,
     }
 })
+
+// La suggestion élargit la liste de cette seule fiche, sans retirer les
+// orientations déjà permises ni changer le réglage des autres pièces.
+const rotationSuggestion = computed(() => {
+    const d = placementFailure.value?.diagnostic
+    const angle = d?.alternative?.angle
+    if (!Number.isInteger(angle) || angle < 0 || angle >= 360 || d.kind === 'shape' || d.edge < 0) return null
+    const index = projectFiles.value.findIndex(file => file.slug === d.slug)
+    if (index < 0) return null
+    const raw = projectFiles.value[index].rotation
+    const current = raw == null ? buildRotationAngles(params.value?.rotationCount) : readPieceRotation(raw)
+    if (!current || current.includes(angle)) return null
+    return { index, slug: d.slug, value: JSON.stringify([...current, angle]) }
+})
+
+function applySuggestedRotation() {
+    const suggestion = rotationSuggestion.value
+    if (!suggestion) return
+    actions.updateRotation(suggestion.value, suggestion.index)
+    projectFilesEl.value?.revealFile(suggestion.slug)
+}
 
 const startsNest = () => {
     if (btnIsDisable.value) return;

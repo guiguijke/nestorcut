@@ -157,6 +157,56 @@ const dxf = entities => new TextEncoder().encode([
     0, 'SECTION', 2, 'ENTITIES', ...entities, 0, 'ENDSEC', 0, 'EOF', '',
 ].join('\n'))
 
+it('conserve les angles propres à chaque fiche, du moteur au DXF', async () => {
+    const files = [], sources = {}
+    const rotations = [[0], [90], [17, 143], [180]]
+    for (const [i, angles] of rotations.entries()) {
+        const slug = 'plate-' + i
+        const ring = centered(30, 12).slice(0, -1)
+        sources[slug] = await geoCanonicalDxf(dxf([0, 'LWPOLYLINE', 5, '10', 8, 'CUT', 90, 4,
+            70, 1, ...ring.flatMap(([x, y]) => [10, x, 20, y])]))
+        const { parts } = await geoImportFile(sources[slug])
+        files.push({ slug, name: slug + '.dxf', count: 1, parts, rotations: angles })
+    }
+    const { payload } = await buildLocalPayload({ files, sources, params: {
+        sheets: [{ width: 200, height: 100, count: 1 }], space: 2, directions: ['left'],
+    } }, deps)
+    const jobSlug = 'rotations'
+    const outcome = await runPool(jobSlug, payload, { walks: 1, concurrency: 1 })
+    expect(outcome.ok, outcome.error).toBe(true)
+    const out = await assembleBrowserArtifacts({ result: outcome.result, jobSlug, payload, sources })
+    expect(out.allAlternativesInvalid, JSON.stringify(out.localDiscarded)).toBe(false)
+    const placed = normalizeLayouts(out.result.alternatives[0].solution)[0].placed_items
+    expect(placed.map(p => p.item_id).sort()).toEqual([0, 1, 2, 3])
+    const expectedWidths = placed.map(({ item_id, transformation }) => {
+        const angle = Math.round(transformation.rotation + 360) % 360
+        expect(rotations[item_id]).toContain(angle)
+        const rad = angle * Math.PI / 180
+        return 30 * Math.abs(Math.cos(rad)) + 12 * Math.abs(Math.sin(rad))
+    }).sort((a, b) => a - b)
+    const entities = [...readDxfEntities(out.alternatives[0].dxfs[0].content).values()].flat()
+    const widths = entities.filter(e => e.layer !== 'BIN_BOUNDARY').map(e => {
+        const xs = e.verts.map(p => p[0])
+        return Math.max(...xs) - Math.min(...xs)
+    }).sort((a, b) => a - b)
+    expect(widths).toHaveLength(4)
+    widths.forEach((value, i) => expect(value).toBeCloseTo(expectedWidths[i], 4))
+})
+
+it('déplie en remplissage maximum une pièce bloquée à 0° dans un hôte à 90°', async () => {
+    const { payload, outcome, out } = await runJob([
+        holedSquare('cadre', 1, { ratio: 1, rotations: [90] }),
+        file('insert', 1, centered(46, 42), { ratio: 1, rotations: [0] }),
+    ], { width: 220, height: 110 }, { exact: true })
+    expect(outcome.ok, outcome.error).toBe(true)
+    expect(out.allAlternativesInvalid, JSON.stringify(out.localDiscarded)).toBe(false)
+    const layouts = normalizeLayouts(out.result.alternatives[0].solution)
+    expect(nestedPerHost(payload, layouts, idOfSlug(payload, 'cadre'))).toEqual([1, 1])
+    for (const p of layouts[0].placed_items) {
+        expect((p.transformation.rotation + 360) % 360).toBe(payload.parts[p.item_id].rotations[0])
+    }
+})
+
 it.each([
     { sheet: [100, 100], widths: [58, 38], height: 94, turned: false },
     { sheet: [120, 80], widths: [65, 50], height: 74, turned: true },
@@ -562,8 +612,13 @@ describe('trous remplis par blocs, avec le vrai moteur', () => {
                 [elongated(), fan('eventail', 5, { ratio: 5, rotations: [0] })], { width: 320, height: 420 })
             expect(payload.maxFill.blocks).toBeUndefined()
             expect(outcome.ok, String(outcome.error)).toBe(true)
-            expect(out.allAlternativesInvalid).toBe(false)
+            expect(out.allAlternativesInvalid, JSON.stringify(out.localDiscarded)).toBe(false)
             expect(out.alternatives.length).toBeGreaterThan(0)
+            for (const alt of out.result.alternatives) {
+                for (const p of normalizeLayouts(alt.solution).flatMap(l => l.placed_items)) {
+                    expect(p.transformation.rotation).toBe(p.item_id === idOfSlug(payload, 'long') ? 90 : 0)
+                }
+            }
         })
     })
 })

@@ -8,6 +8,7 @@ import { enqueueNestingJob } from '~~/server/core/project/service'
 import { browserDemo, browserDemoFiles } from '~~/server/core/project/browserDemo'
 import { trackEvent } from '~~/server/tracking/add'
 import { edgeShiftMm } from '~~/app/utils/spacingParams'
+import { buildRotationAngles, readPieceRotation } from '~~/app/utils/rotationChoice'
 import { effectiveSheets } from '~~/app/utils/sheetStock'
 import { assertCanNest, assertCanNestDemo, assertSheetCountWithinMax, BROWSER_COMPUTE, browserWalksForTier, COMPUTE_TIERS, QUALITY_WALKS, getComputeProfile, getComputeTier, maxParallelNestsForTier, refundNestCharge, resolveComputeLocation, validateDirections, NEST_DIRECTIONS } from '~~/server/utils/entitlement'
 import {
@@ -86,29 +87,15 @@ export default defineEventHandler(async (event) => {
         }
     }
 
-    // Global rotation setting: N rotations spread evenly around the circle.
-    // Falls back to the historical 4 rotations (0/90/180/270) if not provided.
-    const rotationCount = Math.min(360, Math.max(1, Math.floor(Number(params?.rotationCount) || 4)))
-    const globalRotations =
-        rotationCount === 1
-            ? [0]
-            : Array.from({ length: rotationCount }, (_, i) => Math.round((i * 360) / rotationCount))
-
-    // P-m.1 (audit 2026-08-31 §P-m.1) : normalisation des rotations À
-    // L'ENTRÉE — un override par fichier `[]` ou invalide retombait sur le
-    // réglage global côté Python mais passait tel quel au moteur côté JS.
+    // Une liste invalide ne doit jamais élargir les orientations d'une pièce.
+    const globalRotations = buildRotationAngles(params?.rotationCount)
     const parseFileRotations = (raw) => {
-        let parsed
-        try {
-            parsed = raw ? JSON.parse(raw) : null
-        } catch {
-            parsed = null
-        }
-        if (!Array.isArray(parsed) || parsed.length === 0) return globalRotations
-        if (parsed.some((r) => !Number.isFinite(Number(r)))) {
+        if (raw == null) return globalRotations
+        const parsed = readPieceRotation(raw)
+        if (!parsed) {
             throw createError({
                 statusCode: 400,
-                statusMessage: 'Invalid rotation list (angles must be finite numbers).',
+                statusMessage: 'Invalid rotation list (expected integer angles between 0 and 359).',
             })
         }
         return parsed

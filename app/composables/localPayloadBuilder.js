@@ -1984,7 +1984,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     let blockPlans = []
     const blocks = []
     if (canFillHoles) {
-        const { planHoleFills, planClosedHoleFills, reduceForSolve } = await import('./localBridge')
+        const { planHoleFills, planClosedHoleFills, reduceForSolve, relativeFillRotations } = await import('./localBridge')
         let packs = null
         try {
             packs = hasHoles ? planHoleFills(inputItems, space) : planClosedHoleFills(templateItems, templateSpace)
@@ -2001,12 +2001,13 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             if (hosts.length === 1 && fills.length === 1) {
                 const hostItem = hosts[0]
                 const fillItem = fills[0]
-                const fillRotations = fillItem.rotations?.length ? fillItem.rotations : PINWHEEL
+                const fillRotations = relativeFillRotations(hostItem, fillItem)
                 const allowedRots = PINWHEEL.filter((r) => fillRotations.includes(r))
                 const ringRotations = []
                 for (const ring of hostItem.holes) {
+                    if (!allowedRots.length) break
                     const res = await deps.pinwheelCapacity(ring, fillItem.coords, space, allowedRots)
-                    ringRotations.push(res?.rotations || [])
+                    ringRotations.push((res?.rotations || []).filter(r => allowedRots.includes(r)))
                 }
                 const capacity = ringRotations.reduce((n, rr) => n + rr.length, 0)
                 const full = ringRotations.length > 0
@@ -2177,7 +2178,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         coords: it.coords,
         holes: it.holes || [],
         count: it.count || 0,
-        rotations: it.rotations && it.rotations.length ? it.rotations : [0, 90, 180, 270],
+        rotations: it.rotations?.length ? it.rotations : [0],
         // E4-a : ADDITIF, uniquement pour les items blocs — la géométrie
         // vraie de chaque pièce (coords/holes/couleur), pour l'aire du
         // rapport, le SVG et la densité live. Un payload sans bloc ne

@@ -37,6 +37,8 @@
                     :id="'project-file-' + entry.file.slug"
                     tabindex="-1"
                     :items="entry.group"
+                    :rotation-count="rotationCount"
+                    @rotate="rotationTarget = $event"
                     :drawing-name="entry.group[0].file.sheetcamDrawingName || entry.group[0].file.name"
                     :job-name="entry.group[0].file.sheetcamJobName"
                     class="files__item file"
@@ -49,6 +51,8 @@
                         :id="'project-file-' + entry.file.slug"
                         tabindex="-1"
                         :fileIndex="entry.index"
+                        :rotation-count="rotationCount"
+                        @rotate="rotationTarget = $event"
                         :canEdit="!readonly && !entry.file.expired"
                         :showReason="entry.file.slug === reasonSlug"
                         @openModal="openModal(entry.file)"
@@ -72,6 +76,19 @@
             </template>
         </div>
         <FileModal v-model:isModalOpen="fileDialog" />
+        <DialogWrapper
+            :isModalOpen="Boolean(rotationTarget)"
+            backdrop="dim"
+            @update:isModalOpen="rotationTarget = null"
+        >
+            <PieceRotationEditor
+                v-if="rotationTarget"
+                :file="rotationTarget"
+                :rotation-count="rotationCount"
+                @apply="applyRotation"
+                @cancel="rotationTarget = null"
+            />
+        </DialogWrapper>
 
         <!-- Lot E4-b : l'aperçu sur tôle, ouvert sur la fiche choisie. -->
         <AdvancedImportPreview @apply="onApplyScale" />
@@ -123,6 +140,8 @@ const props = defineProps({
         type: Array,
         required: true
     },
+    // La démo permet de régler les rotations, contrairement à une archive.
+    rotationCount: { type: [Number, String], default: null },
     // Read-only mode (shared demo project): no upload dropzone.
     readonly: {
         type: Boolean,
@@ -152,6 +171,19 @@ const rejectParams = ref({})
 // Lot E4-b/E4-c : les actions de fiche passent par le store — lui seul sait
 // si la fiche est locale (IndexedDB) ou serveur (routes + worker).
 const { actions: filesActions } = filesStore
+
+// L'index peut changer pendant l'édition (import ou suppression d'une autre fiche).
+const rotationTarget = ref(null)
+const rotationIndex = computed(() => {
+    if (!rotationTarget.value || rotationTarget.value.expired || props.rotationCount == null) return -1
+    return props.projectFiles.indexOf(rotationTarget.value)
+})
+watch(rotationIndex, index => { if (index < 0) rotationTarget.value = null })
+
+function applyRotation(value) {
+    if (rotationIndex.value >= 0) filesActions.updateRotation(value, rotationIndex.value)
+    rotationTarget.value = null
+}
 
 // Lot J11-a (A2) : le regroupement PRÉSENTATIONNEL. Fiches partageant le
 // même `.job` ET le même nom de dessin → une carte groupée. Le groupement
@@ -287,8 +319,12 @@ const openModal = (file) => {
 
     &__grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: minmax(0, 1fr);
         gap: 10px;
+
+        @media (min-width: 480px) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
 
         @media (min-width: 880px) {
             grid-template-columns: repeat(3, minmax(0, 1fr));

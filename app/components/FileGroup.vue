@@ -24,23 +24,24 @@
                  la fiche détaillée (constats, vue DXF, échelle) — la carte
                  groupée remplace les cartes simples, sans elle le détail
                  devenait inatteignable. -->
-            <button
-                v-for="(item, k) in items"
-                :key="item.file.slug"
-                type="button"
-                class="fgroup__member"
-                :title="item.file.name"
-                @click="$emit('openModal', item.file)"
-            >
-                <span class="fgroup__index">{{ k + 1 }}/{{ items.length }}</span>
-                <SvgDisplay :size="sizeType.s" :src="item.file.svgUrl" class="fgroup__thumb" preserve-colors />
-                <span
-                    v-if="item.file.sheetcamUserPoints"
-                    class="fgroup__moved"
-                    :title="t('jobImport.userPoint')"
-                >{{ t('jobImport.userPointShort') }}</span>
-                <span v-else class="fgroup__moved fgroup__moved--auto">&nbsp;</span>
-            </button>
+            <div v-for="(item, k) in items" :key="item.file.slug" class="fgroup__section">
+                <button type="button" class="fgroup__member" :title="item.file.name" @click="$emit('openModal', item.file)">
+                    <span class="fgroup__index">{{ k + 1 }}/{{ items.length }}</span>
+                    <SvgDisplay :size="sizeType.s" :src="item.file.svgUrl" class="fgroup__thumb" preserve-colors />
+                    <span
+                        v-if="item.file.sheetcamUserPoints"
+                        class="fgroup__moved"
+                        :title="t('jobImport.userPoint')"
+                    >{{ t('jobImport.userPointShort') }}</span>
+                    <span v-else class="fgroup__moved fgroup__moved--auto">&nbsp;</span>
+                </button>
+                <PieceRotationButton
+                    v-if="rotationCount != null && !item.file.expired"
+                    :file="item.file"
+                    :rotation-count="rotationCount"
+                    @click="$emit('rotate', item.file)"
+                />
+            </div>
         </div>
     </div>
 </template>
@@ -53,6 +54,7 @@ const { t } = useLocale()
 
 const props = defineProps({
     items: { type: Array, required: true },
+    rotationCount: { type: [Number, String], default: null },
     drawingName: { type: String, required: true },
     jobName: { type: String, default: null },
 })
@@ -137,6 +139,12 @@ const cover = computed(() => props.items[0]?.file?.svgUrl || null)
         gap: 12px;
         padding-top: 4px;
         border-top: 1px solid var(--separator-secondary);
+    }
+
+    &__section {
+        display: grid;
+        justify-items: center;
+        max-width: 100%;
     }
 
     &__member {

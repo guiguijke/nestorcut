@@ -72,6 +72,14 @@ export function ringCentroid(coords) {
     return [cx / (6 * a), cy / (6 * a)]
 }
 
+/** Degrés, à un tour près. Tolérance pour le retour en degrés du moteur f32. */
+export function rotationAllowed(angles, rotation) {
+    return Number.isFinite(rotation) && angles.some((angle) => {
+        const diff = Math.abs((rotation - angle) % 360)
+        return Math.min(diff, 360 - diff) <= 1e-4
+    })
+}
+
 /** Rotation quarter-turn exacte (repère moteur : R(90)·(x,y) = (−y, x)). */
 export function rotateRing(coords, deg) {
     const r = ((deg % 360) + 360) % 360
@@ -238,11 +246,12 @@ export function smallLattice(small, space, zone, opts = {}) {
         if (score > bestScore) { best = take; bestScore = score }
     }
     for (const deg0 of [0, 90]) {
-        if (allowed.has(deg0)) {
+        const gridAngle = allowed.has(deg0) ? deg0 : deg0 + 180
+        if (allowed.has(gridAngle)) {
             // Ces deux familles émettent uniquement l'angle autorisé. Leur
             // préfixe suffit, même si la tôle peut contenir des millions de cases.
-            consider(bboxGrid(coords, small.id, space, zone, deg0, want))
-            consider(bboxGridBrick(coords, small.id, space, zone, deg0, want))
+            consider(bboxGrid(coords, small.id, space, zone, gridAngle, want))
+            consider(bboxGridBrick(coords, small.id, space, zone, gridAngle, want))
         }
         if (allowed.has(deg0) && allowed.has((deg0 + 180) % 360)) {
             for (const yPhase of [0, 1]) {

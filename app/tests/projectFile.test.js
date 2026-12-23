@@ -222,6 +222,28 @@ async function expectCode(promise, code) {
 const u8 = (buf) => new Uint8Array(buf)
 
 describe('fichier de projet .nestorcut : aller-retour', () => {
+    it('restaure les rotations par nouvelle fiche, dont les 360 angles et le réglage hérité', async () => {
+        const { input } = sampleProject()
+        const rotations = ['[0]', '[90]', JSON.stringify(Array.from({ length: 360 }, (_, i) => i)), null]
+        input.pieces.forEach((piece, index) => { piece.rotation = rotations[index] })
+        const read = await readProjectFile(await writeProjectFile(input))
+        const { fileRecords, snapshot } = materializeProject(read, deps())
+        expect(fileRecords.map(file => snapshot.rotationBySlug[file.slug])).toEqual(rotations)
+    })
+
+    it('ouvre les anciennes listes signées sans ajouter d’angle et refuse une liste invalide à l’écriture', async () => {
+        const { input } = sampleProject()
+        const legacy = await tamper(await writeProjectFile(input), ({ manifest }) => {
+            manifest.pieces[0].rotation = '[-90,270,450]'
+            delete manifest.pieces[1].rotation
+        })
+        const read = await readProjectFile(legacy)
+        expect(read.pieces[0].rotation).toBe('[270,90]')
+        expect(read.pieces[1].rotation).toBeNull()
+        input.pieces[0].rotation = '[90,null]'
+        await expectCode(writeProjectFile(input), 'invalid')
+    })
+
     it('enregistrer puis rouvrir redonne le même projet', async () => {
         const { input, records, sheets } = sampleProject()
         const file = await writeProjectFile(input)
@@ -412,6 +434,8 @@ describe('fichier de projet .nestorcut : refus', () => {
         const cases = [
             ({ manifest }) => { manifest.pieces[0].count = 5000 },
             ({ manifest }) => { manifest.pieces[0].rotation = 'tourne' },
+            ({ manifest }) => { manifest.pieces[0].rotation = '[0,17.5]' },
+            ({ manifest }) => { manifest.pieces[0].rotation = '[0,null]' },
             ({ manifest }) => { manifest.settings.params.space = '2; drop' },
             ({ manifest }) => { manifest.settings.params.sheets[0].shapeId = 's9' },
             ({ manifest }) => { manifest.pieces[0].meta = '../../etc/passwd' },

@@ -293,6 +293,24 @@ describe("files.js — le refus de capacité ne suit pas l'utilisateur sur un au
         expect(store.getters.nestBusy).toBe(false)
     })
 
+    it('course : une rotation modifiée pendant le POST reste à calculer', async () => {
+        let finishNest
+        const store = await loadStore(() => new Promise(resolve => { finishNest = resolve }))
+        await store.actions.getProject(API_ROUTES.PROJECT('a'))
+        store.actions.updateRotation('[0]', 0)
+        const submission = store.actions.nest('a')
+        store.actions.updateRotation('[90]', 0)
+        const [, request] = globalThis.$fetch.mock.calls.find(([url]) => url === API_ROUTES.NEST('a'))
+        expect(JSON.parse(request.body).files[0].rotation).toBe('[0]')
+        finishNest({ jobId: 'job-a' })
+        await submission
+
+        expect(JSON.parse(store.getters.requestBody).files[0].rotation).toBe('[90]')
+        expect(store.getters.isNewParams).toBe(true)
+        store.actions.updateRotation('[0]', 0)
+        expect(store.getters.isNewParams).toBe(false)
+    })
+
     it('course : le job échoue pendant que nest() attend ses réponses, Nest reste actif', async () => {
         let finishNest
         const store = await loadStore(

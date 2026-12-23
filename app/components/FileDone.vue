@@ -60,6 +60,12 @@
                 <MainButton :size="sizeType.s" :icon="iconType.plus" :isLabelShow="false" :isDisable="file.count >= 999 || maxFillOn"
                     trackingTag="file_increment" @click="increment(fileIndex, $event)" :label="t('file.increment')" class="counter__btn" />
             </div>
+            <PieceRotationButton
+                v-if="rotationCount != null && !file.expired"
+                :file="file"
+                :rotation-count="rotationCount"
+                @click="emit('rotate', file)"
+            />
             <div v-if="canEdit" class="file__maxfill">
                 <label :class="['file__maxfill-check', { 'file__maxfill-check--off': maxFillDisabled }]" data-testid="file-max-fill">
                     <input
@@ -158,6 +164,7 @@ const props = defineProps({
         type: Number,
         required: true,
     },
+    rotationCount: { type: [Number, String], default: null },
     // Lot E4-b/E4-c : sans les actions (projet démo, lecture seule).
     canEdit: {
         type: Boolean,
@@ -206,7 +213,7 @@ const findingLine = computed(() =>
     composeCardLine(props.file.findings, t, (v) => fmtNumber(v, 0), (v) => fmtNumber(v, 2)),
 )
 
-const emit = defineEmits(['openModal', 'scale', 'resetScale', 'explode'])
+const emit = defineEmits(['openModal', 'scale', 'resetScale', 'explode', 'rotate'])
 
 const { actions } = filesStore
 const { increment, decrement, updateCount, toggleMaxFill, updateRatio, updateMaxFillPriority } = actions
@@ -336,6 +343,7 @@ const openModal = () => {
     &__counter {
         position: relative;
         z-index: 1;
+        margin-right: 8px;
     }
 
     // Remplissage maximum : sous le compteur, au-dessus du calque qui ouvre le

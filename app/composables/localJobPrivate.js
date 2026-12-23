@@ -241,8 +241,9 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
 
     // Vue ORIGINALE à 2 classes : parts porte les quantités complètes
     // (l'instance de solve est RÉDUITE : ids réindexés, fillers extraits).
-    // Rotations : item d'instance si la classe y vit encore, sinon les
-    // rotations pinwheel VALIDÉES de la meta (filler extrait).
+    // Les angles absolus de chaque fiche survivent à la réduction dans parts.
+    // Les angles du moulinet sont relatifs à l'hôte, réservé au 0° pour la
+    // grille structurelle. Repli pour les anciennes entrées sans rotations.
     const meta = payload?.meta || null
     const instByOrig = new Map(items.map((it) => [
         Array.isArray(idMap) && Number.isInteger(it.id) && it.id >= 0 && it.id < idMap.length
@@ -262,7 +263,7 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
     for (const p of parts) {
         if (!(p.count > 0)) continue
         const inst = instByOrig.get(Number(p.id))
-        let rotations = inst?.allowed_orientations || null
+        let rotations = p.rotations?.length ? p.rotations : inst?.allowed_orientations || null
         if (!rotations && meta && !meta.packs && Number(meta.fill) === Number(p.id)) {
             rotations = unionRingRotations(meta.ringRotations)
         }

@@ -75,7 +75,7 @@ const gridAlt = () => ({
 })
 
 describe('finition libre des rectangles déjà rangés et entièrement garnis', () => {
-    async function surplus(bias, handle = 'H') {
+    async function surplus(bias, handle = 'H', insertRotations = [0, 180]) {
         const layout = { placed_items: [
             place(1, 52, 4), place(0, 3, 4), place(1, 52, 16),
             place(0, 4, 48), place(1, 52, 28), place(0, 110, 44),
@@ -86,7 +86,7 @@ describe('finition libre des rectangles déjà rangés et entièrement garnis', 
             problem: 'spp', instance: { strip_height: 120, items: [{ id: 0, demand: 3 }, { id: 1, demand: 3 }] },
             engineConfig: { min_item_separation: 2.116, max_strip_width: 120 },
             meta: { host: 0, fill: 1, slots: [1, 1, 1], ringRotations: [[0]], idMap: [0, 1] },
-            parts: parts.map(p => ({ ...p, count: p.id ? 6 : 3, rotations: p.id ? [0] : [0, 180] })),
+            parts: parts.map(p => ({ ...p, count: p.id ? 6 : 3, rotations: p.id ? insertRotations : [0, 180] })),
             cutSources: Object.fromEntries(parts.map(p => [p.file_slug, {
                 tol: 0.01,
                 parts: [{ coordinates: p.coords, holes: p.holes, handles: p.id === 0 ? [handle] : p.handles }],
@@ -97,6 +97,13 @@ describe('finition libre des rectangles déjà rangés et entièrement garnis', 
         })
         return { poses: layout.placed_items.map(p => p.transformation), out, alt }
     }
+
+    it('écarte un ancien plan qui entraînerait une pièce verrouillée à 0° dans la rotation de son hôte', async () => {
+        const { out } = await surplus('left', 'H', [0])
+        expect(out.allAlternativesInvalid).toBe(true)
+        expect(out.localDiscarded).toContainEqual({ reason: 'invalid_rotation', strategy: 'left' })
+        expect(out.alternatives).toEqual([])
+    })
 
     it.each(['left', 'bottom'])('range le surplus à part en préservant les groupes intercalés (%s)', async bias => {
         const { poses, out } = await surplus(bias)

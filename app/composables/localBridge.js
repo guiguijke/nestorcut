@@ -21,7 +21,7 @@ import { withSheetShapeSvg, shortHash } from '~~/app/utils/sheetDraw.js'
 import { sortStockFirst, unlimitedLayoutTest } from '~~/app/utils/sheetStock.js'
 import { maxFillCounts } from '../utils/maxFillReport.js'
 import { netInflatedArea } from '../utils/maxFillBound.js'
-import { alignFilledHosts, ringCentroid } from './structureClient'
+import { alignFilledHosts, ringCentroid, rotationAllowed } from './structureClient'
 
 const degToRad = (deg) => (deg * Math.PI) / 180
 
@@ -692,7 +692,8 @@ function _planLegacyFullPinwheel(inputItems, space) {
     if (hosts.length !== 1 || fills.length !== 1) return null
     const host = hosts[0]
     const fill = fills[0]
-    const allowed = (fill.rotations || PINWHEEL).filter((r) => PINWHEEL.includes(r))
+    const allowed = relativeFillRotations(host, fill).filter((r) => PINWHEEL.includes(r))
+    if (!allowed.length) return null
     const ringRotations = (host.holes || []).map((ring) =>
         _jsPinwheelCapacity(ring, _itemCoords(fill), space, allowed),
     )
@@ -733,6 +734,10 @@ function _planGeneric(inputItems, space, deadlineMs) {
     const stock = Object.fromEntries(fills.map((i) => [i.id, i.count || 0]))
     const packs = []
     for (const host of hosts) {
+        // Les poses du plan sont dans le repère de l'hôte. Une pièce sans
+        // orientation commune reste à placer librement par le moteur.
+        const eligible = fills.map((it) => ({ ...it, rotations: relativeFillRotations(host, it) }))
+            .filter((it) => it.rotations.length)
         let repeatedFills = null
         for (let n = 0; n < (host.count || 0); n++) {
             // Copies of one host have identical holes. With a single filler,
@@ -747,7 +752,7 @@ function _planGeneric(inputItems, space, deadlineMs) {
             const poses = []
             for (const ring of host.holes || []) {
                 if (deadlineMs != null && Date.now() > deadlineMs) break
-                const cands = _fillCandidates(fills, stock)
+                const cands = _fillCandidates(eligible, stock)
                 if (!cands.length) break
                 const seen = new Set()
                 const uniq = []
@@ -840,6 +845,17 @@ const _normRot = (r) => ((r % 360) + 360) % 360
 const _isQuarterTurn = (r) => Number.isFinite(r) && _normRot(r) % 90 === 0
 // Rotations de l'instance du moteur : une liste vide vaut [0] (même règle que le constructeur).
 const _engineRotations = (it) => (it.rotations?.length ? it.rotations : [0])
+
+// Une rotation absolue autorisée pour la petite pièce devient relative à
+// l'hôte. Le solveur peut encore choisir n'importe quel angle de cet hôte.
+export function relativeFillRotations(host, fill) {
+    const hostRots = _engineRotations(host)
+    const angles = fill.rotations == null ? PINWHEEL : _engineRotations(fill)
+    const allowed = new Set(angles.map(_normRot))
+    const base = hostRots[0]
+    return angles.map((r) => _normRot(r - base))
+        .filter((r) => hostRots.every((h) => allowed.has(_normRot(h + r))))
+}
 
 // Une rotation du gabarit doit rester autorisée pour la pièce quel que soit
 // l'angle auquel le solveur placera l'hôte.
@@ -982,7 +998,7 @@ export function reduceForSolve(inputItems, jaguarItems, packs, space = 0) {
         const fid = [...fillIds][0]
         const host = inputItems.find((i) => i.id === hid)
         const fill = inputItems.find((i) => i.id === fid)
-        const allowed = fill?.rotations?.length ? fill.rotations : PINWHEEL
+        const allowed = relativeFillRotations(host, fill)
         const ringRotations = (host?.holes || []).map((ring) =>
             _jsPinwheelCapacity(ring, _itemCoords(fill), space, allowed),
         )
@@ -1793,6 +1809,8 @@ function _fillOneSheetHoles(layout, byId, margin, deadline, shape = null, pinned
         const polys = []
         let ok = true
         for (let i = 0; i < pool.length; i++) {
+            const rots = pool[i].item.rotations
+            if (rots?.length && !rots.includes(PINWHEEL[i])) { ok = false; break }
             const cand = _placedPoly(pool[i].item.coords, PINWHEEL[i], c[0], c[1])
             if (!cand.every((v) => _pin(v, h.ring)) || _polyRingDist(cand, h.ring) < margin) { ok = false; break }
             if (polys.some((q) => _polyPolyDist(cand, q) < margin)) { ok = false; break }
@@ -2469,6 +2487,15 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
                     }
                 }
             }
+            // Après dépliage et finition, contrôler les angles absolus des
+            // poses réellement livrées avant le premier aperçu ou export.
+            if (layouts.some(layout => layout.placed_items?.some(pi => {
+                const angles = partsById.get(String(pi.item_id))?.rotations
+                return angles?.length && !rotationAllowed(angles, pi.transformation?.rotation ?? 0)
+            }))) {
+                out.push({ invalidRotation: true })
+                continue
+            }
             // L'ordre LIVRÉ, après TOUTES les passes et avant tout ce qui se
             // livre : le stock d'abord, tri stable, en place.
             if (isNew) sortStockFirst(layouts, isNew)
@@ -2772,7 +2799,7 @@ export function toServerShapeAlternatives(result, payload, artifacts, sourceInde
         const alt = alternatives[i]
         const art = artifacts?.[i]
         const layouts = normalizeLayouts(alt.solution)
-        if (!layouts.length || !art) continue
+        if (!layouts.length || !art || art.invalidRotation) continue
         if (Array.isArray(sourceIndex)) sourceIndex.push(i)
         const reportBundle = art.report || {}
         const perSheet = reportBundle.per_sheet || []

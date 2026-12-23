@@ -200,6 +200,10 @@ impl BPProblem {
 
     #[must_use]
     pub fn density(&self) -> f32 {
+        // Match BPSolution::density when no sheet could be opened.
+        if self.layouts.is_empty() {
+            return 0.0;
+        }
         let total_bin_area = self
             .layouts
             .values()

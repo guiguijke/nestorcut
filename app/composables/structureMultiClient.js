@@ -9,7 +9,7 @@
  * Async : `geoPinwheelCapacity` est un appel wasm (mêmes rotations que
  * le Python, code Rust partagé).
  */
-import { detectStructuralCase, smallLattice, layoutFitsSheet } from './structureClient'
+import { detectStructuralCase, smallLattice, layoutFitsSheet, rotatedBbox } from './structureClient'
 import {
     residualBands, layoutAabb, validateBatch, compactLastSheet,
 } from './residualClient'
@@ -73,7 +73,7 @@ async function holeFillPoses(hostPose, hostItem, small, space, want, pinwheelCap
         // {ok:false,error} en échec — JAMAIS un tableau nu (l'ancien
         // rots.length sur l'objet = undefined → 0 niche silencieuse,
         // constat e2e space 2).
-        const rots = Array.isArray(res) ? res : (res?.rotations || [])
+        const rots = (Array.isArray(res) ? res : (res?.rotations || [])).filter(r => allowed.includes(Number(r)))
         if (!rots.length) continue
         const n = Math.min(rots.length, want - poses.length)
         if (n <= 0) continue
@@ -102,36 +102,26 @@ function bandFillPoses(small, bands, space, want) {
     return poses
 }
 
-function scatterPoses(small, count, x0, sheetW, sheetH, space, minX = null) {
-    const coords = small.coords
-    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
-    for (const [x, y] of coords) {
-        if (x < bx0) bx0 = x
-        if (x > bx1) bx1 = x
-        if (y < by0) by0 = y
-        if (y > by1) by1 = y
-    }
+function scatterPoses(small, count, sheetW, sheetH, space, minX) {
+    const rotation = small.rotations.includes(0) ? 0 : small.rotations[0]
+    const [bx0, by0, bx1, by1] = rotatedBbox(small.bbox, rotation)
     const w = bx1 - bx0
     const h = by1 - by0
     const s = Math.max(0, Number(space) || 0)
+    const x0 = Math.max(sheetW - s - w, minX)
     const oy = s - by0
     const perCol = h + s > 0 ? Math.floor((sheetH - 2 * s - h) / (h + s)) + 1 : 0
     if (perCol < 1) return null
     const poses = []
-    let col = 0
-    let x = x0
-    while (poses.length < count) {
-        if (x + w > sheetW - s + 1e-6) return null
+    for (let col = 0; poses.length < count; col++) {
+        const x = x0 - col * (w + s)
+        if (x < minX - 1e-6 || x + w > sheetW - s + 1e-6) return null
         for (let k = 0; k < perCol && poses.length < count; k++) {
             poses.push({
                 item_id: small.id,
-                transformation: { rotation: 0, translation: [x, oy + k * (h + s)] },
+                transformation: { rotation, translation: [x - bx0, oy + k * (h + s)] },
             })
         }
-        col += 1
-        x = x0 - col * (w + s)
-        if (x < s - 1e-6) return null
-        if (minX != null && x < minX - 1e-6) return null
     }
     return poses
 }
@@ -298,21 +288,12 @@ async function buildLastSheet(rect, rectItem, small, w, h, space, hostsLeft, sma
     const freeLeft = smallsLeft - nested.length
     let freePoses = []
     if (freeLeft > 0) {
-        let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity
-        for (const [x, y] of small.coords) {
-            if (x < bx0) bx0 = x
-            if (x > bx1) bx1 = x
-            if (y < by0) by0 = y
-            if (y > by1) by1 = y
-        }
-        const sw_ = bx1 - bx0
         // Le scatter vit à DROITE du bloc hôtes (+ space) : les colonnes
         // descendent vers la gauche mais ne peuvent JAMAIS traverser le
         // bloc (constat e2e : sans borne, 632 libres débordaient sur les
         // colonnes d'hôtes).
         const minX = s + cols * pitchX + s
-        const x0 = Math.max(w - s - sw_, minX)
-        freePoses = scatterPoses(small, freeLeft, x0, w, h, space, minX)
+        freePoses = scatterPoses(small, freeLeft, w, h, space, minX)
         if (freePoses === null) {
             stats.errors.push({
                 stage: 'grid-multi',

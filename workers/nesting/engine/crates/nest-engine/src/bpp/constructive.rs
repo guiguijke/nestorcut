@@ -594,6 +594,36 @@ mod tests {
     }
 
     #[test]
+    fn focussed_reference_respects_insert_rotation() {
+        let wire: ExtBPInstance = serde_json::from_value(serde_json::json!({
+            "name": "rotated-host",
+            "items": [
+                {"id": 0, "demand": 1, "allowed_orientations": [0, 90],
+                 "shape": {"type": "simple_polygon", "data": [
+                     [-50,-50],[50,-50],[50,50],[30,50],[30,-30],[-30,-30],[-30,50],[-50,50]]}},
+                {"id": 1, "demand": 1, "allowed_orientations": [0],
+                 "shape": {"type": "simple_polygon", "data": [[-10,-5],[10,-5],[10,5],[-10,5]]}}
+            ],
+            "bins": [{"id": 0, "stock": 1, "cost": 1, "shape": {"type": "polygon",
+                "data": {"outer": [[0,0],[300,0],[300,300],[0,300]]}}}]
+        })).unwrap();
+        let importer = Importer::new(sparrow::config::DEFAULT_SPARROW_CONFIG.cde_config, None, None);
+        let instance = import_instance(&importer, &wire).unwrap();
+        let insert = instance.item(1);
+        // Isolate the reference pose from the two streams of random samples.
+        let config = SampleConfig { n_container_samples: 0, n_focussed_samples: 0, n_coord_descents: 1 };
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(42);
+        for angle in [0.0, std::f32::consts::FRAC_PI_2] {
+            let mut layout = Layout::new(instance.bins[0].container.clone());
+            layout.place_item(instance.item(0), DTransformation::new(angle, (150., 150.)));
+            let host = pick_host(&layout, insert).unwrap();
+            let evaluator = HoleFillEvaluator::new(&layout, insert, DirBias::LeftFirst);
+            let (best, _) = search_placement(&layout, insert, Some(host), evaluator, config, &mut rng);
+            assert_eq!(best.is_some(), angle == 0.0);
+        }
+    }
+
+    #[test]
     fn pole_bounds_preserve_contacts_holes_zones_and_placed_parts() {
         use jagua_rs::collision_detection::hazards::filter::NoFilter;
         use jagua_rs::geometry::Transformation;

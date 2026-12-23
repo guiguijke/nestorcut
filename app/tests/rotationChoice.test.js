@@ -1,10 +1,37 @@
 import { describe, expect, it } from 'vitest'
 import {
+    buildRotationAngles,
     effectiveRotationCount,
     initialOtherMode,
+    parsePieceAngles,
     pickRotationSegment,
+    readPieceRotation,
     rotationSegment,
 } from '../utils/rotationChoice'
+
+describe('angles autorisés pour une fiche', () => {
+    it('déduplique sans ajouter le zéro ni réordonner les angles', () => {
+        expect(parsePieceAngles(' 90 °, 45° ; 359  90\n5 ')).toEqual([90, 45, 359, 5])
+        expect(parsePieceAngles('0')).toEqual([0])
+        expect(readPieceRotation('[90,90]')).toEqual([90])
+        expect(buildRotationAngles(1)).toEqual([0])
+        expect(buildRotationAngles(2)).toEqual([0, 180])
+        expect(buildRotationAngles(4)).toEqual([0, 90, 180, 270])
+        expect(buildRotationAngles(8)).toEqual([0, 45, 90, 135, 180, 225, 270, 315])
+    })
+
+    it('accepte les 360 angles et rejette une liste partiellement invalide', () => {
+        const all = Array.from({ length: 360 }, (_, i) => i)
+        expect(parsePieceAngles(all.map(i => i + '°').join(', '))).toEqual(all)
+        expect(readPieceRotation(JSON.stringify(all))).toEqual(all)
+        for (const raw of [null, '', '   ', '-1', '360', '1.5', '90x', '10,,20', '90;', '0 90 invalid', '1e2']) {
+            expect(parsePieceAngles(raw)).toBeNull()
+        }
+        for (const raw of [null, '', '[]', '{}', 'true', '["0"]', '[null]', '[90,1.5]', '[360]', '[-1]', JSON.stringify([...all, 0])]) {
+            expect(readPieceRotation(raw)).toBeNull()
+        }
+    })
+})
 
 describe('rotationChoice : « Autre » collant', () => {
     it('taper 1 puis 12 dans « Autre » garde le champ ouvert', () => {

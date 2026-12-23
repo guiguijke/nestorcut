@@ -404,6 +404,10 @@ export async function assembleBrowserArtifacts({ result, payload, sources, jobSl
         rawAlts.forEach((alt, i) => {
             const art = arts?.[i]
             const strategy = alt.bias || alt.strategy || 'engine'
+            if (art?.invalidRotation) {
+                localDiscarded.push({ reason: 'invalid_rotation', strategy })
+                return
+            }
             if (art?.report?.verify) {
                 const exactLayout = Boolean(payload?.touchingCircleLayouts)
                 const [container] = art.containers

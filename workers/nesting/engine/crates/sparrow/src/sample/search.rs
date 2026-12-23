@@ -41,12 +41,15 @@ pub(crate) fn search_placement_seeded(
     //Create the two uniform samplers, one focussed around the reference placement, one for the whole container
     let focussed_sampler = match ref_pk {
         Some(ref_pk) => {
-            //Add the current placement (and evaluation) as a candidate
+            // In BPP the reference can be a different item (a perforated
+            // host). Its centre is useful even if its orientation is not
+            // available to the insert. Keep the focussed sampler below.
             let dt = l.placed_items()[ref_pk].d_transf();
-            let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
-
-            debug!("[S] Starting from: {:?}", (dt, eval));
-            best_samples.report(dt, eval);
+            if item.allowed_orientations().allows(&dt) {
+                let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+                debug!("[S] Starting from: {:?}", (dt, eval));
+                best_samples.report(dt, eval);
+            }
 
             //Create a uniform sampler focussed around the current placement
             let pi_bbox = l.placed_items()[ref_pk].shape().bbox();

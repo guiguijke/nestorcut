@@ -52,6 +52,10 @@
         <p>{{ t('placement.manual') }} <template v-if="!demo">{{ t('nest.capacity.refunded') }}</template></p>
 
         <div class="placement__actions">
+            <button v-if="showBox && d.alternative && canApplyRotation" type="button"
+                    data-testid="placement-apply-rotation" @click="$emit('apply-rotation')">
+                {{ t('placement.applyRotation', { angle: fmtNumber(d.alternative.angle, 3) }) }}
+            </button>
             <button type="button" data-testid="placement-file" @click="$emit('reveal')">{{ t('placement.show') }}</button>
             <button type="button" data-testid="placement-settings" @click="$emit('settings')">{{ t('placement.settings') }}</button>
         </div>
@@ -64,8 +68,9 @@ const props = defineProps({
     fileName: { type: String, required: true },
     edgeLimit: Number,
     demo: Boolean,
+    canApplyRotation: Boolean,
 })
-defineEmits(['reveal', 'settings'])
+defineEmits(['reveal', 'settings', 'apply-rotation'])
 const { t, fmtNumber } = useLocale()
 const { unit, unitLabel, mmToDisplay, fmtLengthMax, fmtLengthValue } = useUnit()
 const d = computed(() => props.diagnostic)

@@ -33,6 +33,21 @@ function display(diagnostic = {}, props = {}, unit = 'mm') {
 }
 
 describe('PlacementDiagnostic', () => {
+    it('only offers the additional angle for an editable, measured part and waits for a click', async () => {
+        const onApplyRotation = vi.fn()
+        const props = { canApplyRotation: true, onApplyRotation }
+        for (const diagnostic of [{ kind: 'shape' }, { edge: -1 }, { alternative: null }]) {
+            const view = await display(diagnostic, props)
+            expect(view.byTestId('placement-apply-rotation')).toBeNull()
+        }
+        const view = await display({}, props)
+        const button = view.byTestId('placement-apply-rotation')
+        expect(view.textOf(button)).toContain('Autoriser aussi 90° pour cette fiche')
+        expect(onApplyRotation).not.toHaveBeenCalled()
+        await view.click(button)
+        expect(onApplyRotation).toHaveBeenCalledOnce()
+    })
+
     it('identifies the part and the missing width, offers a checked orientation and only emits navigation', async () => {
         const onReveal = vi.fn(), onSettings = vi.fn()
         const view = await display({}, { onReveal, onSettings })

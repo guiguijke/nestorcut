@@ -22,6 +22,7 @@
 import {
     bbox,
     rotateRing,
+    rotationAllowed,
     rotatedBbox,
     ringCentroid,
     ringDist,
@@ -854,7 +855,7 @@ export function regridHelices(layout, units, partsById, sw, sh, space, payload) 
             return (ta[0] - tb[0]) || (ta[1] - tb[1])
         })
         let clsMaxX = 0
-        order.forEach((u, k) => {
+        for (const [k, u] of order.entries()) {
             const lp = lat[k].transformation
             const old = u.host.transformation
             const dr = (Number(lp.rotation) || 0) - (Number(old.rotation) || 0)
@@ -869,11 +870,18 @@ export function regridHelices(layout, units, partsById, sw, sh, space, payload) 
             u.host.transformation = { rotation: lp.rotation, translation: [nx, ny] }
             for (const f of u.fans) {
                 const ft = f.transformation
+                const rotation = (Number(ft.rotation) || 0) + dr
+                const fan = partsById.get(String(f.item_id))
+                // L'hôte peut tourner sans que ses occupants y soient autorisés.
+                if (!fan || !rotationAllowed(partRotations(fan, payload), rotation)) {
+                    restoreAll()
+                    return { moved: 0, freeRects: [] }
+                }
                 const [fx, fy] = ft.translation || [0, 0]
                 const dx = fx - ox
                 const dy = fy - oy
                 f.transformation = {
-                    rotation: (Number(ft.rotation) || 0) + dr,
+                    rotation,
                     translation: [nx + Math.cos(rad) * dx - Math.sin(rad) * dy,
                                   ny + Math.sin(rad) * dx + Math.cos(rad) * dy],
                 }
@@ -882,7 +890,7 @@ export function regridHelices(layout, units, partsById, sw, sh, space, payload) 
             const bb = rotatedBbox(bbox(itemCoords(part)), Number(lp.rotation) || 0)
             clsMaxX = Math.max(clsMaxX, nx + bb[2])
             if (hostChanged) moved++
-        })
+        }
         xFrom = clsMaxX + space
     }
     return { moved, freeRects }

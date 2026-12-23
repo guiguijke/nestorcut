@@ -31,6 +31,7 @@
 import { unzipSync, zipSync } from 'fflate'
 import { ringArea, ringBbox } from './sheetShape.js'
 import { MAX_RATIO, isValidRatio } from './maxFill.js'
+import { readPieceRotation } from './rotationChoice.js'
 
 export const PROJECT_FILE_EXTENSION = '.nestorcut'
 export const PROJECT_FILE_FORMAT = 'nestorcut-project'
@@ -212,7 +213,7 @@ export async function writeProjectFile({
             if (record[key] !== undefined) meta[key] = record[key]
         }
         if (record.explodedFromSlug) meta.explodedFromSlug = groupOf(record.explodedFromSlug)
-        const entry = { id, count: Number(count) || 0, rotation: rotation ?? null, meta: `pieces/${id}.json`, dxf: `pieces/${id}.dxf` }
+        const entry = { id, count: Number(count) || 0, rotation: checkRotation(rotation, id), meta: `pieces/${id}.json`, dxf: `pieces/${id}.dxf` }
         // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion invalide : 1).
         if (ratio != null) entry.ratio = isValidRatio(ratio) ? Number(ratio) : 1
         if (ratio != null && maxFillPriority != null && isValidRatio(maxFillPriority)) entry.maxFillPriority = Number(maxFillPriority)
@@ -397,15 +398,11 @@ function checkPieceMeta(meta, id) {
     }
 }
 
-function checkRotation(rotation, id) {
+function checkRotation(rotation, id, options) {
     if (rotation == null) return null
-    if (!shortString(rotation, 200)) fail('invalid', `piece_${id}_rotation`)
-    let angles
-    try { angles = JSON.parse(rotation) } catch { angles = null }
-    if (!Array.isArray(angles) || angles.length === 0 || !angles.every(isFiniteNumber)) {
-        fail('invalid', `piece_${id}_rotation`)
-    }
-    return rotation
+    const angles = readPieceRotation(rotation, options)
+    if (!angles) fail('invalid', `piece_${id}_rotation`)
+    return JSON.stringify(angles)
 }
 
 // Réglages : chiffres saisis gardés en chaînes (unité `paramsUnit`), comme dans l'onglet.
@@ -624,7 +621,7 @@ export async function readProjectFile(input, { limits = {} } = {}) {
             fail('invalid', `piece_${p.id}_path`)
         }
         if (!Number.isInteger(p.count) || p.count < 0 || p.count > PROJECT_FILE_LIMITS.count) fail('invalid', `piece_${p.id}_count`)
-        const rotation = checkRotation(p.rotation, p.id)
+        const rotation = checkRotation(p.rotation, p.id, { legacy: true })
         // Ajout facultatif : un ancien fichier n'a pas de proportion (fiche non cochée).
         if (p.ratio != null && !(Number.isInteger(p.ratio) && p.ratio >= 1 && p.ratio <= MAX_RATIO)) {
             fail('invalid', `piece_${p.id}_ratio`)

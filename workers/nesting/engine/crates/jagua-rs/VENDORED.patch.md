@@ -4,7 +4,7 @@
 - [Sparrow b8ef033](https://github.com/JeroenGar/sparrow/tree/b8ef03312b7a195895f6c5332c6674dd78420ede), MIT.
 
 Les numéros des correctifs sont conservés pour retrouver leurs tests. Les
-chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6 et 13.
+chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6, 13 et 15.
 
 1. `src/probs/{spp,bpp}/io/import.rs` parcourt les pièces et les tôles
    séquentiellement sur `wasm32`. Les trois parcours gardent Rayon en natif.
@@ -56,8 +56,10 @@ chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6 et 1
    Dans `src/optimizer/mod.rs`, une série discrète chronométrée utilise
    les mêmes plafonds de stagnation sur un fil et en parallèle. Test
    `serial_series_caps_stagnation_but_not_single_copy_orders`.
-7. Dans `src/probs/bpp/entities/solution.rs`, la densité d'une solution
-   sans tôle vaut zéro pour éviter un NaN sérialisé en `null`.
+7. Dans `src/probs/bpp/entities/{problem,solution}.rs`, la densité sans
+   tôle vaut zéro pour le problème et sa solution. Cette convention évite
+   un NaN sérialisé en `null` et garde la comparaison des densités valide
+   lors de la sauvegarde en mode debug. Tests `exact_fit_refusal`.
 8. Les pièces sous la résolution locale du `f32` ont des protections
    dédiées, notamment dans les tests `sub_resolution_items`.
    - **8-1.** `src/geometry/primitives/simple_polygon.rs` garde un ulp de
@@ -101,3 +103,7 @@ chemins ci-dessous sont relatifs à la copie de jagua-rs, sauf aux points 6 et 1
     visite, dans l’ordre initial. Au-delà de 16 384 cellules, le moteur
     libère le cache et reprend la recherche d’origine.
     Test `cached_poles_match_fresh_search_bit_for_bit`.
+15. Dans `sparrow/src/sample/search.rs`, la recherche autour d’une pièce
+    déjà posée conserve son centre comme point de départ. Elle ne teste sa
+    transformation que si la pièce à placer autorise cette orientation.
+    Test `focussed_reference_respects_insert_rotation`.
