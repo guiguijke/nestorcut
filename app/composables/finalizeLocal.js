@@ -354,6 +354,8 @@ async function appendBppGrid(result, payload) {
  * @returns {{ alternatives, liveLayout, placed, allAlternativesInvalid, localDiscarded, result, jobSheets }}
  */
 export async function assembleBrowserArtifacts({ resume, ...args }) {
+    // A hand-edited layout must never compete with a generated grid.
+    if (args.manual) return assemblePlan(args, true)
     const free = await assemblePlan(args)
     if (!resume) return free
     return competeWithPrevious(free, resume, args.payload, result => assemblePlan({ ...args, result }, true))

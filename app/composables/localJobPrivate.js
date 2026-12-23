@@ -16,6 +16,7 @@ import { markRaw } from 'vue'
 import { saveLocalResult } from './localResultsStore'
 import { currentOrderOwner, orderCompatibilityKey, orderResultFields, previousOrderResult } from './orderComparison'
 import { previousPlan, resumeSeedFor } from './resumeOrder'
+import { manualSeed } from '../utils/manualLayout'
 import {
     normalizeLayouts,
     realSheetDims,
@@ -499,7 +500,7 @@ async function fetchSources(payload) {
  * est construite par localPayloadBuilder (miroir exact du worker Python),
  * les bytes sources pour l'export DXF viennent du store local.
  */
-async function buildClientPayload(meta) {
+export async function buildClientPayload(meta) {
     const [{ buildLocalPayload, attachRingHulls }, { getLocalFile }, { geoOpenHoles, geoPinwheelCapacity, geoOffsetRing }] = await Promise.all([
         import('./localPayloadBuilder'),
         import('./localFilesStore'),
@@ -1157,6 +1158,10 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 const seed = resumeSeedFor(payload, result, revisions)
                 if (seed) orderFields.resumeSeed = seed
                 if (reoptimization) orderFields.reoptimization = reoptimization
+                if (seed && !sheetcamContext && !jobError) {
+                    const edit = manualSeed(fetched, payload, result, normalizeLayouts)
+                    if (edit) orderFields.manual = edit
+                }
             }
         } catch { /* un échec du comparatif ne doit pas faire perdre les DXF */ }
     }

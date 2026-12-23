@@ -21,6 +21,8 @@ vi.mock('../composables/geometryClient', () => ({
 
 import { alternativePositions, assembleBrowserArtifacts, dropPositionsUnlessBrowserBuilt } from '../composables/finalizeLocal'
 import { parseSheetSvg } from '../utils/sheetSvgReport'
+import { manualLayout, manualSolution, verifiedCopy } from '../utils/manualLayout'
+import { realSheetDims } from '../composables/localBridge'
 import { hydrateLocalItem } from '../composables/localHydrate'
 import { entityIndexOf, readDxfEntities } from '../utils/dxfEntities'
 
@@ -75,6 +77,35 @@ const payloadOf = (opts = {}) => ({
     ...opts,
 })
 const resultOf = () => ({ problem: 'bpp', alternatives: [{ rank: 0, seed: 1, solution: { layouts: [structuredClone(LAYOUT)] } }] })
+
+it('retouche sur deux tôles : le DXF, le SVG et le CSV suivent chaque exemplaire, sans nouveau rangement', async () => {
+    const outer = [[0, 0], [200, 0], [200, 120], [0, 120], [0, 0]]
+    const payload = payloadOf({
+        shapedSheets: undefined, parts: [{ ...parts[3], id: 0, count: 2, rotations: [0, 90] }],
+        instance: { name: 'two', items: [{ id: 0, demand: 2 }],
+            bins: [{ id: 0, cost: 1, stock: 2, shape: { type: 'polygon', data: { outer } } }] },
+        requestedSpace: 2, engineConfig: { min_item_separation: 2 },
+    })
+    const option = [{ format: 0, poses: [[0, 0, 23, 19]] }, { format: 0, poses: [[0, 90, 75, 35]] }]
+    const plan = manualLayout({ payload, fileNames: names }, option, realSheetDims)
+    const out = await assembleBrowserArtifacts({
+        result: manualSolution(plan, option), manual: true, payload, sources, jobSlug: 'copy',
+    })
+    const { alt } = verifiedCopy(out, plan, 1, names)
+    expect(alt.altId).toBe(1)
+    expect(alt.positions.map(s => s.rows.map(r => [r.x, r.y]))).toEqual([[[38, 29]], [[65, 50]]])
+    expect(alt.dxfs[0].content).not.toEqual(alt.dxfs[1].content)
+    expect(alt.svgs[0]).not.toEqual(alt.svgs[1])
+    const v = out.alternatives[0].report
+    for (const key of ['insideSheet', 'spacingOk', 'edgeOk', 'overlapFree']) {
+        const old = v[key]
+        v[key] = false
+        expect(() => verifiedCopy(out, plan, 1, names)).toThrow()
+        v[key] = old
+    }
+    out.liveLayout.items[0][3] += 0.001
+    expect(() => verifiedCopy(out, plan, 1, names)).toThrow()
+})
 
 describe('finalisation : positions des pièces d\'un disque importé de 153 mm', () => {
     it('une ligne par pièce, centres et diamètres EXACTS des CIRCLE du DXF livré', async () => {

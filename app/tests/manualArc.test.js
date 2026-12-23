@@ -1,0 +1,135 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { geoCanonicalDxf, geoImportFile } from '../composables/geometryClient'
+import { attachRingHulls, buildLocalPayload } from '../composables/localPayloadBuilder'
+import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
+import { realSheetDims } from '../composables/localBridge'
+import { manualLayout, manualSolution, verifiedCopy } from '../utils/manualLayout'
+import { optimizeManualPlan, validateManualPlan } from '../utils/manualPacking'
+import { readDxfEntities } from '../utils/dxfEntities'
+
+// Exécuter le worker livré sur les vrais octets, de la lecture du DXF à
+// l'export. Le rapport polygonal seul ne voit pas la flèche d'un arc.
+beforeAll(async () => {
+    const root = path.resolve(__dirname, '../../public')
+    const wasm = await import(pathToFileURL(path.join(root, 'geometry/nest_geometry.js')).href)
+    wasm.initSync({ module: new WebAssembly.Module(readFileSync(path.join(root, 'geometry/nest_geometry_bg.wasm'))) })
+    const src = readFileSync(path.join(root, 'workers/geometry.worker.js'), 'utf8')
+    const names = /import init, \{([^}]*)\}/.exec(src)[1].split(',').map(s => s.trim()).filter(Boolean)
+    const body = src.replace(/import init, \{[^}]*\} from '[^']*'/, '')
+    vi.stubGlobal('Worker', class {
+        constructor(url) {
+            expect(url).toBe('/workers/geometry.worker.js')
+            this.inner = { postMessage: data => this.onmessage({ data }) }
+            new Function('self', 'init', ...names, body)(this.inner, async () => {}, ...names.map(n => wasm[n]))
+        }
+        postMessage(data) { this.inner.onmessage({ data }) }
+        terminate() {}
+    })
+})
+afterAll(() => vi.unstubAllGlobals())
+
+const halfDisk = '0\nARC\n5\nAA\n8\nCUT\n10\n12\n20\n0\n40\n12\n50\n0\n51\n180\n0\nLINE\n5\nAB\n8\nCUT\n10\n0\n20\n0\n11\n24\n21\n0'
+const disk = '0\nCIRCLE\n5\nAA\n8\nCUT\n10\n20\n20\n20\n40\n20'
+const rectangle = w => ['0', 'LWPOLYLINE', 5, 'AA', 8, 'CUT', 90, 4, 70, 1,
+    10, 0, 20, 0, 10, w, 20, 0, 10, w, 20, 40, 10, 0, 20, 40].join('\n')
+
+async function trial(body, space, poses, automatic = false) {
+    const bytes = new TextEncoder().encode([
+        '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES',
+        body, '0\nENDSEC\n0\nEOF\n',
+    ].join('\n'))
+    const slug = 'trial.dxf'
+    const { parts } = await geoImportFile(bytes)
+    expect(parts).toHaveLength(1)
+    const sources = { [slug]: await geoCanonicalDxf(bytes) }
+    const fileNames = { [slug]: slug }
+    const files = [{ slug, name: slug, count: poses.length, rotations: [0, 90], parts }]
+    const params = { sheets: [{ width: 180, height: 140, count: 1 }], space, fillHoles: true }
+    const built = await buildLocalPayload({ files, params, sources, profile: { timeBudgetSec: 2 } })
+    attachRingHulls(built.payload, built.ringHulls)
+    const option = [{ format: 0, poses }]
+    if (automatic) {
+        const placed_items = poses.map(([item_id, rotation, x, y]) =>
+            ({ item_id, transformation: { rotation, translation: [x, y] } }))
+        return assembleBrowserArtifacts({
+            result: { alternatives: [{ bias: 'left', solution: { layouts: [{ container_id: 0, placed_items }] } }] },
+            sources, payload: { ...built.payload, cutSources: built.cutSources }, jobSlug: 'auto',
+        })
+    }
+    const plan = manualLayout({ ...built, fileNames, sources }, option, realSheetDims)
+    async function exported(candidate) {
+        expect(validateManualPlan(candidate)).toEqual({ ok: true, issues: [] })
+        const out = await assembleBrowserArtifacts({
+            manual: true, result: manualSolution(candidate, option), sources,
+            payload: { ...built.payload, cutSources: built.cutSources, meta: null },
+            jobSlug: 'trial', withPositions: true,
+        })
+        const { alt } = verifiedCopy(out, candidate, 0, fileNames)
+        return [...readDxfEntities(alt.dxfs[0].content).values()].flat()
+    }
+    return { plan, exported }
+}
+
+describe('retouche de courbes conservées au DXF', () => {
+    it('distingue deux segments en contact d’un recouvrement masqué par l’arrondi de l’import', async () => {
+        const poses = [[0, 0, 5, 5], [0, 0, 45, 5]]
+        const exact = await trial(rectangle(40), 0, poses)
+        const rounded = await trial(rectangle(40.000049), 0, poses)
+        expect(validateManualPlan(rounded.plan).ok).toBe(false)
+        rounded.plan.sheets[0].items[1].x = 45.001
+        for (const [run, gap] of [[exact, 0], [rounded, 0.000951]]) {
+            const parts = (await run.exported(run.plan)).filter(e => e.type === 'LWPOLYLINE').slice(0, 2)
+            const [a, b] = parts.map(p => p.verts.map(v => v[0]))
+            expect(Math.min(...b) - Math.max(...a)).toBeCloseTo(gap, 8)
+        }
+    })
+
+    it.each([0, 0.005])('refuse 9 µm de pénétration et accepte la pose sûre (jeu %s mm)', async space => {
+        // L'anneau importé monte à 11,9903 mm, le véritable ARC à 12 mm.
+        const { plan, exported } = await trial(halfDisk, space, [[0, 0, 5, 5], [0, 0, 5, 16.991]])
+        expect(validateManualPlan(plan).ok).toBe(false)
+        plan.sheets[0].items[1].y = 18
+        const entities = await exported(plan)
+        const arcs = entities.filter(e => e.type === 'ARC')
+        const lines = entities.filter(e => e.type === 'LINE')
+        expect(arcs).toHaveLength(2)
+        expect(lines).toHaveLength(2)
+        expect(lines[1].pts[1] - (arcs[0].c[1] + arcs[0].r)).toBeCloseTo(1, 6)
+    })
+
+    it('refuse un arc sortant de la tôle malgré son polygone intérieur', async () => {
+        const { plan } = await trial(halfDisk, 0, [[0, 90, 11.991, 5]])
+        expect(validateManualPlan(plan).ok).toBe(false)
+    })
+
+    it('écarte les arcs de polyligne importés en cordes mais livrés avec leur flèche', async () => {
+        // Flèche de 10 mm sur une corde de 40 mm. Un intervalle apparent de
+        // 3 mm entre les deux carrés cacherait 7 mm de recouvrement réel.
+        const bulge = rectangle(40).replace('10\n40\n20\n40', '10\n40\n20\n40\n42\n0.5')
+        await expect(trial(bulge, 2, [[0, 0, 5, 5], [0, 0, 5, 48]])).rejects.toThrow('unsupported')
+        const automatic = await trial(bulge, 2, [[0, 0, 5, 5], [0, 0, 5, 48]], true)
+        expect(automatic.placed).toBe(2)
+        expect(automatic.cutExportError).toBe('cut_geometry_unverified')
+        expect(automatic.alternatives[0].dxfs).toEqual([])
+        const straight = await trial(rectangle(40), 2, [[0, 0, 5, 5], [0, 0, 5, 48]], true)
+        expect(straight.cutExportError).toBeNull()
+        expect(straight.alternatives[0].dxfs).toHaveLength(1)
+    })
+
+    it('réoptimise puis livre les deux cercles au jeu de 2 mm, bord compris', async () => {
+        const { plan, exported } = await trial(disk, 2, [[0, 0, 9, 10], [0, 0, 65, 58]])
+        const next = optimizeManualPlan(plan)
+        expect(next.sheets).not.toEqual(plan.sheets)
+        const circles = (await exported(next)).filter(e => e.type === 'CIRCLE')
+        expect(circles).toHaveLength(2)
+        for (const { c: [x, y], r } of circles) {
+            expect(r).toBe(20)
+            expect(Math.min(x, y, 180 - x, 140 - y) - r).toBeGreaterThanOrEqual(2 - 1e-8)
+        }
+        const [a, b] = circles
+        expect(Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1]) - a.r - b.r).toBeGreaterThanOrEqual(2 - 1e-8)
+    })
+})

@@ -5,7 +5,9 @@
          les deux volets s'empilent, visionneuse d'abord. -->
     <DialogWrapper trackingTag="result" fullscreen>
         <div class="modal result-space" data-testid="result-space">
-            <span class="result-space__alts-wrap">
+            <LazyManualEditor v-if="editing && editable" :record="sourceRecord" :index="activeAlt"
+                          :initial-sheet="activePart" :allowed="allowedCopy" @cancel="editing = false" @saved="showSaved" />
+            <span v-show="!editing" class="result-space__alts-wrap">
                 <ResultAlternatives
                     class="result-space__alts"
                     :d="bundle"
@@ -13,8 +15,9 @@
                 />
                 <HelpDot v-if="(alternatives || []).length >= 2" topic="alternatives" />
             </span>
-            <div :key="resultModalData.slug" class="result-space__panes">
+            <div v-show="!editing" :key="resultModalData.slug" class="result-space__panes">
                 <ResultViewer
+                    :key="viewCopy ? 'manual' : 'original'"
                     class="result-space__viewer"
                     :d="bundle"
                     @view-mode="selectViewMode"
@@ -43,6 +46,13 @@
                     @close="resultDialog = false"
                 >
                     <template #comparison>
+                        <div v-if="editable" class="manual-bar">
+                            <button v-if="savedCopy" type="button" class="order-return" data-testid="manual-toggle"
+                                    @click="viewCopy = !viewCopy">{{ viewCopy ? labels.original : labels.open }}</button>
+                            <button type="button" class="order-return" data-testid="manual-edit"
+                                    @click="editing = true">{{ savedCopy ? labels.resume : labels.edit }}</button>
+                        </div>
+                        <small v-else-if="ownResult && usable && !sourceRecord?.manual">{{ labels.scope }}</small>
                         <p v-if="orderIsDifferent" class="order-warning" role="status" data-testid="order-outdated">
                             {{ t('order.outdated') }}
                         </p>
@@ -50,7 +60,7 @@
                                 data-testid="order-return" @click="returnToComparison">
                             {{ t('order.return') }}
                         </button>
-                        <OrderComparison v-else-if="orderComparison"
+                        <OrderComparison v-else-if="!viewCopy && orderComparison"
                                          :comparison="orderComparison" :option="activeAlt"
                                          :reoptimization="resultModalData.localRecord?.reoptimization"
                                          :can-open="Boolean(previousOrder)" @previous="openPreviousOrder" />
@@ -65,6 +75,11 @@
 
 <script setup>
 import { composeThinPartsLine } from '~/composables/importFindings'
+import { toRaw } from 'vue'
+import { manualLabels } from '~/utils/manualLabels'
+import { currentOrderOwner } from '~/composables/orderComparison'
+import { getLocalResult } from '~/composables/localResultsStore'
+import { hydrateLocalItem, invalidateLocalRecords } from '~/composables/localHydrate'
 import { filesStore } from '~/composables/files'
 import { compareOrders, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { altDensityPctOf, whyFirstKind } from '~/utils/resultQuality'
@@ -113,8 +128,28 @@ import { FREE_DOWNLOAD_SHEET_CAP } from '~~/shared/constants/payment.constants'
 const emit = defineEmits(['unfit-add-sheet', 'unfit-reduce-spacing', 'unfit-open-project'])
 
 const { getters, getters: globalGetters } = globalStore
-const resultModalData = computed(() => getters.resultModalData)
+const activeAlt = ref(0)
+const editing = ref(false)
+const viewCopy = ref(false)
+const freshRecord = shallowRef(null)
+const sourceRecord = computed(() => freshRecord.value || toRaw(getters.resultModalData?.localRecord))
+const savedCopy = computed(() => sourceRecord.value?.copies?.[activeAlt.value])
+const ownResult = computed(() => {
+    const r = sourceRecord.value, s = r?.orderSnapshot
+    return Boolean(s?.ownerId && s.ownerId === currentOrderOwner() && r.slug === getters.resultModalData?.slug
+        && s.jobSlug === r.slug && s.projectSlug === r.projectSlug && r.projectSlug === getters.resultModalData?.projectSlug)
+})
+const resultModalData = computed(() => {
+    const original = getters.resultModalData
+    const r = sourceRecord.value
+    if (!viewCopy.value || !savedCopy.value || !ownResult.value) return original
+    const alternatives = r.alternatives.map((a, i) => i === activeAlt.value ? savedCopy.value.alt : a)
+    const data = hydrateLocalItem(original, { ...r, alternatives })
+    return { ...data, isMultiSheet: savedCopy.value.alt.layoutCount > 1 }
+})
 const { t, tp, locale, fmtPercent, fmtNumber } = useLocale()
+const labels = computed(() => manualLabels[locale.value] || manualLabels.en)
+const exportSlug = computed(() => (resultModalData.value?.slug || 'job') + (viewCopy.value ? '_edit' : ''))
 const { unit, fmtArea: fmtAreaUnit, fmtLength, fmtLengthValue, fmtLengthMax, unitLabel, displayToMm } = useUnit()
 
 // J-082 : job Mode Local hydraté depuis IndexedDB — les téléchargements
@@ -150,7 +185,9 @@ let openSeq = 0
 const stillCurrent = () => {
     const slug = unref(resultModalData)?.slug
     const seq = openSeq
+    const owner = viewCopy.value && currentOrderOwner()
     return () => !unmounted && seq === openSeq && Boolean(unref(resultDialog)) && unref(resultModalData)?.slug === slug
+        && (!owner || currentOrderOwner() === owner)
 }
 const runDownload = (run, label = 'local download failed') => runLockedDownload({
     run,
@@ -175,33 +212,40 @@ const runDownload = (run, label = 'local download failed') => runLockedDownload(
 const { origin: originChoice, setOrigin } = useOriginChoice()
 const currentOrigin = () => effectiveOrigin(unref(originOffered), unref(originChoice))
 const downloadLocalSingle = () => {
+    const record = localRecord.value
     const alt = unref(activeAlt)
     const origin = currentOrigin()
     return runDownload(() => {
-        downloadLocalDxf(unref(localRecord), alt, 0, { maxSheet: currentMaxSheet(), origin })
+        downloadLocalDxf(record, alt, 0, { maxSheet: currentMaxSheet(), origin })
     })
 }
 const downloadLocalSheet = () => {
+    const record = localRecord.value
     const alt = unref(activeAlt)
     const part = unref(activePart)
     const origin = currentOrigin()
     return runDownload(() => {
-        downloadLocalDxf(unref(localRecord), alt, part, { maxSheet: currentMaxSheet(), origin })
+        downloadLocalDxf(record, alt, part, { maxSheet: currentMaxSheet(), origin })
     })
 }
 const downloadLocalAll = () => {
     const origin = currentOrigin()
+    const record = localRecord.value
+    const selected = viewCopy.value
+        ? { ...record, slug: exportSlug.value + '_alt' + activeAlt.value, alternatives: [record.alternatives[activeAlt.value]] }
+        : record
     return runDownload(() => {
-        downloadLocalZip(unref(localRecord), null, { maxSheet: currentMaxSheet(), origin })
+        downloadLocalZip(selected, null, { maxSheet: currentMaxSheet(), origin })
     })
 }
 // CSV des positions de l'option à l'écran : même verrou et même chemin que les
 // boutons DXF (runDownload : palier relu, déblocage, fenêtre d'abonnement).
 const downloadLocalPositionsCsv = () => {
+    const record = viewCopy.value ? { ...localRecord.value, slug: exportSlug.value } : localRecord.value
     const alt = unref(activeAlt)
     const origin = currentOrigin()
     return runDownload(() => {
-        downloadLocalPositions(unref(localRecord), alt, {
+        downloadLocalPositions(record, alt, {
             maxSheet: currentMaxSheet(),
             origin,
             headers: {
@@ -418,7 +462,6 @@ watch(resultDialog, (isOpen) => {
 // Alternative layouts (best density first). When empty (legacy jobs), the
 // flat dxfs/svgs of the result are used.
 const alternatives = computed(() => unref(resultModalData).alternatives || [])
-const activeAlt = ref(0)
 const currentDxfs = computed(() => {
     const alts = unref(alternatives)
     if (alts.length > 0 && alts[unref(activeAlt)]) {
@@ -662,7 +705,7 @@ const exportCsv = () => {
     for (const [i, s] of unref(maxFillSentences).entries()) rows.push([i === 0 ? t('report.maxFillTitle') : '', s.text])
     // BOM: Excel opens UTF-8 (French accents) correctly.
     const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')
-    const slug = String(unref(resultModalData).slug || 'job').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    const slug = exportSlug.value.replace(/[^a-zA-Z0-9_-]+/g, '-')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -709,7 +752,7 @@ const reportPdfInput = () => {
         fmtNumber,
         nameOf: fileName,
         unit: unref(unit) === 'inch' ? 'inch' : 'mm',
-        projectName: projectLabel || '',
+        projectName: viewCopy.value ? [projectLabel, labels.value.copy].filter(Boolean).join(' · ') : projectLabel || '',
         resultId: String(data.slug || ''),
         optionNumber: altIdx + 1,
         dateText: new Date().toLocaleDateString(intlTag(unref(locale)), { year: 'numeric', month: 'long', day: 'numeric' }),
@@ -752,7 +795,7 @@ const makeReportPdf = async ({ advanced, branding, fields }) => {
     const accountId = unref(userData)?.id
     const live = () => token === pdfToken && isCurrent() && unref(userData)?.id === accountId
         && (!advanced || isCurrentReportAccount(accountId))
-    const slug = unref(resultModalData).slug
+    const slug = exportSlug.value
     const altId = unref(activeAlt)
     const input = reportPdfInput()
     const sources = reportPdfSvgSources()
@@ -1078,7 +1121,8 @@ const name = computed(() => {
 const headlineTitle = computed(() => {
     const alts = unref(alternatives)
     const alt = alts[unref(activeAlt)] || alts[0]
-    const strategy = alt?.strategy ? strategyLabel(alt.strategy) : t('result.option', { n: (alt?.altId ?? 0) + 1 })
+    const strategy = viewCopy.value ? labels.value.copy
+        : alt?.strategy ? strategyLabel(alt.strategy) : t('result.option', { n: (alt?.altId ?? 0) + 1 })
     // C02 : qualité = densité matière (plus = mieux) + chute réutilisable.
     const quality = []
     const density = altDensityPct(alt)
@@ -1104,6 +1148,7 @@ const activeStrategyExplain = computed(() => {
 // maximale (à 1 mm² près) ; sinon la vraie raison de proposer la Grille
 // en premier : des rangées régulières, des découpes prévisibles.
 const whyFirstLine = computed(() => {
+    if (viewCopy.value) return null
     const alts = unref(alternatives)
     if (!alts || alts.length < 2 || unref(isHaveError)) return null
     if (unref(activeAlt) !== 0) return null
@@ -1139,9 +1184,9 @@ const downloadState = computed(() => sheetDownloadState(unref(userData), {
 const hasImportedSheet = computed(() => resultHasImportedSheet(unref(resultModalData)))
 const importedOpts = computed(() => ({ importedSheet: unref(hasImportedSheet) }))
 const downloadGate = computed(() => sheetGateModel(
-    altSheetNames(unref(resultModalData), 0),
+    altSheetNames(unref(resultModalData), viewCopy.value ? activeAlt.value : 0),
     unref(downloadState),
-    altLayoutCount(unref(resultModalData), 0),
+    altLayoutCount(unref(resultModalData), viewCopy.value ? activeAlt.value : 0),
     unref(importedOpts),
 ))
 const activeJobNames = computed(() => altJobNames(unref(resultModalData), unref(activeAlt)))
@@ -1163,6 +1208,38 @@ const currentSheetLocked = computed(() => Boolean(unref(viewGate).locked[unref(a
 // vendrait un téléchargement qui n'existe plus (C2-9).
 const usable = computed(() =>
     !unref(isHaveError) && !unref(isUnfit) && !unref(resultModalData)?.purgedAt)
+const editable = computed(() => Boolean(resultDialog.value && ownResult.value && usable.value
+    && isLocal.value && sourceRecord.value?.manual?.options?.[activeAlt.value]?.length
+    && !viewGate.value.anyLocked && viewGate.value.total === viewGate.value.locked.length))
+function allowedCopy(current) {
+    return editable.value && editing.value && current.slug === sourceRecord.value.slug
+        && current.orderSnapshot?.ownerId === currentOrderOwner()
+}
+function showSaved(record) {
+    invalidateLocalRecords()
+    if (!allowedCopy(record)) return
+    freshRecord.value = record
+    editing.value = false
+    viewCopy.value = true
+}
+watch([activeAlt, editable], () => {
+    editing.value = viewCopy.value = false
+}, { flush: 'sync' })
+watch([resultDialog, () => getters.resultModalData?.slug], async ([open, slug], _, onCleanup) => {
+    editing.value = viewCopy.value = false
+    freshRecord.value = null
+    if (!open || !ownResult.value || !sourceRecord.value.manual) return
+    let active = true
+    onCleanup(() => { active = false })
+    const snapshot = sourceRecord.value
+    const latest = await getLocalResult(slug).catch(() => null)
+    if (active && !editing.value && !freshRecord.value && latest?.createdAt === snapshot.createdAt) freshRecord.value = latest
+}, { immediate: true })
+watch(viewCopy, () => {
+    pdfToken++
+    pdfBusy.value = false
+    pdfError.value = ''
+})
 // Zéro des fichiers : proposé seulement pour un résultat local sans `.job`.
 const originOffered = computed(() => originChoiceOffered({
     isLocal: unref(isLocal),
@@ -1465,6 +1542,7 @@ const onExportIntent = ({ action, trackingTag }) => {
     font-size: var(--fs-13);
     text-align: left;
 }
+.manual-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .order-return {
     padding: var(--sp-2);
     font-weight: 600;

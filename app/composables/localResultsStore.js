@@ -38,6 +38,45 @@ export async function saveLocalResult(record) {
     await prune(record.projectSlug)
 }
 
+// Compare the source revisions and replace just one copy in the same
+// transaction. Never recreate a purged job or overwrite another tab's edit.
+export async function saveManualCopy(record, index, copy, allowed) {
+    const db = await openDb()
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE, 'files'], 'readwrite')
+        const results = transaction.objectStore(STORE)
+        const request = results.get(record.slug)
+        let updated
+        transaction.oncomplete = () => resolve(updated)
+        transaction.onabort = () => reject(transaction.error || new Error('conflict'))
+        request.onsuccess = () => {
+            const current = request.result
+            const version = current?.copies?.[index]?.version || 0
+            const files = current?.manual?.input.files
+            if (!files?.length || !current.manual.options[index] || current.createdAt !== record.createdAt
+                || current.projectSlug !== record.projectSlug || !allowed(current)
+                || version !== (record.copies?.[index]?.version || 0)) return transaction.abort()
+            let remaining = files.length
+            files.forEach(({ slug }, i) => {
+                const source = transaction.objectStore('files').get(slug)
+                source.onsuccess = () => {
+                    const revision = source.result?.storageRevision
+                    if (!revision || revision !== record.resumeSeed.revisions[i]
+                        || revision !== current.resumeSeed.revisions[i]
+                        || source.result.projectSlug !== current.projectSlug || !allowed(current)) {
+                        transaction.abort()
+                        return
+                    }
+                    if (--remaining) return
+                    const copies = { ...current.copies, [index]: { ...copy, version: version + 1 } }
+                    updated = { ...current, copies }
+                    results.put(updated)
+                }
+            })
+        }
+    })
+}
+
 export async function getLocalResult(slug) {
     const db = await openDb()
     return new Promise((resolve, reject) => {

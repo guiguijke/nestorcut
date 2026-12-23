@@ -117,9 +117,11 @@ describe('câblage : rien de nouveau ne part au serveur, le verrou passe par onE
 
     it('la fabrication lit son contexte AVANT le premier await et vérifie qu’il est encore le bon', () => {
         const at = modal.indexOf('const makeReportPdf')
-        const body = modal.slice(at, modal.indexOf('\n}\n', at))
+        const body = modal.slice(at).split(/\r?\n}\r?\n/, 1)[0]
         const firstAwait = body.indexOf('await ')
-        for (const needle of ['stillCurrent()', 'resultModalData).slug', 'reportPdfInput()', 'reportPdfSvgSources()', 'unref(activeAlt)']) {
+        expect(modal).toContain("const exportSlug = computed(() => (resultModalData.value?.slug || 'job') + (viewCopy.value ? '_edit' : ''))")
+        expect(body).toContain('reportPdfFileName(slug, altId + 1)')
+        for (const needle of ['stillCurrent()', 'const slug = exportSlug.value', 'reportPdfInput()', 'reportPdfSvgSources()', 'unref(activeAlt)']) {
             const i = body.indexOf(needle)
             expect(i, needle).toBeGreaterThan(-1)
             expect(i, needle).toBeLessThan(firstAwait)
