@@ -374,7 +374,7 @@ export default {
     "import.annotationsSkipped": "Textos e cotas ignorados ({n} entidades: {types}) — apenas contornos são cortados.",
     "import.contoursDropped": "{n} trajetos abertos não serão cortados — feche-os no seu CAD.",
     "import.entitiesUncut": "{n} entidades não pertencem a nenhuma peça e não serão cortadas ({types}) — feche-as ou ligue-as no seu CAD.",
-    "import.bulgesChorded": "{n} arco(s) de polilinha são aninhados como segmentos retos (até {value} mm de diferença) — o arquivo de corte mantém o arco; deixe pelo menos este espaço entre as peças.",
+    "import.bulgesChorded": "{n} arco(s) de polilinha lidos como retas (desvio até {value} mm). Exportação bloqueada para estas peças. Guarde os arcos como entidades ARC separadas no CAD.",
     "import.partsDropped": "{n} peças pequenas demais para cortar foram descartadas.",
     "import.paperSpaceSkipped": "{n} entidades do espaço do papel ignoradas (molduras, legendas) — só o espaço do modelo é cortado. Verifique se nenhuma peça ficou lá.",
     "import.unitConverted": "{value} unidades detectadas — convertidas para milímetros.",

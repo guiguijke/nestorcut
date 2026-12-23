@@ -380,7 +380,7 @@ export default {
     "import.annotationsSkipped": "Texte und Bemaßungen übersprungen ({n} Elemente: {types}) — geschnitten werden nur Konturen.",
     "import.contoursDropped": "{n} offene Konturen werden nicht geschnitten — schließen Sie sie in Ihrem CAD.",
     "import.entitiesUncut": "{n} Objekte gehören zu keinem Teil und werden nicht geschnitten ({types}) — schließen oder verbinden Sie sie in Ihrem CAD.",
-    "import.bulgesChorded": "{n} Polylinienbögen werden beim Nesting als Geraden behandelt (bis zu {value} mm Abweichung) — die Schnittdatei behält den Bogen; halten Sie mindestens diesen Abstand zwischen den Teilen ein.",
+    "import.bulgesChorded": "{n} Polylinienbögen als Geraden gelesen (Abweichung bis {value} mm). Export für diese Teile gesperrt. Bögen in CAD als einzelne ARC-Elemente speichern.",
     "import.partsDropped": "{n} zu kleine Teile wurden verworfen.",
     "import.paperSpaceSkipped": "{n} Objekte im Papierbereich ignoriert (Rahmen, Schriftfelder) — geschnitten wird nur der Modellbereich. Prüfen Sie, dass im Papierbereich kein Teil geblieben ist.",
     "import.unitConverted": "{value} Einheiten erkannt — in Millimeter umgerechnet.",

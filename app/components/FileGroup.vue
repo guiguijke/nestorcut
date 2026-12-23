@@ -60,7 +60,7 @@ const props = defineProps({
 })
 
 const open = ref(true)
-const total = computed(() => props.items.reduce((n, it) => n + (Number(it.file.count) || 1), 0))
+const total = computed(() => props.items.reduce((n, it) => n + Number(it.file.count ?? 1), 0))
 const cover = computed(() => props.items[0]?.file?.svgUrl || null)
 </script>
 

@@ -12,6 +12,10 @@
             @rejected="onRejected"
             @oversize="onOversize"
         />
+        <div v-if="local && !readonly" class="files__tools">
+            <DxfInspector :project-files="projectFiles" :busy="busy" @import="addFiles" />
+            <FabricationList v-if="projectFiles.length" :files="projectFiles" :busy="busy" />
+        </div>
         <p v-if="rejectError" class="files__error">{{ t(rejectError, rejectParams) }}</p>
         <p v-if="showQuantityHint" class="files__hint" data-testid="files-quantity-hint">{{ t('files.quantityHint') }}</p>
         <UiEmptyState
@@ -142,6 +146,7 @@ const props = defineProps({
     },
     // La démo permet de régler les rotations, contrairement à une archive.
     rotationCount: { type: [Number, String], default: null },
+    busy: { type: Boolean, default: false },
     // Read-only mode (shared demo project): no upload dropzone.
     readonly: {
         type: Boolean,
@@ -297,6 +302,13 @@ const openModal = (file) => {
 
     &__upload {
         width: 100%;
+    }
+
+    &__tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-block: 8px;
     }
 
     &__hint {

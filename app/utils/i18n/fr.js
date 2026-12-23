@@ -403,7 +403,7 @@ export default {
     'import.annotationsSkipped': "Textes et cotes ignorés ({n} entités : {types}) — seuls les contours sont découpés.",
     'import.contoursDropped': "{n} tracés ouverts ne seront pas découpés — refermez-les dans votre CAO.",
     'import.entitiesUncut': "{n} entité(s) ne font partie d'aucune pièce et ne seront pas découpées ({types}) — refermez ou rattachez-les dans votre CAO.",
-    'import.bulgesChorded': "{n} arc(s) de polyligne sont imbriqués comme des segments droits (écart jusqu'à {value} mm) — le fichier de coupe garde l'arc : laissez au moins cet espacement entre les pièces.",
+    "import.bulgesChorded": "{n} arc(s) de polyligne traités comme des segments (écart jusqu’à {value} mm). Export bloqué pour ces pièces. Réexportez les arcs en entités ARC distinctes en CAO.",
     'import.partsDropped': "{n} pièces trop petites pour être découpées ont été écartées.",
     'import.paperSpaceSkipped': "{n} entités de l'espace papier ignorées (cadres, cartouches) — seul l'espace objet est découpé. Vérifiez qu'aucune pièce n'y est restée.",
     'import.unitConverted': "Unités {value} détectées — converties en millimètres.",

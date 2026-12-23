@@ -193,7 +193,8 @@ describe('entités non découpées et arcs imbriqués en cordes', () => {
         expect(item.level).toBe('attention')
         expect(item.text).toContain('180 arc(s)')
         expect(item.text).toContain('0,59 mm')
-        expect(item.text).toContain('laissez au moins cet espacement')
+        expect(item.text).toContain('Export bloqué')
+        expect(item.text).toContain('entités ARC distinctes')
         expect(composeFindingList([bulges], en)[0].text).toContain('up to 0.59 mm off')
     })
 

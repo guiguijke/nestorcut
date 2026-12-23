@@ -14,7 +14,7 @@ import {
     reportSheetShapes,
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
-import { entityIndexOf } from '../utils/dxfEntities.js'
+import { entityIndexOf, hasPolylineArc } from '../utils/dxfEntities.js'
 import { linearCutItems } from '../utils/linearCutItems.js'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
@@ -631,6 +631,14 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
             const containers = containersOrdered[rank]
             const dxfs = []
             for (let li = 0; li < containers.length && !cutExportError; li++) {
+                // Check only entities associated with the actual cut. A
+                // polyline on the sheet outline uses a different importer.
+                const curved = containers[li].transforms.some(t =>
+                    t.handles.some(h => entityIndex(t.file_slug)?.get(h)?.some(hasPolylineArc)))
+                if (curved) {
+                    cutExportError = 'cut_geometry_unverified'
+                    break
+                }
                 const d = await buildSheetDxf(
                     `${jobSlug}_alt${rank}`, li + 1, containers[li], payload, sources,
                 )

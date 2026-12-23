@@ -71,6 +71,7 @@
             ref="projectFilesEl"
             :projectFiles="projectFiles"
             :readonly="isDemo || serverArchive"
+            :busy="!!(runningJob || awaitingLocalJob || localComputeRunning || nestBusy)"
             :rotation-count="serverArchive ? null : effectiveRotationCount(params?.rotationCount)"
             :local="isLocalProject"
             @addFiles="addFiles"

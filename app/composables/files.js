@@ -23,6 +23,7 @@ import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
 import { isUntouchedFactorySheet, factorySheetOf } from '~/utils/factorySheet'
 import { SNAPSHOT_VERSION, snapshotUnit } from '~/utils/projectSnapshot'
 import { buildRotationAngles, readPieceRotation } from '~/utils/rotationChoice'
+import { applyFabricationChanges } from '~/utils/fabricationList'
 
 // Calcul navigateur activé ? (override runtime en CHAÎNE, AGENTS #29). Hors
 // Nuxt (tests sans configuration) : coupé, donc rien n'est envoyé de plus.
@@ -1555,6 +1556,16 @@ function decrement(index, event) {
     }
     scheduleSnapshotPersist()
 }
+function updateFabricationCounts(path, changes) {
+    const state = filesState()
+    if (!path || state.projectSlug !== path || state.lastProjectRequest !== path
+        || !state.projectLocal || state.projectDemo || state.nestBusy) return false
+    const files = applyFabricationChanges(state.projectFiles, changes)
+    if (!files) return false
+    state.projectFiles = files
+    scheduleSnapshotPersist()
+    return true
+}
 function updateCount(value, index) {
     const state = filesState()
     if (!isValidNumber(value)) {
@@ -1898,6 +1909,7 @@ export const filesStore = readonly({
         removeSheet,
         syncParamsToUnit,
         updateCount,
+        updateFabricationCounts,
         toggleMaxFill,
         updateRatio,
         updateMaxFillPriority,

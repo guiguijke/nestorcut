@@ -377,7 +377,7 @@ export default {
     "import.annotationsSkipped": "Testi e quote ignorati ({n} entità: {types}) — vengono tagliati solo i contorni.",
     "import.contoursDropped": "{n} tracciati aperti non verranno tagliati — chiudili nel tuo CAD.",
     "import.entitiesUncut": "{n} entità non appartengono ad alcun pezzo e non verranno tagliate ({types}) — chiudile o collegale nel tuo CAD.",
-    "import.bulgesChorded": "{n} archi di polilinea vengono annidati come segmenti dritti (fino a {value} mm di scarto) — il file di taglio mantiene l'arco; lascia almeno questa distanza tra i pezzi.",
+    "import.bulgesChorded": "{n} archi di polilinea letti come segmenti (scarto fino a {value} mm). Esportazione bloccata per questi pezzi. Salva gli archi come entità ARC separate nel CAD.",
     "import.partsDropped": "{n} pezzi troppo piccoli per essere tagliati sono stati scartati.",
     "import.paperSpaceSkipped": "{n} entità dello spazio carta ignorate (cornici, cartigli) — viene tagliato solo lo spazio modello. Controlla che non vi sia rimasto alcun pezzo.",
     "import.unitConverted": "{value} unità rilevate — convertite in millimetri.",

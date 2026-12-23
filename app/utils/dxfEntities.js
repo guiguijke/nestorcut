@@ -276,6 +276,13 @@ export function entityIndexOf(sources) {
     return fn
 }
 
+// Piece import joins vertices by straight chords. The native exporter
+// preserves group 42, so the checked contour and the cut can differ.
+export function hasPolylineArc(entity) {
+    return (entity?.type === 'LWPOLYLINE' || entity?.type === 'POLYLINE')
+        && entity.verts.some((v, i) => v[2] !== 0 && (entity.closed || i + 1 < entity.verts.length))
+}
+
 /** Balayage d'une ELLIPSE réduit modulo 2π comme l'importeur : { t0, sweep, full }. */
 function ellipseSweep(e) {
     const raw = e.t1 - e.t0

@@ -100,6 +100,7 @@ async function cards(files, options = {}) {
             PieceRotationButton: component('PieceRotationButton'), PieceRotationEditor: component('PieceRotationEditor'),
             DialogWrapper: passthrough, MainButton: passthrough, FileModal: passthrough, NewBadge: passthrough,
             FileParts: passthrough, DxfUpload: passthrough, UiEmptyState: passthrough, SvgDisplay: passthrough,
+            DxfInspector: passthrough, FabricationList: passthrough,
             FileInProgress: passthrough, AdvancedImportPreview: passthrough,
         },
     })
