@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.43
+
+*FR*
+
+- Importez une liste de fabrication CSV et vérifiez les nouvelles quantités avant de les appliquer au projet.
+- Repérez les doublons, les intersections et les contours ouverts dans un DXF. Essayez les corrections proposées sur une copie.
+- Les arcs de polyligne sont désormais convertis en arcs de coupe avant le placement. Pour les anciens résultats concernés, relancez le calcul avant de télécharger les fichiers.
+- Sur une tôle rectangulaire à quantités fixes, déplacez et verrouillez des pièces, puis réoptimisez les autres. Le navigateur conserve une copie par option et le placement initial.
+
+*EN*
+
+- Import a CSV parts list and check the new quantities before applying them to your project.
+- Locate duplicates, intersections and open contours in a DXF. Try the suggested fixes on a copy.
+- Polyline arcs are now converted to cutting arcs before nesting. For affected older results, run the calculation again before downloading the files.
+- With fixed quantities on a rectangular sheet, move and lock individual parts, then repack the rest. Your browser keeps one edited copy per option alongside the original layout.
+
+*PT*
+
+- Importe uma lista de produção em CSV e confira as novas quantidades antes de as aplicar ao projeto.
+- Localize duplicados, interseções e contornos abertos num DXF. Experimente as correções sugeridas numa cópia.
+- Os arcos de polilinhas são agora convertidos em arcos de corte antes do cálculo. Para resultados antigos afetados, volte a calcular antes de descarregar os ficheiros.
+- Com quantidades fixas numa chapa retangular, mova e bloqueie peças individuais e reorganize as restantes. O navegador guarda uma cópia por opção e a disposição inicial.
+
+*IT*
+
+- Importa una lista di produzione CSV e controlla le nuove quantità prima di applicarle al progetto.
+- Individua duplicati, intersezioni e contorni aperti in un DXF. Prova le correzioni suggerite su una copia.
+- Gli archi delle polilinee vengono ora convertiti in archi di taglio prima del nesting. Per i risultati precedenti interessati, ripeti il calcolo prima di scaricare i file.
+- Con quantità fisse su una lamiera rettangolare, sposta e blocca i singoli pezzi, poi riottimizza gli altri. Il browser conserva una copia per opzione e la disposizione originale.
+
+*DE*
+
+- Importieren Sie eine CSV-Stückliste und prüfen Sie die neuen Mengen, bevor Sie sie ins Projekt übernehmen.
+- Finden Sie Duplikate, Überschneidungen und offene Konturen in einer DXF-Datei. Testen Sie die vorgeschlagenen Korrekturen an einer Kopie.
+- Polylinienbögen werden vor dem Schachteln in Schnittbögen umgewandelt. Berechnen Sie betroffene ältere Ergebnisse vor dem Herunterladen erneut.
+- Bei festen Mengen auf einem Rechteckblech können Sie einzelne Teile verschieben und sperren und den Rest neu anordnen. Der Browser speichert je Variante eine Kopie und die ursprüngliche Anordnung.
+
+*ES*
+
+- Importa una lista de fabricación en CSV y comprueba las nuevas cantidades antes de aplicarlas al proyecto.
+- Localiza duplicados, intersecciones y contornos abiertos en un DXF. Prueba las correcciones sugeridas en una copia.
+- Los arcos de polilínea se convierten en arcos de corte antes del anidado. Para los resultados anteriores afectados, repite el cálculo antes de descargar los archivos.
+- Con cantidades fijas en una chapa rectangular, mueve y bloquea piezas individuales y vuelve a optimizar las demás. El navegador conserva una copia por opción y la distribución original.
+
 ## V0.9.40
 
 *FR*
