@@ -9,6 +9,14 @@ import { realSheetDims } from '../composables/localBridge'
 import { manualLayout, manualSolution, verifiedCopy } from '../utils/manualLayout'
 import { optimizeManualPlan, validateManualPlan } from '../utils/manualPacking'
 import { readDxfEntities } from '../utils/dxfEntities'
+import { prepareArcRecord } from '../composables/arcImport'
+import { importLocalBytes, scaleLocalFiche, resetLocalFicheScale } from '../composables/localImport'
+import { saveLocalFile } from '../composables/localFilesStore'
+
+vi.mock('../composables/localFilesStore', () => ({
+    makeLocalFileSlug: name => name,
+    saveLocalFile: vi.fn(async record => record),
+}))
 
 // Exécuter le worker livré sur les vrais octets, de la lecture du DXF à
 // l'export. Le rapport polygonal seul ne voit pas la flèche d'un arc.
@@ -36,7 +44,7 @@ const disk = '0\nCIRCLE\n5\nAA\n8\nCUT\n10\n20\n20\n20\n40\n20'
 const rectangle = w => ['0', 'LWPOLYLINE', 5, 'AA', 8, 'CUT', 90, 4, 70, 1,
     10, 0, 20, 0, 10, w, 20, 0, 10, w, 20, 40, 10, 0, 20, 40].join('\n')
 
-async function trial(body, space, poses, automatic = false) {
+async function trial(body, space, poses, automatic = false, migrate = false) {
     const bytes = new TextEncoder().encode([
         '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES',
         body, '0\nENDSEC\n0\nEOF\n',
@@ -46,7 +54,14 @@ async function trial(body, space, poses, automatic = false) {
     expect(parts).toHaveLength(1)
     const sources = { [slug]: await geoCanonicalDxf(bytes) }
     const fileNames = { [slug]: slug }
-    const files = [{ slug, name: slug, count: poses.length, rotations: [0, 90], parts }]
+    const stored = { slug, name: slug, count: poses.length, rotations: [0, 90], parts, dxfBytes: sources[slug].buffer }
+    const files = [migrate ? await prepareArcRecord(stored) : stored]
+    if (migrate) {
+        expect(files[0].polylineArcs).toBe(true)
+        expect(files[0].parts[0].height).toBeCloseTo(50, 1)
+        expect(stored.parts[0].height).toBeCloseTo(40, 4)
+        sources[slug] = new Uint8Array(files[0].dxfBytes)
+    }
     const params = { sheets: [{ width: 180, height: 140, count: 1 }], space, fillHoles: true }
     const built = await buildLocalPayload({ files, params, sources, profile: { timeBudgetSec: 2 } })
     attachRingHulls(built.payload, built.ringHulls)
@@ -72,6 +87,91 @@ async function trial(body, space, poses, automatic = false) {
     }
     return { plan, exported }
 }
+
+describe('échelle des arcs de polyligne', () => {
+    function drawing(cx, units = [], radius = 20) {
+        return new TextEncoder().encode([
+            0, 'SECTION', 2, 'HEADER', ...units, 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES',
+            0, 'LWPOLYLINE', 5, 'AA', 8, 'CUT', 90, 4, 70, 1,
+            10, 0, 20, 0, 10, 2000, 20, 0, 10, 2000, 20, 2000, 10, 0, 20, 2000,
+            0, 'LWPOLYLINE', 5, 'AB', 8, 'CUT', 90, 2, 70, 1,
+            10, cx - radius, 20, 100, 42, 1, 10, cx + radius, 20, 100, 42, 1,
+            0, 'ENDSEC', 0, 'EOF', '',
+        ].join('\n'))
+    }
+
+    it.each([[100, 1, 1], [2100, 2, 0]])('préserve le disque à x=%i ou refuse avant écriture', async (cx, pieces, holes) => {
+        const [record] = await importLocalBytes(drawing(cx), 'bloc.dxf', 'atelier')
+        const scaled = await scaleLocalFiche(record, { scale: 0.5 })
+        const reset = await resetLocalFicheScale(scaled)
+        expect(reset.dxfBytes).toEqual(record.dxfBytes)
+        for (const copy of [record, scaled, reset]) {
+            expect(copy.parts).toHaveLength(pieces)
+            expect(copy.parts.flatMap(p => p.holes)).toHaveLength(holes)
+            expect(copy.warnings).toContainEqual(expect.stringContaining('$INSUNITS'))
+            const codes = copy.findings.map(f => f.code)
+            expect(codes).toContain('import.unitAssumed')
+            expect(codes).not.toContain('import.bulgesChorded')
+            expect(codes).not.toContain('import.entitiesUncut')
+        }
+        saveLocalFile.mockClear()
+        // À 0,008 mm de rayon le noyau ignore les deux demi-cercles.
+        await expect(scaleLocalFiche(record, { scale: 0.0004 })).rejects.toThrow('localImport.parseError')
+        await expect(scaleLocalFiche(scaled, { scaleTarget: { mode: 'height', mm: 0.8 } })).rejects.toThrow('localImport.parseError')
+        expect(saveLocalFile).not.toHaveBeenCalled()
+    })
+
+    it('conserve la conversion en mm du dessin source et son unité', async () => {
+        const [record] = await importLocalBytes(drawing(100, [9, '$INSUNITS', 70, 1]), 'pouces.dxf', 'atelier')
+        expect(record.sourceUnits).toBe(1)
+        expect(record.parts[0].width).toBeCloseTo(50800)
+        expect(record.findings.map(f => f.code)).toContain('import.unitConverted')
+    })
+
+    it('refuse dès le dépôt un trou inférieur à la tolérance après conversion en mm', async () => {
+        saveLocalFile.mockClear()
+        const bytes = drawing(100, [9, '$INSUNITS', 70, 1], 0.0003)
+        await expect(importLocalBytes(bytes, 'pouces.dxf', 'atelier')).rejects.toThrow('localImport.arcUnsafe')
+        expect(saveLocalFile).not.toHaveBeenCalled()
+    })
+})
+
+describe('intégrité des contours après développement des arcs', () => {
+    function source(bulge, other) {
+        const [x, y, side] = other || []
+        const second = other ? [0, 'LWPOLYLINE', 5, 'AB', 8, 'OTHER', 90, 4, 70, 1,
+            10, x, 20, y, 10, x + side, 20, y, 10, x + side, 20, y + side, 10, x, 20, y + side] : []
+        return new TextEncoder().encode([
+            0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES',
+            rectangle(40).replace('10\n40\n20\n40', '10\n40\n20\n40\n42\n' + bulge),
+            ...second, 0, 'ENDSEC', 0, 'EOF', '',
+        ].join('\n'))
+    }
+
+    it.each([
+        ['fusion', 0.5, [0, 43, 40], 2, 0],
+        ['trou traversé', -0.5, [18, 30, 4], 1, 1],
+        ['contact tangent', 0.5, [0, 50, 40], 2, 0],
+        ['auto-croisement', -2.1, null, 1, 0],
+        ['pièce englobée sans intersection', 0.5, [18, 43, 4], 2, 0],
+        ['trou sorti sans intersection', -0.5, [18, 34, 4], 1, 1],
+    ])('refuse au dépôt et en reprise le cas %s', async (_label, bulge, other, count, holes) => {
+        saveLocalFile.mockClear()
+        const bytes = source(bulge, other)
+        const { parts } = await geoImportFile(bytes)
+        expect(parts).toHaveLength(count)
+        expect(parts.flatMap(p => p.holes)).toHaveLength(holes)
+        await expect(importLocalBytes(bytes, 'test.dxf', 'atelier')).rejects.toThrow('localImport.arcUnsafe')
+        const dxfBytes = (await geoCanonicalDxf(bytes)).buffer
+        await expect(prepareArcRecord({ parts, dxfBytes })).rejects.toThrow('unsupported_polyline_arc')
+        expect(saveLocalFile).not.toHaveBeenCalled()
+    })
+
+    it('accepte les contours séparés même sur des calques différents', async () => {
+        const [record] = await importLocalBytes(source(0.5, [0, 50.1, 40]), 'test.dxf', 'atelier')
+        expect(record.parts).toHaveLength(2)
+    })
+})
 
 describe('retouche de courbes conservées au DXF', () => {
     it('distingue deux segments en contact d’un recouvrement masqué par l’arrondi de l’import', async () => {
@@ -117,6 +217,22 @@ describe('retouche de courbes conservées au DXF', () => {
         const straight = await trial(rectangle(40), 2, [[0, 0, 5, 5], [0, 0, 5, 48]], true)
         expect(straight.cutExportError).toBeNull()
         expect(straight.alternatives[0].dxfs).toHaveLength(1)
+    })
+
+    it.each([0, 2])('réimporte les anciennes cordes sans mutation et contrôle les arcs avant livraison à %s mm', async space => {
+        const bulge = rectangle(40).replace('10\n40\n20\n40', '10\n40\n20\n40\n42\n0.5')
+        const invalid = await trial(bulge, space, [[0, 0, 5, 5], [0, 0, 5, 47]], true, true)
+        expect(invalid.cutExportError || invalid.allAlternativesInvalid).toBeTruthy()
+        const safe = await trial(bulge, space, [[0, 0, 5, 5], [0, 0, 5, 60]], true, true)
+        expect(safe.cutExportError).toBeNull()
+        const entities = [...readDxfEntities(safe.alternatives[0].dxfs[0].content).values()].flat()
+        const arcs = entities.filter(e => e.type === 'ARC')
+        expect(arcs).toHaveLength(2)
+        expect(arcs[0].c[1] + arcs[0].r).toBeCloseTo(55, 6)
+        expect(entities.filter(e => e.type === 'LINE').length).toBeGreaterThanOrEqual(6)
+        const { plan, exported } = await trial(bulge, space, [[0, 0, 5, 5], [0, 0, 5, 60]], false, true)
+        const edited = await exported(optimizeManualPlan(plan))
+        expect(edited.filter(e => e.type === 'ARC')).toHaveLength(2)
     })
 
     it('réoptimise puis livre les deux cercles au jeu de 2 mm, bord compris', async () => {

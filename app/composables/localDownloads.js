@@ -31,6 +31,7 @@ import {
 import { alternativesHoldImportedSheet, recordHoldsImportedSheet } from '~/utils/sheetDownloadGate'
 import { DXF_ORIGIN_UNSUPPORTED, dxfUnitScale, shiftDxf } from '~/utils/dxfOrigin'
 import { positionsCsv, storedCentre } from '~/utils/partPositions'
+import { requireSafeStoredCut } from '~/utils/storedCutSafety'
 
 // Deux signaux : le rapport stocké, ET la frame finale du record (binFormats)
 // qui survit à un rapport en échec.
@@ -98,6 +99,7 @@ export function downloadLocalDxf(record, altId = 0, sheetIndex = 0, { maxSheet =
     if (capFor(record, maxSheet) <= 0) throw new Error('sheet_locked')
     if (!dxf?.content?.trim()) throw new Error('cut_geometry_unverified')
     if (!isSheetFileAllowed(dxf.fileName, capFor(record, maxSheet))) throw new Error('sheet_locked')
+    requireSafeStoredCut(alt)
     const name = dxf.fileName || `${record.slug}.dxf`
     if (isCenter(origin)) {
         download(text(centeredContent(alt, dxf), 'image/vnd.dxf'), centerName(name))
@@ -115,6 +117,7 @@ export function downloadLocalZip(record, filename = null, { maxSheet = Infinity,
     const best = (record?.alternatives || [])[0]
     const cap = capFor(record, maxSheet)
     if (cap <= 0) throw new Error('sheet_locked')
+    requireSafeStoredCut(best)
     const center = isCenter(origin)
     const files = {}
     let skipped = 0
@@ -175,6 +178,7 @@ export function downloadLocalJob(record, altId = 0, sheetIndex = 0, { maxSheet =
     if (!job?.bytes) throw new Error('job_unavailable')
     const name = job.fileName || `${record.slug}_tole${sheetIndex + 1}.job`
     if (!isSheetFileAllowed(name, capFor(record, maxSheet))) throw new Error('sheet_locked')
+    requireSafeStoredCut(alt)
     const bytes = job.bytes instanceof Uint8Array ? job.bytes : new Uint8Array(job.bytes)
     download(new Blob([bytes], { type: 'application/octet-stream' }), name)
 }
@@ -190,10 +194,12 @@ export function downloadLocalJob(record, altId = 0, sheetIndex = 0, { maxSheet =
  * « les N premiers » et propose le déblocage à côté.
  */
 export function downloadLocalJobs(record, altId = 0, { maxSheet = Infinity } = {}) {
-    const jobs = (record?.alternatives || [])[altId]?.jobs || []
+    const alt = record?.alternatives?.[altId]
+    const jobs = alt?.jobs || []
     if (!jobs.length) throw new Error('job_unavailable')
     const cap = capFor(record, maxSheet)
     if (cap <= 0) throw new Error('sheet_locked')
+    requireSafeStoredCut(alt)
     let k = 0
     for (const job of jobs) {
         if (!job?.bytes) continue
@@ -241,6 +247,7 @@ export function downloadLocalPositions(record, altId = 0, {
     if (cap <= 0) throw new Error('sheet_locked')
     const sheets = all.filter((s) => isSheetFileAllowed(`x_part_${s.sheet}.dxf`, cap))
     if (!sheets.length) throw new Error('sheet_locked')
+    requireSafeStoredCut(alt)
     // Noms affichés gardés au calcul ; le mappeur de l'appelant passe devant.
     const names = alt.fileNames || {}
     const csv = positionsCsv({

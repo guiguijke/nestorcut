@@ -395,6 +395,7 @@ export default {
     'localImport.unsupportedType': "Type de fichier non supporté — DXF ou SVG uniquement sur cet appareil.",
     'localImport.parseError': "Ce fichier n'a pas pu être analysé dans le navigateur — essayez « Nos serveurs ».",
     'localImport.parseErrorDevice': "Ce fichier n'a pas pu être analysé dans le navigateur. Simplifiez le dessin et réessayez.",
+    "localImport.arcUnsafe": "Impossible de vérifier les arcs de polyligne. Contrôlez les intersections et les petits contours dans votre logiciel de CAO, puis réexportez le DXF.",
     'localImport.tooManyEntities': "Ce fichier contient trop d'entités pour un import navigateur ({n} entités, {max} au maximum) — essayez « Nos serveurs ».",
     'localImport.tooManyEntitiesDevice': "Ce fichier contient trop d'entités pour un import navigateur ({n} entités, {max} au maximum). Simplifiez le dessin et réessayez.",
     // Lot 2c — constats d'import (catalogue : docs/qa/import-2026-09-09/
@@ -403,7 +404,7 @@ export default {
     'import.annotationsSkipped': "Textes et cotes ignorés ({n} entités : {types}) — seuls les contours sont découpés.",
     'import.contoursDropped': "{n} tracés ouverts ne seront pas découpés — refermez-les dans votre CAO.",
     'import.entitiesUncut': "{n} entité(s) ne font partie d'aucune pièce et ne seront pas découpées ({types}) — refermez ou rattachez-les dans votre CAO.",
-    "import.bulgesChorded": "{n} arc(s) de polyligne traités comme des segments (écart jusqu’à {value} mm). Export bloqué pour ces pièces. Réexportez les arcs en entités ARC distinctes en CAO.",
+    "import.bulgesChorded": "{n} arc(s) de polyligne traités comme des segments (écart jusqu’à {value} mm). Export bloqué pour ces pièces. Relancez le calcul. En cas de refus, réexportez les arcs en entités ARC distinctes en CAO.",
     'import.partsDropped': "{n} pièces trop petites pour être découpées ont été écartées.",
     'import.paperSpaceSkipped': "{n} entités de l'espace papier ignorées (cadres, cartouches) — seul l'espace objet est découpé. Vérifiez qu'aucune pièce n'y est restée.",
     'import.unitConverted': "Unités {value} détectées — converties en millimètres.",

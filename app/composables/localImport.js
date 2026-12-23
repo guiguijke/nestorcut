@@ -12,6 +12,7 @@ import {
     IMPORT_MAX_ENTITIES,
 } from './geometryClient'
 import { drawingExtent, resolveScale } from './advancedImport'
+import { expandPartArcs, prepareArcRecord } from './arcImport'
 import { blockOutlineNumbers, partOutlineNumbers } from '../utils/outlineStats'
 import { makeLocalFileSlug } from './localFilesStore'
 import { MAX_UPLOAD_FILE_BYTES } from '~~/shared/constants/upload.constants'
@@ -546,17 +547,21 @@ export async function importLocalBytes(source, label, projectSlug, options = {})
     if (!imported || !Array.isArray(imported.parts)) {
         throw new Error('localImport.parseError')
     }
-    if (imported.parts.length === 0) {
-        throw new Error('localImport.noParts')
-    }
-
     // Bytes canoniques mm (contrat d'export : entités copiées par handle).
     let canonical
     try {
         canonical = await geoCanonicalDxf(source)
-    } catch {
-        throw new Error('localImport.parseError')
+        const converted = await expandPartArcs(canonical, { initial: imported })
+        if (converted) {
+            canonical = converted.canonical
+            imported = withArcSourceInfo(converted.imported, imported)
+        }
+    } catch (error) {
+        if (error?.message === 'unsupported_polyline_arc') throw new Error('localImport.arcUnsafe')
+        throw new Error(imported.parts.length ? 'localImport.parseError' : 'localImport.noParts')
     }
+    if (imported.refusal) throw tooHeavyError(imported.refusal)
+    if (!imported.parts.length) throw new Error('localImport.noParts')
 
     // Lot J6-bis — REMPLACEMENT EN PLACE d'une fiche issue du binaire : le
     // DXF d'origine déposé après coup (seul ou dans un lot `.job`) prend la
@@ -569,6 +574,24 @@ export async function importLocalBytes(source, label, projectSlug, options = {})
         ...(replace?.slug ? { slug: String(replace.slug) } : {}),
         ...(replace?.addedAt ? { addedAt: String(replace.addedAt) } : {}),
     })]
+}
+
+// The millimetre copy has already lost the source unit, skipped entities,
+// annotations and block structure. Keep those diagnostics, but take all
+// contour findings (especially uncut entities) from the corrected geometry.
+function withArcSourceInfo(imported, original) {
+    const findings = new Map((imported.findings || []).map(f => [f.code, f]))
+    for (const f of original.findings || []) {
+        if (f.code?.startsWith('import.unit') || [
+            'import.entitiesSkipped', 'import.annotationsSkipped', 'import.paperSpaceSkipped', 'import.blocksFlattened',
+        ].includes(f.code)) findings.set(f.code, f)
+    }
+    return {
+        ...imported, polylineArcs: true,
+        source_units: original.source_units ?? original.sourceUnits ?? imported.source_units,
+        warnings: [...new Set([...(original.warnings || []), ...(imported.warnings || [])])],
+        findings: [...findings.values()],
+    }
 }
 
 /**
@@ -608,6 +631,7 @@ function makeFiche(imp, dxf, label, projectSlug, options = {}, extra = {}) {
         name: label,
         addedAt: extra.addedAt || new Date().toISOString(),
         dxfBytes: dxf.slice().buffer,
+        ...(imp.polylineArcs || options.polylineArcs ? { polylineArcs: true } : {}),
         parts,
         sourceUnits: imp.source_units ?? 0,
         entityCount: imp.entity_count ?? 0,
@@ -670,11 +694,13 @@ async function storeFiche(...args) {
  * Un facteur de 1 ne touche rien. Rend l'enregistrement remplacé.
  */
 export async function scaleLocalFiche(record, options = {}) {
-    const extent = drawingExtent(record.parts || [])
+    let prepared
+    try { prepared = await prepareArcRecord(record) } catch { throw new Error('localImport.parseError') }
+    const extent = drawingExtent(prepared.parts || [])
     const factor = resolveScale(options, extent)
     if (factor === 1 || !(factor > 0)) return record
 
-    const source = new Uint8Array(record.dxfBytes || new ArrayBuffer(0))
+    const source = new Uint8Array(prepared.dxfBytes || new ArrayBuffer(0))
     let bytes
     try {
         bytes = await geoCanonicalDxfScaled(source, factor)
@@ -686,7 +712,9 @@ export async function scaleLocalFiche(record, options = {}) {
     }
     let imported
     try {
-        imported = await geoImportFile(bytes)
+        const converted = await expandPartArcs(bytes, { previous: prepared })
+        if (converted) bytes = converted.canonical
+        imported = converted ? withArcSourceInfo(converted.imported, prepared) : await geoImportFile(bytes)
     } catch {
         throw new Error('localImport.parseError')
     }
@@ -699,6 +727,7 @@ export async function scaleLocalFiche(record, options = {}) {
         (Number(record.importScale) || 1) * factor * 1e6,
     ) / 1e6
     return storeFiche(imported, bytes, record.name, record.projectSlug, {
+        polylineArcs: prepared.polylineArcs,
         ...(record.sheetcam ? { sheetcam: record.sheetcam } : {}),
         ...(record.sheetcamJobBytes
             ? { sheetcamJobBytes: new Uint8Array(record.sheetcamJobBytes) }
@@ -736,10 +765,12 @@ export async function scaleLocalFiche(record, options = {}) {
  */
 export async function resetLocalFicheScale(record) {
     if (!record.origDxfBytes || record.importScaleApplied !== true) return record
-    const orig = new Uint8Array(record.origDxfBytes)
+    let orig = new Uint8Array(record.origDxfBytes)
     let imported
     try {
-        imported = await geoImportFile(orig)
+        const converted = await expandPartArcs(orig, { previous: record })
+        if (converted) orig = converted.canonical
+        imported = converted ? withArcSourceInfo(converted.imported, record) : await geoImportFile(orig)
     } catch {
         throw new Error('localImport.parseError')
     }
@@ -748,6 +779,7 @@ export async function resetLocalFicheScale(record) {
         throw new Error('localImport.parseError')
     }
     return storeFiche(imported, orig, record.name, record.projectSlug, {
+        polylineArcs: record.polylineArcs,
         ...(record.sheetcam ? { sheetcam: record.sheetcam } : {}),
         ...(record.sheetcamJobBytes
             ? { sheetcamJobBytes: new Uint8Array(record.sheetcamJobBytes) }
@@ -782,7 +814,9 @@ export async function resetLocalFicheScale(record) {
  * Rend la liste des filles (vide si rien à éclater).
  */
 export async function explodeLocalFiche(record) {
-    const parts = record.parts || []
+    let prepared
+    try { prepared = await prepareArcRecord(record) } catch { throw new Error('files.explodeGeometryMismatch') }
+    const parts = prepared.parts || []
     if (parts.length < 2) return []
 
     const name = record.name || 'part.dxf'
@@ -790,7 +824,7 @@ export async function explodeLocalFiche(record) {
     const base = dot >= 0 ? name.slice(0, dot) : name
     const suffix = dot >= 0 ? name.slice(dot) : ''
     const total = parts.length
-    const canonical = new Uint8Array(record.dxfBytes || new ArrayBuffer(0))
+    const canonical = new Uint8Array(prepared.dxfBytes || new ArrayBuffer(0))
     const parentAt = Date.parse(record.addedAt || '') || Date.now()
     const { replaceLocalFileWithParts } = await import('./localFilesStore')
 
@@ -802,6 +836,7 @@ export async function explodeLocalFiche(record) {
         explodedFrom: name,
         explodedIndex: 0,
         explodedFromSlug: record.slug,
+        ...(prepared.polylineArcs ? { polylineArcs: true } : {}),
     }
     const options = {
         ...(record.sheetcam ? { sheetcam: record.sheetcam } : {}),

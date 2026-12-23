@@ -73,7 +73,10 @@
             <p v-if="timeAgo" class="result__when">
                 {{ timeAgo }}
             </p>
-            <p v-if="isLocal" class="result__local" :title="t('localMode.done')">
+            <p v-if="unsafeCut" class="result__degraded" role="alert" data-testid="unsafe-cut">
+                {{ t('results.cutGeometryUnverified') }}
+            </p>
+            <p v-else-if="isLocal" class="result__local" :title="t('localMode.done')">
                 {{ t('localMode.done') }}
             </p>
             <p v-if="degradedKey" class="result__degraded" data-testid="result-degraded">
@@ -118,7 +121,7 @@
                     @click="onDownload"
                 />
                 <MainButton
-                    v-if="isResultCompleted && isLocal"
+                    v-if="isResultCompleted && isLocal && !unsafeCut"
                     :label="downloadButtonText"
                     :size="sizeType.s"
                     :theme="themeType.primary"
@@ -225,6 +228,7 @@ const isMultiSheet = computed(() => {
 // J-082 : résultat hydraté depuis IndexedDB (Mode Local productisé) — les
 // artefacts ne viennent JAMAIS du serveur pour ces jobs.
 const isLocal = computed(() => Boolean(props.result?.isLocal));
+const unsafeCut = computed(() => isLocal.value && Boolean(props.result?.alternatives?.[0]?.unsafeCut))
 
 // O2 (02/11) : verrou de téléchargement des tôles sur la carte, calculé sur
 // l'ALTERNATIVE 0 (celle que le bouton télécharge, D4). Palier du moment
@@ -246,7 +250,7 @@ const openBuyCredits = useBuyCreditsOpener()
 
 // Mêmes conditions que les deux boutons de téléchargement du gabarit : pas de
 // déblocage proposé sur une carte en échec, purgée ou « autre appareil ».
-const hasDownloadButton = computed(() => isResultCompleted.value
+const hasDownloadButton = computed(() => isResultCompleted.value && !unsafeCut.value
     && (isLocal.value || (!props.result?.purgedAt && !props.result?.localElsewhere)))
 const showUnlock = computed(() => hasDownloadButton.value && gate.value.anyLocked)
 const lockedControls = computed(() => showUnlock.value)
@@ -491,13 +495,13 @@ const isPartial = computed(() => {
 const degradedKey = computed(() =>
     isResultCompleted.value ? degradedNoteKey(props.result?.degraded) : null)
 const stateTone = computed(() => {
-    if (isResultFailed.value) return 'danger'
+    if (isResultFailed.value || unsafeCut.value) return 'danger'
     if (isPartial.value || degradedKey.value) return 'warn'
     return 'ok'
 })
 const stateLabel = computed(() => {
     if (!isResultCompleted.value && !isResultFailed.value) return ''
-    return isResultFailed.value
+    return (isResultFailed.value || unsafeCut.value)
         ? t('result.state.failed')
         : isPartial.value ? t('result.state.partial') : t('result.state.done')
 })

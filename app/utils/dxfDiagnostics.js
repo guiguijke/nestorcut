@@ -89,7 +89,7 @@ function signature({ layer, edges }) {
     return JSON.stringify([layer, parts.sort()])
 }
 
-function scanLayer(edges, report) {
+function scanLayer(edges, report, strict = false) {
     const nodes = new Map()
     const ordered = []
     function node(p) {
@@ -110,6 +110,7 @@ function scanLayer(edges, report) {
         const b = node(e.b)
         a.links.push({ next: b, e })
         b.links.push({ next: a, e })
+        if (strict && (a.links.length > 2 || b.links.length > 2)) throw Error('junction')
     }
     // Une suite de LINE et ARC raccordés compte comme un seul tracé.
     // Aux embranchements, ne pas inventer de paire d'extrémités à relier.
@@ -144,6 +145,10 @@ function scanLayer(edges, report) {
             if (++comparisons > 250000) throw Error('limit')
             const b = edges[j]
             if (a.low > b.high + EPS || a.high + EPS < b.low) continue
+            // Equal CCW arcs share both endpoints and their whole sweep.
+            // Complementary semicircles instead share *opposite* endpoints.
+            if (strict && a.center && b.center && dist(a.center, b.center) < EPS
+                && dist(a.a, b.a) < EPS && dist(a.b, b.b) < EPS) throw Error('duplicate')
             for (const at of intersections(a, b)) {
                 if (endsAt(a, at) && endsAt(b, at)) continue
                 crossed.add(a.item)
@@ -156,6 +161,24 @@ function scanLayer(edges, report) {
         if (crossed.has(issue.item)) issue.edit = null
         report(issue)
     }
+}
+
+// Unlike the per-layer diagnostic, verify all actual cutting paths together
+// before polygonization can merge crossing outlines or erase a hole.
+export function checkExpandedContours(bytes) {
+    const { items, skipped } = readDiagnosticSource(bytes)
+    if (skipped.some(type => type !== 'POINT')) throw Error('unsupported')
+    const edges = []
+    for (const item of items) {
+        for (const e of item.edges) {
+            describe(e)
+            e.item = item
+            edges.push(e)
+        }
+    }
+    scanLayer(edges, issue => {
+        if (issue.kind === 'cross' || issue.chain.some(e => e.center)) throw Error('intersection')
+    }, true)
 }
 
 export function inspectDxf(bytes) {

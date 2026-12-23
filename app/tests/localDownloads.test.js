@@ -9,7 +9,10 @@ import {
     downloadLocalJobs,
     downloadLocalResult,
     downloadLocalZip,
+    downloadLocalPositions,
 } from '../composables/localDownloads'
+import { hydrateLocalItem } from '../composables/localHydrate'
+import { unsafeStoredCut } from '../utils/storedCutSafety'
 
 // O2/d4 (02/11) : le point d'étranglement navigateur du verrou des tôles.
 // Le DOM n'existe pas en node : stub minimal (modèle sheetcamLeads.test.js
@@ -70,6 +73,62 @@ const makeRecord = () => ({
         { layoutCount: 3, dxfs: [dxf(1), dxf(2), dxf(3)], jobs: [job(1), job(2), job(3)] },
         { layoutCount: 3, dxfs: [dxf(1, 1), dxf(2, 1), dxf(3, 1)] },
     ],
+})
+
+describe('protection des anciens résultats dont une corde est livrée en arc', () => {
+    const entities = (...data) => [0, 'SECTION', 2, 'ENTITIES', ...data, 0, 'ENDSEC', 0, 'EOF', ''].join('\r\n')
+    const lw = (b, closed = 1, layer = 'CUT') => [0, 'LWPOLYLINE', 5, 'AA', 8, layer, 90, 3, 70, closed,
+        10, 0, 20, 0, 10, 42, 20, 0, 10, 42, 20, 42, 42, b]
+    const classic = [0, 'POLYLINE', 5, 'AA', 70, 0, 66, 1, 0, 'VERTEX', 10, 0, 20, 0, ' 42', '-5E-1',
+        0, 'VERTEX', 10, 5, 20, 0, 0, 'SEQEND']
+    const unsafe = () => {
+        const rec = makeRecord()
+        rec.alternatives[0].dxfs[1].content = entities(...lw(0.5))
+        rec.alternatives[0].positions = [{ sheet: 1, rows: [] }, { sheet: 2, rows: [] }]
+        rec.alternatives[0].report = { overlapFree: true, spacingOk: true }
+        return rec
+    }
+
+    it('refuse tous les formats de cette option avant tout envoi et garde les autres options', () => {
+        const rec = unsafe()
+        const snapshot = structuredClone(rec)
+        const error = 'cut_geometry_unverified'
+        expect(() => downloadLocalDxf(rec, 0, 1)).toThrow(error)
+        expect(() => downloadLocalDxf(rec, 0, 1, { origin: 'center' })).toThrow(error)
+        expect(() => downloadLocalZip(rec)).toThrow(error)
+        expect(() => downloadLocalPositions(rec)).toThrow(error)
+        expect(() => downloadLocalJob(rec, 0, 1)).toThrow(error)
+        expect(() => downloadLocalJobs(rec)).toThrow(error)
+        expect(() => downloadLocalResult(rec)).toThrow(error)
+        expect(downloads).toHaveLength(0)
+        expect(rec).toEqual(snapshot)
+        downloadLocalDxf(rec, 1, 1)
+        expect(downloads.map(d => d.name)).toEqual(['rec_alt1_part_2.dxf'])
+    })
+
+    it('ne publie ni les liens blob ni le verdict ancien après relecture', () => {
+        const rec = unsafe()
+        const hydrated = hydrateLocalItem({ slug: rec.slug }, rec)
+        expect(hydrated.alternatives[0]).toMatchObject({
+            unsafeCut: true, report: null, dxfs: [], svgs: [], hasPositions: false, jobs: [],
+        })
+        expect(hydrated.hasJobs).toBe(false)
+        expect(hydrated.alternatives[1].dxfs).toHaveLength(3)
+        expect(rec.alternatives[0].report.overlapFree).toBe(true)
+    })
+
+    it('distingue les arcs des deux formats, les valeurs 42, les ellipses et les arcs natifs', () => {
+        const d = dxf(1)
+        const check = (...args) => {
+            d.content = entities(...args)
+            return unsafeStoredCut({ dxfs: [d] })
+        }
+        expect(check(...classic)).toBe(true)
+        expect(check(...lw(1, 1, 'BIN_BOUNDARY'))).toBe(true)
+        expect(check(...lw(0), ...lw(-1))).toBe(true)
+        expect(check(...lw(1, 0))).toBe(false) // dernier sommet sans segment
+        expect(check(...lw(0, 1, 'BIN_BOUNDARY'), 0, 'ELLIPSE', 42, 6.28, 0, 'ARC', 40, 4)).toBe(false)
+    })
 })
 
 describe('downloadLocalZip', () => {

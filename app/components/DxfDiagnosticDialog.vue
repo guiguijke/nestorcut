@@ -17,7 +17,7 @@
             <template v-if="current">
                 <p v-if="current.skipped.length" class="warning">{{ text.skipped }} · {{ current.skipped.join(', ') }}</p>
                 <p v-if="current.assumed" class="warning">{{ text.assumed }}</p>
-                <p v-if="current.curvedPolyline" class="warning" role="alert">{{ text.polyarc }}</p>
+                <p v-if="current.curvedPolyline && current.parts" class="warning" role="status">{{ text.polyarc }}</p>
                 <p v-if="!current.parts" class="warning">{{ text.refused }}</p>
                 <div class="summary">
                     <button v-for="s in summaries" :key="s.key" type="button" :aria-pressed="s.report === current"
@@ -79,7 +79,8 @@
 <script setup>
 import { computed, ref, shallowRef } from 'vue'
 import { MAX_UPLOAD_FILE_BYTES } from '~~/shared/constants/upload.constants'
-import { geoImportFile } from '~/composables/geometryClient'
+import { geoCanonicalDxf, geoImportFile } from '~/composables/geometryClient'
+import { expandPartArcs } from '~/composables/arcImport'
 import { getLocalFile } from '~/composables/localFilesStore'
 import { dxfInspectorTitle, dxfDiagnosticText } from '~/utils/dxfDiagnosticText'
 import { inspectDxf, applyDxfEdit, dxfEditAccepted, dxfPartCounts, dxfCopyName } from '~/utils/dxfDiagnostics'
@@ -139,7 +140,12 @@ async function analyze(bytes) {
     // Même import limité que la fiche de pièce, sans créer de fiche ni écrire
     // en base. Un refus du moteur laisse le diagnostic consultable en lecture.
     let parts = null
-    try { parts = dxfPartCounts(await geoImportFile(bytes)) } catch { /* lecture seule */ }
+    try {
+        const original = await geoImportFile(bytes)
+        const converted = report.curvedPolyline && !original?.refusal
+            ? await expandPartArcs(await geoCanonicalDxf(bytes), { initial: original }) : null
+        parts = dxfPartCounts(converted?.imported || original)
+    } catch { /* lecture seule */ }
     return { ...report, bytes, parts }
 }
 

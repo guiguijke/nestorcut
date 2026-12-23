@@ -74,7 +74,7 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 // redessinent pas sans lui) : contrôlé, il ne s'affiche que dans une <img>.
 export const PIECE_FIELDS = Object.freeze([
     'name', 'addedAt', 'parts', 'sourceUnits', 'entityCount', 'warnings', 'findings', 'previewSvg',
-    'sheetcam', 'source', 'importScale', 'importScaleApplied',
+    'sheetcam', 'source', 'importScale', 'importScaleApplied', 'polylineArcs',
     'explodedFrom', 'explodedIndex', 'explodedFromSlug', 'explodeFallback',
 ])
 
@@ -358,6 +358,7 @@ function checkPieceMeta(meta, id) {
         }
     }
     if (points > PROJECT_FILE_LIMITS.pointsPerPiece) fail('too_large', `piece_${id}_points`)
+    if (meta.polylineArcs != null && typeof meta.polylineArcs !== 'boolean') fail('invalid', 'polylineArcs')
     // Aperçu : `data:image/svg+xml;utf8,…` (buildPreviewSvg), affiché dans une <img>.
     if (meta.previewSvg != null
         && !(typeof meta.previewSvg === 'string' && SVG_DATA_RE.test(meta.previewSvg))) {

@@ -545,6 +545,14 @@ function spacingMargins(files, requested, { entityIndex, placementExtent = 0 } =
             }
         }
     }
+    // Both sides of a converted arc can deviate from their sampled and
+    // simplified rings. Retain the full reserve, including at zero kerf.
+    const expanded = files.some(f => f.polylineArcs)
+    if (expanded) {
+        const zeroMargin = (Math.max(2 * maxGap + FLATTEN_RESERVE_MM, 2 * (circleGap ?? 0))
+            + 0.003 + 8 * 2 ** -24 * extent) / 0.99
+        return { margin: zeroMargin + Math.max(0, requested) * (1 / 0.99 - 1), zeroMargin }
+    }
     const ordinary = Math.min(SPACING_MARGIN_CAP_MM, 2 * maxGap + (curved ? FLATTEN_RESERVE_MM : 0))
     if (circleGap === null) return { margin: requested > 0 ? ordinary : 0, zeroMargin: 0 }
 
@@ -2287,6 +2295,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         // Espacement demandé par l'utilisateur, HORS engineConfig (qui porte
         // l'interne) : seuil de la vérification et tout ce qui est affiché.
         requestedSpace,
+        ...(activeFiles.some(f => f.polylineArcs) ? { polylineArcs: true } : {}),
         // Réserve encore nécessaire à 0 mm, pour le levier d'un résultat partiel.
         ...(zeroSpacingMargin > 0 ? { zeroSpacingMargin } : {}),
         ...(touchingCircleLayouts ? { touchingCircleLayouts } : {}),

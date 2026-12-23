@@ -15,7 +15,13 @@
                 />
                 <HelpDot v-if="(alternatives || []).length >= 2" topic="alternatives" />
             </span>
-            <div v-show="!editing" :key="resultModalData.slug" class="result-space__panes">
+            <p v-if="unsafeCut" class="order-warning" role="alert" data-testid="unsafe-cut-detail">
+                {{ t('results.cutGeometryUnverified') }}
+                <button v-if="orderReturn" type="button" class="order-return" @click="returnToComparison">
+                    {{ t('order.return') }}
+                </button>
+            </p>
+            <div v-else v-show="!editing" :key="resultModalData.slug" class="result-space__panes">
                 <ResultViewer
                     :key="viewCopy ? 'manual' : 'original'"
                     class="result-space__viewer"
@@ -231,9 +237,12 @@ const downloadLocalSheet = () => {
 const downloadLocalAll = () => {
     const origin = currentOrigin()
     const record = localRecord.value
-    const selected = viewCopy.value
-        ? { ...record, slug: exportSlug.value + '_alt' + activeAlt.value, alternatives: [record.alternatives[activeAlt.value]] }
-        : record
+    // Keep every option for the imported-sheet check. Only index 0 goes in the ZIP.
+    const alt = activeAlt.value
+    const selected = zipActiveOnly.value ? {
+        ...record, slug: exportSlug.value + '_alt' + alt,
+        alternatives: [record.alternatives[alt], ...record.alternatives.filter((_, i) => i !== alt)],
+    } : record
     return runDownload(() => {
         downloadLocalZip(selected, null, { maxSheet: currentMaxSheet(), origin })
     })
@@ -462,6 +471,9 @@ watch(resultDialog, (isOpen) => {
 // Alternative layouts (best density first). When empty (legacy jobs), the
 // flat dxfs/svgs of the result are used.
 const alternatives = computed(() => unref(resultModalData).alternatives || [])
+const unsafeCut = computed(() => isLocal.value && Boolean(alternatives.value[activeAlt.value]?.unsafeCut))
+// A historical plan may still have a valid option when its default ZIP is blocked.
+const zipActiveOnly = computed(() => viewCopy.value || Boolean(alternatives.value[0]?.unsafeCut))
 const currentDxfs = computed(() => {
     const alts = unref(alternatives)
     if (alts.length > 0 && alts[unref(activeAlt)]) {
@@ -1148,7 +1160,7 @@ const activeStrategyExplain = computed(() => {
 // maximale (à 1 mm² près) ; sinon la vraie raison de proposer la Grille
 // en premier : des rangées régulières, des découpes prévisibles.
 const whyFirstLine = computed(() => {
-    if (viewCopy.value) return null
+    if (viewCopy.value || unsafeCut.value) return null
     const alts = unref(alternatives)
     if (!alts || alts.length < 2 || unref(isHaveError)) return null
     if (unref(activeAlt) !== 0) return null
@@ -1184,9 +1196,9 @@ const downloadState = computed(() => sheetDownloadState(unref(userData), {
 const hasImportedSheet = computed(() => resultHasImportedSheet(unref(resultModalData)))
 const importedOpts = computed(() => ({ importedSheet: unref(hasImportedSheet) }))
 const downloadGate = computed(() => sheetGateModel(
-    altSheetNames(unref(resultModalData), viewCopy.value ? activeAlt.value : 0),
+    altSheetNames(unref(resultModalData), zipActiveOnly.value ? activeAlt.value : 0),
     unref(downloadState),
-    altLayoutCount(unref(resultModalData), viewCopy.value ? activeAlt.value : 0),
+    altLayoutCount(unref(resultModalData), zipActiveOnly.value ? activeAlt.value : 0),
     unref(importedOpts),
 ))
 const activeJobNames = computed(() => altJobNames(unref(resultModalData), unref(activeAlt)))
@@ -1207,7 +1219,7 @@ const currentSheetLocked = computed(() => Boolean(unref(viewGate).locked[unref(a
 // serveur PURGÉ (24 h, D-PRV-10) n'a plus de fichiers : « Débloquer » y
 // vendrait un téléchargement qui n'existe plus (C2-9).
 const usable = computed(() =>
-    !unref(isHaveError) && !unref(isUnfit) && !unref(resultModalData)?.purgedAt)
+    !unref(isHaveError) && !unref(isUnfit) && !unsafeCut.value && !unref(resultModalData)?.purgedAt)
 const editable = computed(() => Boolean(resultDialog.value && ownResult.value && usable.value
     && isLocal.value && sourceRecord.value?.manual?.options?.[activeAlt.value]?.length
     && !viewGate.value.anyLocked && viewGate.value.total === viewGate.value.locked.length))

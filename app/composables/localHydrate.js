@@ -8,6 +8,7 @@
 import { listLocalResults } from './localResultsStore'
 import { isLocalComputeEnabled } from './localCompute'
 import { verifyStoredCircles } from '../utils/circleVerification.js'
+import { unsafeStoredCut } from '../utils/storedCutSafety.js'
 
 /** Cache par session : slug → record (les artefacts sont lourds, une seule
  * lecture IndexedDB par slug ; les records ne changent qu'au solve). */
@@ -113,7 +114,12 @@ export function hydrateLocalItem(item, record = null) {
     // Hydratable seulement si le record porte de vraies alternatives — un
     // vieux record v1 (sans artefacts) laisse le job serveur faire foi.
     if (!rec || !Array.isArray(rec.alternatives) || !rec.alternatives.length) return item
-    const alternatives = rec.alternatives.map((alt) => ({
+    const alternatives = rec.alternatives.map((alt) => unsafeStoredCut(alt) ? {
+        // Keep the option selectable so the user sees the warning, but
+        // neither issue a blob URL nor display an obsolete green report.
+        altId: alt.altId ?? 0, strategy: alt.strategy ?? null, unsafeCut: true,
+        layoutCount: alt.layoutCount ?? 0, report: null, dxfs: [], svgs: [], jobs: [], hasPositions: false,
+    } : ({
         altId: alt.altId ?? 0,
         seed: alt.seed != null ? String(alt.seed) : null,
         density: alt.density ?? null,

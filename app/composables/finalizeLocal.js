@@ -410,6 +410,8 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
         // Imbrication dans les trous demandée : combien de pièces le plan des
         // trous met DANS les trous (0 sans plan, ou option décochée).
         const holesPlanned = plannedHoleFills(payload)
+        const checkCurves = payload.polylineArcs
+            ? (await import('../utils/arcClearance.js')).verifyArcClearance : null
         rawAlts.forEach((alt, i) => {
             const art = arts?.[i]
             const strategy = alt.bias || alt.strategy || 'engine'
@@ -510,6 +512,10 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
                 return
             }
             const verify = art?.report?.verify
+            if (checkCurves && !checkCurves(payload, art)) {
+                localDiscarded.push({ reason: 'cut_geometry_unverified', strategy })
+                return
+            }
             // Tôle importée : une pose hors du VRAI contour ou sur une zone
             // interdite se traite comme un recouvrement mesuré (piège #56b) :
             // l'option est écartée et tracée, jamais livrée. Les champs
@@ -567,6 +573,7 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
             arts = keptIdx.map((i) => arts?.[i] ?? null)
         }
         if (!keptIdx.length && rawAlts.length) {
+            if (localDiscarded.some(a => a.reason === 'cut_geometry_unverified')) cutExportError = 'cut_geometry_unverified'
             allAlternativesInvalid = true
             throw new Error('all_alternatives_invalid')
         }

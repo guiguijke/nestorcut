@@ -17,6 +17,7 @@ import { saveLocalResult } from './localResultsStore'
 import { currentOrderOwner, orderCompatibilityKey, orderResultFields, previousOrderResult } from './orderComparison'
 import { previousPlan, resumeSeedFor } from './resumeOrder'
 import { manualSeed } from '../utils/manualLayout'
+import { prepareArcRecord } from './arcImport'
 import {
     normalizeLayouts,
     realSheetDims,
@@ -510,7 +511,8 @@ export async function buildClientPayload(meta) {
     const sources = {}
     const records = []
     for (const f of meta.files || []) {
-        const record = await getLocalFile(f.slug)
+        const stored = await getLocalFile(f.slug)
+        const record = await prepareArcRecord(stored).catch(() => { throw new Error('cut_geometry_unverified') })
         if (record) records.push(record)
         if (!record) {
             // Fichier importé sur un autre appareil, ou IndexedDB vidée :
@@ -526,6 +528,7 @@ export async function buildClientPayload(meta) {
             ...(f.ratio != null ? { ratio: f.ratio } : {}),
             ...(f.maxFillPriority != null ? { maxFillPriority: f.maxFillPriority } : {}),
             parts: record.parts,
+            ...(record.polylineArcs ? { polylineArcs: true } : {}),
             // Lot J4 — ce qu'un `.job` SheetCam nous apprend sur la COUPE de
             // ce dessin : longueur d'amorce et coin de départ, lus par
             // opération. Absent pour tout fichier importé normalement, et
@@ -693,6 +696,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             // { maxOverhangMm, part } / { maxEdgeMm } / { reason }).
             const edgeDetail = e?.__edge && EDGE_REFUSALS.has(e?.message) ? e.__edge : null
             const errorCode = e?.message === 'local_geometry_missing' ? 'geometry_missing'
+                : e?.message === 'cut_geometry_unverified' ? 'cut_geometry_unverified'
                 : e?.message === 'sheet_shape_missing' ? 'sheet_shape_missing'
                 : e?.message === 'sheet_shape_unreadable' ? 'sheet_shape_unreadable'
                 : isCapacity ? 'capacity_exceeded'

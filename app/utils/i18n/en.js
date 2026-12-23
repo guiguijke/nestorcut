@@ -403,6 +403,7 @@ export default {
     'localImport.unsupportedType': 'Unsupported file type — DXF or SVG only on this device.',
     'localImport.parseError': 'This file could not be parsed in the browser — try “Our servers”.',
     'localImport.parseErrorDevice': 'This file could not be parsed in the browser. Simplify the drawing and try again.',
+    "localImport.arcUnsafe": "Polyline arcs could not be verified. Check intersections and small contours in your CAD software, then export the DXF again.",
     'localImport.tooManyEntities': 'This file has too many entities for in-browser import ({n} entities, {max} at most) — try “Our servers”.',
     'localImport.tooManyEntitiesDevice': 'This file has too many entities for in-browser import ({n} entities, {max} at most). Simplify the drawing and try again.',
     // Lot 2c — constats d'import (catalogue : docs/qa/import-2026-09-09/
@@ -411,7 +412,7 @@ export default {
     'import.annotationsSkipped': 'Text and dimensions skipped ({n} entities: {types}) — only contours are cut.',
     'import.contoursDropped': '{n} open paths will not be cut — close them in your CAD.',
     'import.entitiesUncut': '{n} entities belong to no part and will not be cut ({types}) — close or connect them in your CAD.',
-    "import.bulgesChorded": "{n} polyline arc(s) treated as lines (up to {value} mm off). Export blocked for these parts. Save arcs as separate ARC entities in CAD.",
+    "import.bulgesChorded": "{n} polyline arc(s) treated as lines (up to {value} mm off). Export blocked for these parts. Run nesting again. If it fails, save arcs as separate ARC entities in CAD.",
     'import.partsDropped': '{n} parts too small to cut were dropped.',
     'import.paperSpaceSkipped': '{n} paper space entities ignored (frames, title blocks) — only model space is cut. Check that no part was left there.',
     'import.unitConverted': '{value} units detected — converted to millimeters.',

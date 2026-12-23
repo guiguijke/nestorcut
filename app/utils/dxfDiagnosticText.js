@@ -8,7 +8,7 @@ export const dxfInspectorTitle = locale => titles[locale] || titles.en
 
 const copy = {
     fr: {
-        polyarc: 'Les arcs intégrés aux polylignes peuvent fausser le jeu. Exportez-les en entités ARC distinctes en CAO avant de relancer le placement.',
+        polyarc: 'Les arcs intégrés aux polylignes sont décomposés en arcs et lignes avant le placement. Vérifiez le contour obtenu.',
         choose: 'Choisir un DXF', project: 'DXF du projet (en mm)', reading: 'Analyse locale…',
         scope: 'Contrôle par calque du DXF texte 2D. Un tracé ouvert peut être une gravure ou une amorce. Vérifiez sa fonction avant de le fermer.',
         types: 'Lignes, arcs, cercles et polylignes. Les fichiers SheetCam et les blocs ne sont pas modifiés.',
@@ -26,7 +26,7 @@ const copy = {
         keep: 'L’original reste intact. Ajouter la copie crée une fiche supplémentaire avec ses propres quantités. Vérifiez marquage et amorces.',
     },
     en: {
-        polyarc: 'Polyline arcs can distort clearances. Export them as separate ARC entities in CAD before nesting again.',
+        polyarc: 'Polyline arcs are converted to arcs and lines before nesting. Check the resulting outline.',
         choose: 'Choose a DXF', project: 'Project DXF (mm)', reading: 'Checking locally…',
         scope: 'Layer-by-layer check of a 2D text DXF. An open path may be engraving or a lead-in. Check its purpose before closing it.',
         types: 'Lines, arcs, circles and polylines. SheetCam files and blocks are left untouched.',
@@ -44,7 +44,7 @@ const copy = {
         keep: 'The original stays intact. Adding the copy creates a separate entry with its own quantities. Check markings and lead-ins.',
     },
     de: {
-        polyarc: 'Polylinienbögen können den Abstand verfälschen. Exportieren Sie sie vor dem Schachteln in CAD als einzelne ARC-Elemente.',
+        polyarc: 'Polylinien mit Bögen werden vor dem Schachteln in Bögen und Linien zerlegt. Prüfen Sie die Kontur.',
         choose: 'DXF auswählen', project: 'Projekt-DXF (mm)', reading: 'Lokale Prüfung…',
         scope: 'Prüfung je Layer einer 2D-DXF im Textformat. Ein offener Pfad kann eine Gravur oder ein Anschnitt sein. Vor dem Schließen prüfen.',
         types: 'Linien, Bögen, Kreise und Polylinien. SheetCam-Dateien und Blöcke bleiben unverändert.',
@@ -62,7 +62,7 @@ const copy = {
         keep: 'Das Original bleibt erhalten. Die Kopie wird ein zusätzlicher Eintrag mit eigenen Mengen. Markierungen und Anschnitte prüfen.',
     },
     it: {
-        polyarc: 'Gli archi delle polilinee possono falsare la distanza. Esportali dal CAD come entità ARC separate prima del nesting.',
+        polyarc: 'Le polilinee curve sono convertite in archi e linee prima del nesting. Verifica il contorno ottenuto.',
         choose: 'Scegli un DXF', project: 'DXF del progetto (mm)', reading: 'Analisi locale…',
         scope: 'Controllo per livello del DXF 2D in formato testo. Un tracciato aperto può essere un’incisione o un attacco. Verificane la funzione prima di chiuderlo.',
         types: 'Linee, archi, cerchi e polilinee. I file SheetCam e i blocchi restano invariati.',
@@ -80,7 +80,7 @@ const copy = {
         keep: 'L’originale resta intatto. La copia crea una voce separata con quantità proprie. Verifica marcature e attacchi.',
     },
     es: {
-        polyarc: 'Los arcos en polilíneas pueden falsear la separación. Expórtalos en CAD como entidades ARC separadas antes de anidar.',
+        polyarc: 'Las polilíneas curvas se convierten en arcos y líneas antes de anidar. Revisa el contorno resultante.',
         choose: 'Elegir DXF', project: 'DXF del proyecto (mm)', reading: 'Análisis local…',
         scope: 'Control por capa del DXF 2D en formato de texto. Un trazado abierto puede ser un grabado o una entrada. Comprueba su función antes de cerrarlo.',
         types: 'Líneas, arcos, círculos y polilíneas. Los archivos SheetCam y los bloques quedan intactos.',
@@ -98,7 +98,7 @@ const copy = {
         keep: 'El original queda intacto. La copia crea otra entrada con sus propias cantidades. Comprueba las marcas y entradas.',
     },
     pt: {
-        polyarc: 'Os arcos de polilinhas podem falsear a folga. Exporte-os no CAD como entidades ARC separadas antes de calcular.',
+        polyarc: 'As polilinhas curvas são convertidas em arcos e linhas antes do cálculo. Verifique o contorno obtido.',
         choose: 'Escolher DXF', project: 'DXF do projeto (mm)', reading: 'Análise local…',
         scope: 'Verificação por camada do DXF 2D em texto. Um traçado aberto pode ser uma gravação ou uma entrada. Verifique a função antes de fechar.',
         types: 'Linhas, arcos, círculos e polilinhas. Os ficheiros SheetCam e os blocos ficam intactos.',
