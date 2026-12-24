@@ -2966,7 +2966,7 @@ export async function buildSheetDxf(jobSlug, layoutIndex, container, payload, so
     if (selected && slugs.some(slug => !Object.hasOwn(selected, slug))) return null
 
     try {
-        const dxf = await geoExportDxfSheet(slugs, slugs.map((s) => sources[s]), {
+        const exported = await geoExportDxfSheet(slugs, slugs.map((s) => sources[s]), {
             transforms,
             ...(selected ? { cut_sources: Object.fromEntries(slugs.map(slug => [slug, selected[slug]])) } : {}),
             space,
@@ -2981,10 +2981,12 @@ export async function buildSheetDxf(jobSlug, layoutIndex, container, payload, so
             // importée ne reçoit AUCUNE clé de plus.
             ...binShapeSpec(binShapeForDxf(payload, container)),
         })
+        const dxf = typeof exported === 'string' ? exported : exported?.content
         if (typeof dxf !== 'string' || !dxf.length) return null
         return {
             fileName: `${jobSlug}_part_${layoutIndex}.dxf`,
             content: dxf,
+            ...(exported.counts ? { cutCounts: exported.counts } : {}),
         }
     } catch {
         return null

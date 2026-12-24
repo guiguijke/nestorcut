@@ -349,12 +349,21 @@
                         v-for="badge in reportBadges"
                         :key="badge.label"
                         class="report__badge"
-                        :class="{ 'report__badge--ko': badge.ok === false }"
+                        :class="{ 'report__badge--ko': badge.ok === false, 'report__badge--info': badge.ok == null }"
                         data-testid="report-badge"
-                        :data-ok="badge.ok === false ? 'false' : 'true'"
+                        :data-ok="badge.ok == null ? 'unknown' : String(badge.ok)"
                     >
-                        {{ badge.ok === false ? '✗' : '✓' }} {{ badge.label }}
+                        {{ badge.ok == null ? '' : badge.ok ? '✓' : '✗' }} {{ badge.label }}
                     </span>
+                </div>
+                <div v-if="props.d.gapLocation" class="report__gap" data-testid="report-gap">
+                    <button type="button" :aria-pressed="!!props.d.gapPoints" @click="emit('locate-gap')">
+                        {{ t(props.d.gapPoints ? 'report.cut.hide' : 'report.cut.show') }}
+                    </button>
+                    {{ props.d.gapLocation.label }}
+                    <template v-if="props.d.gapPoints">
+                        <div v-for="line in props.d.gapLocation.coordinates" :key="line">{{ line }}</div>
+                    </template>
                 </div>
                 <!-- C03/C12 (audit UX 2026-09-05) : le post-pass (rollback
                      compris) et les paramètres moteur ne sont plus des
@@ -567,7 +576,7 @@ const props = defineProps({ d: { type: Object, required: true } })
 const emit = defineEmits([
     'unfit-add-sheet', 'unfit-reduce-spacing', 'export', 'download-all',
     'download-single', 'download-job', 'download-all-jobs', 'close', 'copy-slug',
-    'unlock-sheets', 'unfit-open-project', 'download-positions', 'origin', 'report-pdf',
+    'unlock-sheets', 'unfit-open-project', 'download-positions', 'origin', 'report-pdf', 'locate-gap',
 ])
 
 const t = (...a) => props.d.t(...a)
@@ -969,6 +978,25 @@ defineExpose({ reportEl })
         margin-bottom: 8px;
     }
 
+    &__gap {
+        margin-bottom: 8px;
+        color: var(--label-secondary);
+        font-size: var(--fs-12);
+        font-variant-numeric: tabular-nums;
+        line-height: 1.65;
+        button {
+            padding: 2px 0;
+            margin-right: 6px;
+            border: 0;
+            background: none;
+            font: inherit;
+            font-weight: 700;
+            color: var(--accent, #245abe);
+            cursor: pointer;
+            text-decoration: underline;
+        }
+    }
+
     &__badge {
         padding: 2px 9px;
         border-radius: var(--radius-l);
@@ -982,6 +1010,11 @@ defineExpose({ reportEl })
         &--ko {
             background-color: color-mix(in srgb, var(--error-border, rgb(198, 40, 40)) 12%, transparent);
             color: var(--error-text, rgb(198, 40, 40));
+        }
+
+        &--info {
+            background-color: color-mix(in srgb, var(--label-secondary) 10%, transparent);
+            color: var(--label-secondary);
         }
 
         // Scrap offcut: informational, never alarming (not an error).

@@ -206,9 +206,13 @@ export async function geoExportDxfSheet(slugs, sourcesBytes, spec) {
     const r = await call('export_checked_dxf_sheet', {
         slugs,
         sources: sourcesBytes.map((b) => Array.from(b)),
-        json: JSON.stringify(spec),
+        json: JSON.stringify({ ...spec, with_cut_counts: true }),
     })
-    return r.ok ? r.result : r
+    if (!r.ok) return r
+    const [counts, content] = JSON.parse(r.result)
+    if (!Array.isArray(counts) || counts.length !== spec.transforms.length
+        || !counts.every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('cut_geometry_unverified')
+    return { counts, content }
 }
 
 /** J-090 : bytes DXF canoniques mm (import 100 % client — contrat d'export

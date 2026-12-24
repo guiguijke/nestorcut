@@ -6,10 +6,10 @@
  */
 export const BENCHMARKS = {
     meta: {
-        runDate: '2026-12-23',
+        runDate: '2026-12-24',
         version: 'b40802aca032',
         engineSha256: 'b40802aca032dfbfec8d2b0385f1801414326a848b421be96dd5792196f64057',
-        geometrySha256: '18cdcb1c1c8938c987cb32b6d5e1c4a03eea6a435caa6bb0a693839f6c9f62c3',
+        geometrySha256: 'da6f1f105ffdacb4c728adc7e674f9b2f6370a0d7b1c681e97da0174051acf51',
         browser: 'Chromium 156.0.8078.4',
         cpu: 'AMD Ryzen 9 9900X',
         elapsedLabel: {
@@ -55,7 +55,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 55.4,
             smallestGapMm: 0.215,
-            seconds: 22.513,
+            seconds: 24.727,
             verdict: 'ok',
         },
         {
@@ -75,7 +75,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 84.4,
             smallestGapMm: 2.0,
-            seconds: 0.997,
+            seconds: 1.351,
             verdict: 'ok',
         },
         {
@@ -95,7 +95,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 60,
             smallestGapMm: 1.0,
-            seconds: 2.188,
+            seconds: 2.821,
             verdict: 'ok',
         },
         {
@@ -115,7 +115,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 90,
             smallestGapMm: 1.015,
-            seconds: 19.049,
+            seconds: 21.474,
             verdict: 'ok',
         },
         {
@@ -135,7 +135,7 @@ export const BENCHMARKS = {
             layouts: 1,
             densityPct: 61.5,
             smallestGapMm: 0.144,
-            seconds: 2.442,
+            seconds: 3.359,
             verdict: 'ok',
         },
         {
@@ -155,7 +155,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 90,
             smallestGapMm: 1.015,
-            seconds: 14.654,
+            seconds: 16.756,
             verdict: 'ok',
         },
         {
@@ -175,7 +175,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 60.1,
             smallestGapMm: 0.5,
-            seconds: 16.523,
+            seconds: 16.993,
             verdict: 'ok',
         },
         {
@@ -195,7 +195,7 @@ export const BENCHMARKS = {
             layouts: 3,
             densityPct: 64,
             smallestGapMm: 1.0,
-            seconds: 12.314,
+            seconds: 14.857,
             verdict: 'ok',
         },
         {
@@ -215,7 +215,7 @@ export const BENCHMARKS = {
             layouts: null,
             densityPct: null,
             smallestGapMm: null,
-            seconds: 0.098,
+            seconds: 0.121,
             verdict: 'refused',
         },
         {
@@ -235,7 +235,7 @@ export const BENCHMARKS = {
             layouts: 2,
             densityPct: 58.5,
             smallestGapMm: 2.515,
-            seconds: 23.636,
+            seconds: 26.154,
             verdict: 'ok',
         },
     ],

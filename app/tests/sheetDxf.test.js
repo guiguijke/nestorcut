@@ -19,7 +19,9 @@ vi.mock('../composables/geometryClient', () => ({
     geoExportSvgSheet: vi.fn(async (spec) => glue.mod.export_svg_sheet(JSON.stringify(spec))),
     geoExportDxfSheet: vi.fn(async (slugs, sources, spec) => {
         glue.specs.push(spec)
-        return glue.mod.export_dxf_sheet(slugs, sources.map((b) => new Uint8Array(b)), JSON.stringify(spec))
+        const [counts, content] = JSON.parse(glue.mod.export_checked_dxf_sheet(
+            slugs, sources.map((b) => new Uint8Array(b)), JSON.stringify({ ...spec, with_cut_counts: true })))
+        return { counts, content }
     }),
     geoPinwheelCapacity: vi.fn(async () => ({ rotations: [] })),
     geoComputeReport: vi.fn(async (spec) => JSON.parse(glue.mod.compute_report(JSON.stringify(spec)))),
@@ -29,6 +31,7 @@ import { buildAlternativeArtifacts, buildSheetDxf, binShapeForDxf } from '../com
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { buildLocalPayload } from '../composables/localPayloadBuilder'
 import { uniquifyDxfHandles } from '../composables/localHydrate'
+import { checkCutClearance } from '../utils/cutClearance.js'
 
 const require = createRequire(import.meta.url)
 const dxfParserUrl = pathToFileURL(require.resolve('dxf-viewer/src/parser/DxfParser.js')).href
@@ -144,6 +147,10 @@ describe('DXF livré — job sans tôle importée', () => {
         const good = await assembleBrowserArtifacts({ ...args, result: { problem: 'bpp', solution: { layouts: [LAYOUT(0)] } } })
         expect(good.cutExportError).toBeNull()
         expect(good.alternatives[0].dxfs).toHaveLength(1)
+        expect(good.alternatives[0].dxfs[0]).not.toHaveProperty('cutCounts')
+        expect(good.alternatives[0].report.cutClearance).toMatchObject({
+            status: 'measured', pair: { sheet: 1, first: 1, second: 2 },
+        })
         const bad = await assembleBrowserArtifacts({ ...args, result: { problem: 'bpp', alternatives: [] } })
         expect(bad.cutExportError).toBe('cut_geometry_unverified')
         expect(bad.alternatives).toHaveLength(0)
@@ -173,6 +180,10 @@ describe('DXF livré — job sans tôle importée', () => {
         const current = await buildSheetDxf('job', 1, container, { ...payload, cutSources }, { block: source })
         const legacy = await buildSheetDxf('job', 1, container, payload, { block: source })
         expect(legacy?.content).toBe(current?.content)
+        expect(current.cutCounts).toEqual([8, 8])
+        const report = {}
+        expect(checkCutClearance(report, [current], [container], { requestedEdge: 0, requestedSpace: 1 })).toBe(true)
+        expect(report.cutClearance.gapMm).toBeCloseTo(20, 9)
         const parser = (await import(dxfParserUrl)).default
         const cuts = new parser().parseSync(current.content).entities.filter(e => e.layer === 'Shared')
         const spans = cuts.map(e => e.vertices.map(p => p.x).sort((a, b) => a - b)).sort((a, b) => a[0] - b[0])
@@ -181,6 +192,51 @@ describe('DXF livré — job sans tôle importée', () => {
             expect(spans[i][0]).toBeCloseTo(lo, 8)
             expect(spans[i][1]).toBeCloseTo(hi, 8)
         }
+    })
+
+    it.each(['mm', 'inch'])('maps interleaved copies to the writer order and compares raw %s distances', async outputUnit => {
+        for (const delta of [-0.000001, 0, 0.000001]) {
+            const payload = { requestedSpace: 2, outputUnit, addOutShape: true }
+            const transforms = [[1, 10], [0, 60], [1, 18 + delta]].map(([id, x]) => ({
+                file_slug: part(id).file_slug, handles: part(id).handles, x, y: 10, angle: 0, item_id: String(id),
+            }))
+            const container = { transforms, bin_width: 100, bin_height: 40 }
+            const dxf = await buildSheetDxf('job', 1, container, payload, SOURCES)
+            expect(dxf.cutCounts).toEqual([1, 3, 1])
+            const report = { smallestGapMm: 1.999 }
+            expect(checkCutClearance(report, [dxf], [container], payload)).toBe(delta >= 0)
+            if (delta < 0) continue
+            expect(report.cutClearance).toMatchObject({
+                calculatedMm: 1.999, status: 'measured', pair: { sheet: 1, first: 1, second: 3 },
+            })
+            expect(report.cutClearance.gapMm).toBeCloseTo(2 + delta, 10)
+            expect(report.cutClearance.edgeMm).toBeCloseTo(10, 10)
+        }
+    })
+
+    it('rejects only the unsafe alternative and keeps the remaining job, DXF and placement together', async () => {
+        const payload = payloadOf([RECT(0, 100, 100)], [], {
+            parts: [{ ...part(1), coords: sq(3, 3, 7, 7), count: 2 }],
+        })
+        // The small proxy squares pass the engine check but not the actual
+        // 6 mm circles when their centres are just under 8 mm apart.
+        const alt = (x, seed) => ({ seed, solution: { layouts: [{
+            container_id: 0, placed_items: [place(10, 10, 1), place(x, 10, 1)],
+        }] } })
+        const assemble = alternatives => assembleBrowserArtifacts({
+            result: { problem: 'bpp', alternatives }, payload, sources: SOURCES, jobSlug: 'copy', manual: true,
+        })
+        const out = await assemble([alt(17.999999, 1), alt(25, 2)])
+        expect(out.localDiscarded).toMatchObject([{ reason: 'cut_geometry_unverified' }])
+        expect(out.result.alternatives.map(a => a.seed)).toEqual([2])
+        expect(out.alternatives).toMatchObject([{ altId: 0, seed: 2, dxfs: [{ fileName: 'copy_alt0_part_1.dxf' }] }])
+        expect(out.jobSheets[0][0][1].pose.x).toBe(25)
+        expect(out.placed).toBe(2)
+        expect(out.alternatives[0].report.cutClearance.gapMm).toBeCloseTo(9, 9)
+        const none = await assemble([alt(17.999999, 1)])
+        expect(none.alternatives).toEqual([])
+        expect(none.cutExportError).toBe('cut_geometry_unverified')
+        expect(none.allAlternativesInvalid).toBe(true)
     })
 
     it('refuses a partly missing source before exporting even the first available part', async () => {

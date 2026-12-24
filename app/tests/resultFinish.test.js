@@ -12,7 +12,7 @@ it('arrondit la borne du jeu vers le bas avec ou sans bord indépendant', () => 
     const report = { smallestGapMm: 2.050, smallestGapLowerMm: 2.0495 }
     expect(fmtReportGap(report, 'mm', 'fr')).toBe('2,04')
     expect(fmtReportGap(report, 'inch', 'en')).toBe('0.0806')
-    expect(fmtReportGap({ smallestGapMm: 1.999 }, 'mm', 'fr')).toBe('2')
+    expect(fmtReportGap({ smallestGapMm: 1.999 }, 'mm', 'fr')).toBe('1,999')
     expect(fmtReportGap({ smallestGapMm: 0, smallestGapLowerMm: 0 }, 'mm', 'fr')).toBe('0')
 })
 

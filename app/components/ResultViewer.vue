@@ -117,6 +117,7 @@
                         :width="previewSheet.w"
                         :height="previewSheet.h"
                         :origin="axesOrigin"
+                        :gap-points="props.d.gapPoints"
                         :class="displayClasses"
                         :style="zoomStyle"
                         class="modal__display modal__svg-preview"
@@ -191,6 +192,7 @@
                     :width="previewSheet.w"
                     :height="previewSheet.h"
                     :origin="axesOrigin"
+                    :gap-points="props.d.gapPoints"
                     :class="displayClasses"
                     :style="zoomStyle"
                     class="modal__display modal__svg-preview"
@@ -297,6 +299,7 @@ const fitView = () => {
 // Changer d'alternative, de tole ou de mode de vue rend le cadrage
 // precedent sans objet.
 watch([() => unref(activeAlt), () => unref(activePart), () => unref(viewMode)], fitView)
+watch(() => props.d.gapPoints, (points) => { if (points) fitView() })
 
 const onWheel = (event) => {
     if (!unref(canZoom)) return

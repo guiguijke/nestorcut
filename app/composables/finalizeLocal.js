@@ -15,6 +15,7 @@ import {
 } from './localBridge'
 import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { entityIndexOf, hasPolylineArc } from '../utils/dxfEntities.js'
+import { checkCutClearance } from '../utils/cutClearance.js'
 import { linearCutItems } from '../utils/linearCutItems.js'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
@@ -626,16 +627,10 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
         // Avant, la grille BPP ajoutée en dernier et triée en tête portait le
         // `.job` de l'option moteur, et inversement.
         if (order.length) result.alternatives = order.map((i) => result.alternatives[i])
-        const bestRaw = result.alternatives[0]
-        const bestLayouts = normalizeLayouts(bestRaw?.solution)
-        placed = bestLayouts.reduce((n, l) => n + (l.placed_items?.length || 0), 0)
-        if (payload?.maxFill) {
-            maxFillStats = maxFillRequested({ layouts: bestLayouts, parts: payload.parts, maxFill: payload.maxFill })
-        }
         // `.job` SheetCam : les tôles de chaque rang tirées de SES containers
         // (repère réel, poses de SVG, DXF, CSV), indépendantes de la mutation
         // des layouts et du retour du worker. Restent dans le navigateur.
-        jobSheets = containersOrdered.map(jobSheetsOfContainers)
+        const accepted = []
         for (let rank = 0; rank < alternatives.length; rank++) {
             const containers = containersOrdered[rank]
             const dxfs = []
@@ -649,7 +644,7 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
                     break
                 }
                 const d = await buildSheetDxf(
-                    `${jobSlug}_alt${rank}`, li + 1, containers[li], payload, sources,
+                    `${jobSlug}_alt${accepted.length}`, li + 1, containers[li], payload, sources,
                 )
                 if (!d) {
                     cutExportError = 'cut_geometry_unverified'
@@ -662,14 +657,36 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
                 d.center = containerCentre(containers[li], payload)
                 dxfs.push(d)
             }
+            if (!cutExportError && !checkCutClearance(alternatives[rank].report, dxfs, containers, payload,
+                reportSheetShapes(payload, containers))) {
+                localDiscarded.push({ reason: 'cut_geometry_unverified', strategy: alternatives[rank].strategy })
+                continue
+            }
+            for (const dxf of dxfs) delete dxf.cutCounts
             alternatives[rank].dxfs = dxfs
-            alternatives[rank].altId = rank
+            alternatives[rank].altId = accepted.length
+            accepted.push(rank)
             // Additif : unité du DXF livré (celle du CSV) et positions des
             // pièces. Restent dans le record du navigateur, jamais envoyés.
             alternatives[rank].outputUnit = payload?.outputUnit === 'inch' ? 'inch' : 'mm'
             // `withPositions` faux (job préparé par le serveur) : on ne mesure rien.
             const positions = withPositions ? alternativePositions(containers, payload, entityIndex) : null
             if (positions) alternatives[rank].positions = positions
+        }
+        if (accepted.length !== alternatives.length) {
+            alternatives = accepted.map(i => alternatives[i])
+            result.alternatives = accepted.map(i => result.alternatives[i])
+            if (!accepted.length) {
+                cutExportError = 'cut_geometry_unverified'
+                throw new Error('all_alternatives_invalid')
+            }
+        }
+        jobSheets = accepted.map(i => jobSheetsOfContainers(containersOrdered[i]))
+        const bestRaw = result.alternatives[0]
+        const bestLayouts = normalizeLayouts(bestRaw?.solution)
+        placed = bestLayouts.reduce((n, l) => n + (l.placed_items?.length || 0), 0)
+        if (payload?.maxFill) {
+            maxFillStats = maxFillRequested({ layouts: bestLayouts, parts: payload.parts, maxFill: payload.maxFill })
         }
         liveLayout = buildLiveLayout(result, payload,
             (order.length ? result.alternatives[0] : null) ?? bestRaw, alternatives[0]?.density ?? null)

@@ -46,6 +46,7 @@
                     @download-positions="downloadLocalPositionsCsv"
                     @report-pdf="onReportPdfDownload"
                     @origin="setOrigin"
+                    @locate-gap="toggleGap"
                     @download-job="downloadLocalSheetJob"
                     @download-all-jobs="downloadLocalAllJobs"
                     @copy-slug="copySlug"
@@ -90,6 +91,8 @@ import { filesStore } from '~/composables/files'
 import { compareOrders, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { altDensityPctOf, whyFirstKind } from '~/utils/resultQuality'
 import { zoneBadge } from '~/utils/reportLayout'
+import { clearanceBadges, clearanceLocation } from '~/utils/cutClearanceView'
+import { sheetNumberFromFileName } from '~~/shared/constants/sheetDownload.constants'
 import { edgeReportModel, overhangMarginMm, widenSvgViewBox } from '~/utils/overhangView'
 import { fixedOrderDemand, numbersMissingReason, reportPlacementCounts } from '~/utils/reportPdfModel'
 import { iconType } from '~~/constants/icon.constants'
@@ -928,7 +931,11 @@ const reportBadges = computed(() => {
     const zoneB = zoneBadge(r, t, tp)
     if (zoneB) badges.push(zoneB)
     const edgeModel = edgeReportModel(r, unref(requestedEdgeMm))
-    if (edgeModel) {
+    if (r.cutClearance) {
+        badges.push(...clearanceBadges(r, {
+            t, unit: unit.value, locale: locale.value, unitLabel: unitLabel.value, appliedMm: edgeAppliedMm.value,
+        }))
+    } else if (edgeModel) {
         // Rapport avec champs de bord : l'écart pièce-pièce / zone ne parle plus du
         // bord ; le dépassement est celui au-delà du permis.
         const dec = unitLabel.value === '"' ? 4 : 2
@@ -1258,6 +1265,24 @@ const originOffered = computed(() => originChoiceOffered({
     hasJobs: unref(activeJobNames).length > 0,
     usable: unref(usable),
 }))
+// Le DXF, la tôle affichée et les deux points doivent désigner le même
+// fichier. Un ancien tableau de DXF peut avoir sauté une tôle.
+const gapLocation = computed(() => {
+    const c = activeReport.value?.cutClearance
+    const n = c?.pair?.sheet
+    if (!n || !usable.value || viewGate.value.locked[n - 1] !== false || !currentSvgs.value[n - 1]) return null
+    const dxf = localRecord.value?.alternatives?.[activeAlt.value]?.dxfs?.[n - 1]
+    if (sheetNumberFromFileName(dxf?.fileName) !== n) return null
+    return clearanceLocation(c, dxf, { t, origin: currentOrigin(), unit: unit.value, locale: locale.value, unitLabel: unitLabel.value })
+})
+const locatingGap = ref(false)
+watch([activeAlt, activePart, viewMode, resultDialog, viewCopy], () => { locatingGap.value = false }, { flush: 'sync' })
+function toggleGap() {
+    if (!gapLocation.value) return
+    updatePartPage(gapLocation.value.sheet - 1)
+    viewMode.value = 'color'
+    locatingGap.value = !locatingGap.value
+}
 // Bouton « Positions (CSV) » : résultat local dont l'option à l'écran a gardé
 // ses positions (un résultat d'avant cette version n'en a pas : pas de bouton).
 const positionsOffered = computed(() => unref(isLocal) && unref(usable)
@@ -1494,6 +1519,8 @@ const bundle = computed(() => ({
     reportTotals: unref(reportTotals),
     reportSheets: unref(reportSheets),
     reportBadges: unref(reportBadges),
+    gapLocation: gapLocation.value,
+    gapPoints: locatingGap.value && gapLocation.value?.sheet === activePart.value + 1 ? gapLocation.value.points : null,
     placementRows: unref(placementRows),
     placementBatches: unref(placementBatches),
     placementPriorityNote: unref(placementPriorityNote),

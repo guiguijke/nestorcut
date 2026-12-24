@@ -264,6 +264,9 @@ struct DxfSheetSpec {
     transforms: Vec<nest_export::Placement>,
     #[serde(default)]
     cut_sources: std::collections::HashMap<String, nest_export::cut::CutSource>,
+    /// Return the number of emitted entities per placement, in input order.
+    #[serde(default)]
+    with_cut_counts: bool,
     #[serde(default)]
     space: f64,
     #[serde(default)]
@@ -342,7 +345,7 @@ pub fn export_checked_dxf_sheet(
     if i.transforms.iter().any(|t| !map.contains_key(&t.file_slug)) {
         return Err(JsError::new("part_extraction_mismatch: missing source"));
     }
-    Ok(nest_export::build_part_dxf_shaped(
+    let dxf = nest_export::build_part_dxf_shaped(
         &map,
         &i.transforms,
         i.add_out_shape,
@@ -351,5 +354,12 @@ pub fn export_checked_dxf_sheet(
         i.bin_height,
         &i.output_unit,
         i.bin_shape.as_ref(),
-    ))
+    );
+    if !i.with_cut_counts {
+        return Ok(dxf);
+    }
+    // prepare_source replaced source handles with one unique handle per
+    // emitted entity. In particular a trimmed face may have changed size.
+    let counts: Vec<usize> = i.transforms.iter().map(|t| t.handles.len()).collect();
+    serde_json::to_string(&(counts, dxf)).map_err(|e| JsError::new(&format!("{e}")))
 }

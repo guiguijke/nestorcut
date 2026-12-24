@@ -160,14 +160,14 @@ export function fmtLengthMax(mm, unit, decimals, locale) {
     }).format(f)
 }
 
-/** Le jeu remesuré sur le DXF porte une borne distincte de la mesure
- * arrondie du rapport. Les autres résultats gardent leur format habituel. */
+/** Anciennes sauvegardes sans mesure du DXF livré. Leur badge annonce
+ * « ≥ » : ne jamais arrondir la borne du calcul vers le haut. */
 export function fmtReportGap(report, unit, locale) {
     const decimals = unit === 'inch' ? 4 : 2
     const lower = report.smallestGapLowerMm
     return Number.isFinite(lower) && lower >= 0 && lower <= report.smallestGapMm
         ? fmtLengthMax(lower, unit, decimals, locale)
-        : fmtLengthValue(report.smallestGapMm, unit, decimals, locale)
+        : fmtLengthMax(report.smallestGapMm, unit, decimals + 1, locale)
 }
 
 /** Plafond (mm) arrondi vers le bas à la précision affichée, pour comparer à ce que l'on annonce. */
