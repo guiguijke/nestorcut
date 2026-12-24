@@ -1918,6 +1918,9 @@ const _ringAreaCentroid = (ring) => {
  * préparé trous fermés (space > 2,4 : canneaux scellés) alors que le
  * serveur ne le fait pas. */
 export function holesGateOpen(payload, parts) {
+    // The global strip already nests inside the original openings. Moving
+    // inserts on every live frame stalls rendering and changes the checked plan.
+    if (payload?.openStripTrial) return false
     if (payload?.hasHoles != null) return payload.hasHoles === true
     if (payload?.fillHoles === false) return false
     return (parts || []).some((p) => (p?.holes || []).length > 0)
@@ -2001,7 +2004,7 @@ export function applySpacingMargin(report, margin, requested, requestedEdge = nu
     return report
 }
 
-async function verifySourceClearance(parts, cutSources, containers, space, edge) {
+export async function verifySourceClearance(parts, cutSources, containers, space, edge) {
     const items = []
     let flattening = 0
     for (const part of parts.filter(p => p.count > 0)) {

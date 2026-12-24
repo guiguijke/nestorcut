@@ -946,6 +946,17 @@ function postMerge(jobSlug, pool, payload) {
             runs.push({ ...alt, seed: runSeed })
         }
     }
+    // The transposed strip's nominal width can include numerical padding
+    // beyond the stock. For the open-strip trial keep the full precision
+    // poses per walk. The caller checks the actual contours against the
+    // stock and retains one complete solution per direction.
+    if (payload.openStripTrial) {
+        pool.settle({
+            ok: true, memory: poolMemory(pool),
+            result: withThinItems(pool, { problem: 'spp', alternatives: runs }),
+        })
+        return
+    }
     // Tôle illimitée : de chaque sens, les runs qui se servent le mieux du stock
     // (`preferStockRuns`). Sans elle : la liste elle-même.
     const chosen = pool.mergeAll ? mergeRuns(runs, payload) : preferStockRuns(runs, payload)

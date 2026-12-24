@@ -2338,6 +2338,27 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             ? { requestedEdge, edgeShift, sheetFrames, ...(edgeAppliedMm !== null ? { edgeAppliedMm } : {}) }
             : {}),
     }
+    // Fermer tous les exemplaires d'un cadre après un préremplissage
+    // partiel peut condamner assez de place pour ouvrir une deuxième tôle.
+    // Garder aussi le problème original, avec ses propres ids et canaux.
+    // Limiter l'essai aux lots où les cavités représentent au moins 5 %
+    // d'une tôle et où la matière, jeu compris, laisse une marge de recherche.
+    let openStrip = null
+    if (!isSpp && hasHoles && !maxFillOn && !hasShaped && !edgeShift && !hasUnlimited
+        && !reserveNotes.length && sheets.length === 1 && totalStock > 1 && timeBudgetSec >= 10
+        && totalPartArea > 0 && totalPartArea <= sheetArea * SPP_MAX_AREA_RATIO
+        && totalOuterArea - totalPartArea >= sheetArea * 0.05
+        && !inputItems.some(it => it.block || it.blockParts?.length)) {
+        const netArea = inputItems.reduce((sum, it) =>
+            sum + netInflatedArea(it.coords, it.holes || [], space) * it.count, 0)
+        if (netArea <= sheetArea * 0.9) {
+            openStrip = {
+                instance: { name, items: jaguarItems, strip_height: engineSheets[0].height },
+                maxWidth: engineSheets[0].width,
+                rawHoles: Object.fromEntries(rawHolesById),
+            }
+        }
+    }
     // Enveloppe de l'anneau ORIGINAL de chaque pièce simple (id -> anneau) : à part
     // du payload (la parité exacte avec le payload du worker Python ne doit pas
     // bouger) ; `attachRingHulls` la pose sur `payload.parts` pour le CSV des positions.
@@ -2353,6 +2374,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             })),
         }])),
         payload,
+        ...(openStrip ? { openStrip } : {}),
         seed,
         itemMap,
         ringHulls,

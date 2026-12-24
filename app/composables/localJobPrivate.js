@@ -20,6 +20,9 @@ import { manualSeed } from '../utils/manualLayout'
 import { prepareArcRecord } from './arcImport'
 import {
     normalizeLayouts,
+    layoutTransforms,
+    perClassCountsMatch,
+    verifySourceClearance,
     realSheetDims,
     decorateLiveLayout,
     expandMeta,
@@ -35,7 +38,7 @@ import { dropPositionsUnlessBrowserBuilt } from './finalizeLocal'
 // ne résolvait que par l'auto-import Nuxt (fragile : ReferenceError pile
 // dans le chemin d'annulation hors transform Nuxt). Le reste du pass
 // structurel reste en import dynamique (lazy).
-import { ZONE_CANCELLED } from './structureClient'
+import { ZONE_CANCELLED, rotationAllowed } from './structureClient'
 import { serverRefusalCode } from '~/utils/failureReason'
 import { liveShapeFields, withLiveShapes } from '~~/app/utils/sheetDraw.js'
 import { liveFormatFields } from '~~/app/utils/liveSheetFormats.js'
@@ -198,6 +201,9 @@ export function yieldForPaint(maxMs = 200) {
 }
 
 async function buildGridAlternative(jobSlug, payload, result, { onZone, concurrency, cutSources } = {}) {
+    // The global trial has intentionally dropped the hole plan. A grid
+    // built without it could outrank the verified layout with empty frames.
+    if (payload?.openStripTrial) return null
     if ((result?.problem || payload?.problem) !== 'spp') return null
     const instance = payload?.instance || {}
     const items = instance.items || []
@@ -537,7 +543,7 @@ export async function buildClientPayload(meta) {
         })
         sources[f.slug] = new Uint8Array(record.dxfBytes)
     }
-    const { payload, cutSources, itemMap, ringHulls, placementSheets } = await buildLocalPayload(
+    const { payload, openStrip, cutSources, itemMap, ringHulls, placementSheets } = await buildLocalPayload(
         { files, params: meta.params, profile: meta.localConfig, sources },
         {
             importTemplateGeometry: async (bytes, tolerance) => (await import('./geometryClient')).geoImportFile(bytes, tolerance),
@@ -571,7 +577,7 @@ export async function buildClientPayload(meta) {
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
     const revisions = records.map(r => r.storageRevision)
-    return { payload, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
+    return { payload, openStrip, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -639,6 +645,45 @@ async function runMaxFillJob(jobSlug, payload, { runPool, onLive, walks, concurr
     })
 }
 
+// A strip run may return a partial layout. Check every requested reference
+// and the original contours before giving up the multi-sheet fallback.
+export async function completeStripAlternatives(alternatives, payload, cutSources) {
+    const parts = new Map(payload.parts.map(p => [String(p.id), p]))
+    const requested = new Map(payload.parts.filter(p => p.count > 0).map(p => [String(p.id), p.count]))
+    const accepted = new Map()
+    // As in merge.rs, balance the two remaining strips before breaking
+    // ties by compactness. Use the actual sheet dimensions in both axes.
+    const width = payload.engineConfig.max_strip_width
+    const height = payload.instance.strip_height
+    const extent = alt => {
+        if (alt.bias === 'bottom') return alt.used_height
+        if (alt.bias !== 'balanced') return alt.strip_width
+        return Math.round(Math.abs((height - alt.used_height) - (width - alt.strip_width)) * 1e4) / 1e4
+    }
+    const compare = (a, b) => extent(a) - extent(b) || a.strip_width - b.strip_width || a.used_height - b.used_height
+    for (const alt of [...(alternatives || [])].sort(compare)) {
+        if (accepted.has(alt.bias)) continue
+        const layouts = normalizeLayouts(alt.solution)
+        if (layouts.length !== 1) continue
+        const [layout] = layouts
+        if (layout.placed_items?.some(pi => {
+            const allowed = parts.get(String(pi.item_id))?.rotations
+            return allowed?.length && !rotationAllowed(allowed, pi.transformation?.rotation ?? 0)
+        })) continue
+        const containers = [{
+            bin_width: width, bin_height: height,
+            transforms: layoutTransforms(layout, parts),
+        }]
+        if (!perClassCountsMatch(containers, requested)) continue
+        const verified = await verifySourceClearance(payload.parts, cutSources, containers,
+            payload.requestedSpace, payload.requestedSpace)
+        if (verified) accepted.set(alt.bias, alt)
+    }
+    const directions = payload.engineConfig.biases || [...accepted.keys()]
+    return directions.filter(d => accepted.has(d)).slice(0, payload.engineConfig.n_alternatives)
+        .map((d, rank) => ({ ...accepted.get(d), rank }))
+}
+
 export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap } = {}) {
     const ownerId = currentOrderOwner()
     // §M.3 (audit 2026-08-29, durci 2026-08-31) : fetch SANS timeout — un
@@ -661,6 +706,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // `null` pour tout projet ordinaire — le chemin est alors inchange.
     let sheetcamContext = null
     let localCutSources = null
+    let openStrip = null
     // Slug -> nom affiché du fichier (projet « Cet appareil » seulement).
     let fileNames = null
     let revisions = null
@@ -670,6 +716,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             payload = built.payload
             sources = built.sources
             localCutSources = built.cutSources
+            openStrip = built.openStrip
             itemMap = built.itemMap
             placementSheets = built.placementSheets
             sheetcamContext = built.sheetcam || null
@@ -746,7 +793,6 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
 
     // J-085 : l'instance réduite est réindexée — les frames live du moteur
     // portent les ids réduits, la vue live (itemMap) les ids d'origine.
-    const idMap = payload?.meta?.idMap
     // Tôle importée avec PLUSIEURS formats : une frame du moteur donne le RANG
     // de chaque tôle, pas son format (bpp/mod.rs::layout_event), et l'ordre des
     // rangs n'est pas celui des formats (vu : le moteur ouvre la plus petite
@@ -765,6 +811,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     const liveHandler = !onLive
         ? undefined
         : (evt) => {
+              const idMap = payload?.meta?.idMap
               const remapped = Array.isArray(idMap)
                   ? (evt?.items || []).map((it) => [idMap[it[0]] ?? it[0], ...it.slice(1)])
                   : evt?.items
@@ -807,7 +854,37 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Remplissage maximum : les sens tournent ensemble, une recherche chacun, au plus
     // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
     if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
-    const outcome = payload?.touchingCircleLayouts ? {
+    const poolOptions = { onLive: liveHandler, walks: poolWalks, concurrency: poolConc }
+    let compact = null
+    if (openStrip) {
+        const original = payload
+        const budget = original.engineConfig.time_budget_sec
+        const trial = Math.min(8, Math.floor(budget / 2))
+        payload = {
+            ...original, problem: 'spp', instance: openStrip.instance, meta: null, openStripTrial: true,
+            engineConfig: {
+                ...original.engineConfig, time_budget_sec: trial, two_phase: false,
+                max_strip_width: openStrip.maxWidth, raw_holes: openStrip.rawHoles,
+            },
+        }
+        const start = performance.now()
+        try {
+            const attempt = await runPool(jobSlug, payload, poolOptions)
+            if (attempt.error === 'cancelled') return { ok: false, error: 'cancelled' }
+            if (attempt.ok) {
+                const valid = await completeStripAlternatives(attempt.result.alternatives, payload, localCutSources)
+                if (valid.length) compact = { ...attempt, result: { ...attempt.result, alternatives: valid } }
+            }
+        } catch (error) {
+            console.warn('Single-sheet trial failed', error)
+        }
+        if (pool.isPoolCancelled(jobSlug)) return { ok: false, error: 'cancelled' }
+        if (!compact) {
+            const used = Math.min(trial, Math.ceil((performance.now() - start) / 1000))
+            payload = { ...original, engineConfig: { ...original.engineConfig, time_budget_sec: budget - used } }
+        }
+    }
+    const outcome = compact ?? (payload?.touchingCircleLayouts ? {
         ok: true,
         result: {
             problem: 'bpp',
@@ -815,7 +892,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         },
     } : payload?.maxFill
         ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
-        : await runPool(jobSlug, payload, { onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
+        : await runPool(jobSlug, payload, poolOptions))
     if (!outcome.ok) {
         // J-093 : annulation — le serveur a déjà finalisé + refundé via
         // POST /cancel ; JAMAIS de local-fail ensuite.
