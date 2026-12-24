@@ -44,7 +44,9 @@
         <Footer compact />
         <BuyCreditsDialog v-model:isModalOpen="buyCreditsDialog" />
         <!-- A protected read can detect expiry before the user cache does. -->
-        <VaultUnlock v-if="vaultLocked || vaultUnlockDialog" />
+        <ClientOnly>
+            <VaultUnlock v-if="vaultLocked || vaultUnlockDialog" />
+        </ClientOnly>
     </div>
 </template>
 <script setup>

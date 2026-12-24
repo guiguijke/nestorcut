@@ -79,6 +79,10 @@ describe('Copie locale explicite', () => {
         expect(a.previewSvg).toContain('data:image/svg+xml')
         expect(a.explodedFromSlug).not.toBe('parent')
         expect(b.explodedFromSlug).toBe(a.explodedFromSlug)
+        expect(a.archiveSettings).toMatchObject({ params: args.settings.params, paramsUnit: 'inch' })
+        expect(b.archiveSettings).toEqual(a.archiveSettings)
+        expect(a.archiveSelection).toEqual({ count: 0, rotation: null, ratio: 3, priority: 4 })
+        expect(b.archiveSelection).toMatchObject({ count: 5, rotation: '[90,180]' })
         expect(args.seedProjectSnapshot).toHaveBeenCalledWith('/api/project/device', expect.objectContaining({
             params: args.settings.params, paramsUnit: 'inch',
             countBySlug: { [a.slug]: 0, [b.slug]: 5 },

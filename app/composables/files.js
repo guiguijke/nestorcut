@@ -244,6 +244,7 @@ function createFilesState() {
         // plus LENTE gagnait et collait les fichiers/params d'un AUTRE projet sur
         // l'URL courante. On ne retient que la réponse de la dernière demande.
         lastProjectRequest: null,
+        projectReadRevision: 0,
         vaultBlockedPath: null,
         isSvgLoaded: computed(
             () =>
@@ -457,19 +458,34 @@ function scheduleFilesRefresh(path) {
     }
 }
 
+// Leaving for a non-project page starts no new read. Invalidate the
+// outstanding one there too, without cancelling a newer project's read.
+function leaveProject(path) {
+    const state = filesState()
+    if (state.lastProjectRequest !== path) return
+    state.projectReadRevision++
+    state.vaultBlockedPath = null
+    clearTimeout(updateTimer)
+    updateTimer = null
+}
+
 async function getProject(path, fetchOpts = {}) {
     // Resolve the request's state (and, on the server, its nuxtApp) BEFORE
     // the first await: the Nuxt context is only guaranteed synchronously.
     const state = filesState()
     const nuxtApp = import.meta.client ? null : tryUseNuxtApp()
     state.lastProjectRequest = path
+    // Two requests can target the same archive on either side of an unlock.
+    // A late 403 must never reopen the prompt after a successful retry.
+    const revision = ++state.projectReadRevision
+    const current = () => revision === state.projectReadRevision && path === state.lastProjectRequest
     state.vaultBlockedPath = null
     try {
         // SSR: the caller (page setup) passes useRequestHeaders(['cookie'])
         // — useApiFetch() inside this store action has no Nuxt context
         // (watch/async) and 401'd → navigateTo('/home') on F5.
         const data = await $fetch(path, fetchOpts)
-        if (path !== state.lastProjectRequest) return
+        if (!current()) return
         if (import.meta.client && data.local && data.isDemo && data.slug === DEMO_PROJECT_SLUG) {
             // Read only the packaged drawings. A stale/extra IndexedDB row
             // must never become part of a quota-exempt calculation.
@@ -478,11 +494,11 @@ async function getProject(path, fetchOpts = {}) {
             try {
                 files = await browserDemoUiFiles()
             } catch (error) {
-                if (path !== state.lastProjectRequest) return
+                if (!current()) return
                 console.error('Error loading demo files:', error)
                 files = []
             }
-            if (path !== state.lastProjectRequest) return
+            if (!current()) return
             state.projectLocal = true
             state.projectDemo = true
             setProjectFiles(files, path, state)
@@ -507,8 +523,8 @@ async function getProject(path, fetchOpts = {}) {
             const { localRecordToUiFile } = await import('./localImport')
             const { titleFromFileName } = await import('../utils/projectTitle')
             const records = await listLocalFiles(data.slug)
-            if (path !== state.lastProjectRequest) return
-            setProjectFiles(records.map(localRecordToUiFile), path, state)
+            if (!current()) return
+            setProjectFiles(records.map(localRecordToUiFile), path, state, records)
             // Display name, IndexedDB only — never PATCH. Lot J11-a (A1) :
             // un projet issu d'un `.job` porte le NOM DU FICHIER `.job`
             // (c'est ce que l'atelier reconnaît), pas celui d'une fiche
@@ -521,9 +537,12 @@ async function getProject(path, fetchOpts = {}) {
             setProjectFiles(data.files, path, state)
         }
     } catch (error) {
-        if (path !== state.lastProjectRequest) return
+        if (!current()) return
         const onError = () => {
             if (error?.data?.statusMessage === 'vault_locked') {
+                // The immediate SSR read may finish after layout rendering.
+                // Only the browser's own read can open its teleported dialog.
+                if (import.meta.server) return
                 state.vaultBlockedPath = path
                 const vaultUnlockDialog = useVaultUnlockDialog();
                 vaultUnlockDialog.value = true;
@@ -543,7 +562,7 @@ async function getProject(path, fetchOpts = {}) {
 function setProjectName(name, state = filesState()) {
     state.projectName = name
 }
-function setProjectFiles(files, path, state = filesState()) {
+function setProjectFiles(files, path, state = filesState(), localRecords = null) {
     // Cloisonnement (QA 2026-08-30) : en QUITTANT un projet on snapshotte
     // ses réglages ; en ARRIVANT sur un autre, on restaure SON snapshot —
     // ou les défauts d'usine (plus de fuite des params d'un projet à
@@ -561,7 +580,7 @@ function setProjectFiles(files, path, state = filesState()) {
     const keepCurated = pending != null && path === pending
     const strayCurated = pending != null && !keepCurated
     const snap = ((!sameProject || strayCurated) && path != null)
-        ? projectSnapshots.get(path)
+        ? projectSnapshots.get(path) ?? localRecords?.find(r => r.archiveSettings)?.archiveSettings
         : null
     const countBySlug = new Map(
         sameProject
@@ -581,6 +600,17 @@ function setProjectFiles(files, path, state = filesState()) {
     const priorityBySlug = sameProject
         ? ratioMapOf(state.projectFiles).priorityBySlug
         : snap?.priorityBySlug
+    // Only archive copies have initial selections in IndexedDB. A draft
+    // in the current tab takes precedence, including explicit zero counts.
+    const defaults = !sameProject && !projectSnapshots.has(path) && localRecords
+    const priorities = { ...priorityBySlug }
+    if (defaults) for (const { slug, archiveSelection: selection } of defaults) {
+        if (!selection) continue
+        countBySlug.set(slug, selection.count)
+        rotationBySlug.set(slug, selection.rotation)
+        if (selection.ratio != null) ratioBySlug.set(slug, selection.ratio)
+        if (selection.priority != null) priorities[slug] = selection.priority
+    }
     state.projectFiles = files.map((file) => ({
         ...file,
         // Demo files carry their suggested quantity from the seed; anything
@@ -589,8 +619,8 @@ function setProjectFiles(files, path, state = filesState()) {
         count: countBySlug.has(file.slug) ? countBySlug.get(file.slug) : (file.demoQuantity ?? 1),
         rotation: rotationBySlug.has(file.slug) ? rotationBySlug.get(file.slug) : null,
         ratio: ratioBySlug.has(file.slug) ? ratioBySlug.get(file.slug) : null,
-        ...(ratioBySlug.has(file.slug) && priorityBySlug?.[file.slug] != null
-            ? { maxFillPriority: priorityBySlug[file.slug] } : {}),
+        ...(ratioBySlug.has(file.slug) && priorities[file.slug] != null
+            ? { maxFillPriority: priorities[file.slug] } : {}),
     }))
     state.projectSlug = path ?? null
     if (!sameProject) {
@@ -788,7 +818,7 @@ async function explodeFiche(file) {
     if (serverProjectLocked(state)) return
     state.localImportError = ''
     state.localImportErrorParams = {}
-    const parentCount = Number(file.count) || 1
+    const parentCount = Number(file.count ?? 1)
     const parentRatio = file.ratio ?? null
     const parentRotation = file.rotation ?? null
     const parentSlug = file.slug
@@ -1915,6 +1945,7 @@ export const filesStore = readonly({
         updateMaxFillPriority,
         updateRotation,
         getProject,
+        leaveProject,
         increment,
         decrement,
         addFiles,

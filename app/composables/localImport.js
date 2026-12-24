@@ -682,6 +682,15 @@ async function storeFiche(...args) {
     return saveLocalFile(record)
 }
 
+// Réglages initiaux de la copie locale, relus après fermeture de l'onglet.
+// Ils restent dans IndexedDB et ne font pas partie du dessin exporté.
+function archiveDefaults(record) {
+    return {
+        ...(record.archiveSettings ? { archiveSettings: record.archiveSettings } : {}),
+        ...(record.archiveSelection ? { archiveSelection: record.archiveSelection } : {}),
+    }
+}
+
 /**
  * Lot E4-b — applique une échelle à une fiche locale, EN PLACE : même slug,
  * même nom, même rang (`addedAt`), même provenance. La chaîne E1 : DXF
@@ -739,6 +748,7 @@ export async function scaleLocalFiche(record, options = {}) {
         addedAt: record.addedAt,
         appliedScale: factor,
         fields: {
+            ...archiveDefaults(record),
             importScale: cumulative,
             importScaleApplied: true,
             // Les octets d'origine ne se gardent qu'UNE fois : à la première
@@ -792,6 +802,7 @@ export async function resetLocalFicheScale(record) {
         // Pas d'appliedScale : le constat d'échelle disparaît, comme avant
         // la première application.
         fields: {
+            ...archiveDefaults(record),
             ...(record.explodedFrom ? {
                 explodedFrom: record.explodedFrom,
                 explodedIndex: record.explodedIndex,
@@ -829,6 +840,7 @@ export async function explodeLocalFiche(record) {
     const { replaceLocalFileWithParts } = await import('./localFilesStore')
 
     const inherited = {
+        ...archiveDefaults(record),
         ...(record.importScaleApplied ? {
             importScale: record.importScale,
             importScaleApplied: true,

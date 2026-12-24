@@ -33,7 +33,7 @@
         <NuxtLink
             v-else
             :to="`/project/${project.slug}`"
-            @click="getProject(API_ROUTES.PROJECT(project.slug))"
+            @click="refreshCurrentProject"
             class="project__label"
         >
             <span class="project__name">{{ projectName }}</span>
@@ -141,8 +141,12 @@ const route = useRoute()
 const now = ref(new Date())
 const { t } = useLocale()
 
-const { actions } = filesStore;
-const { getProject } = actions;
+// The project page already reads each new route. Only a click on the
+// current project needs a refresh (e.g. after dismissing the key dialog).
+function refreshCurrentProject(event) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return
+    if (route.params.slug === project.slug) return filesStore.actions.getProject(API_ROUTES.PROJECT(project.slug))
+}
 
 const projectClasses = computed(() => ({
     'project--active': unref(project).slug === route.params.slug,

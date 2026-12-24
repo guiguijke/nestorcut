@@ -245,7 +245,7 @@
                                 <th role="columnheader" class="report__col-area">{{ t('report.sheet.used') }}</th>
                                 <th role="columnheader" class="report__col-area">{{ t('report.sheet.free') }}</th>
                                 <th role="columnheader">{{ t('report.sheet.density') }}</th>
-                                <th v-if="showOffcutCol" role="columnheader">{{ t('report.sheet.offcut') }}</th>
+                                <th v-if="showOffcutCol" role="columnheader" class="report__offcut-heading">{{ t('report.sheet.offcut') }}</th>
                             </tr>
                         </thead>
                         <tbody role="rowgroup">
@@ -278,7 +278,8 @@
                                     <span v-if="fmtAreaStacked(s.freeAreaMm2).sub" class="report__area-sub">{{ fmtAreaStacked(s.freeAreaMm2).sub }}</span>
                                 </td>
                                 <td role="cell" :data-label="t('report.sheet.density')">{{ s.densityPct != null ? fmtPercent(s.densityPct) : '—' }}</td>
-                                <td v-if="showOffcutCol" role="cell" class="report__cell-offcut" :data-label="t('report.sheet.offcut')">
+                                <td v-if="showOffcutCol" role="cell" class="report__cell-offcut" data-testid="report-row-offcut">
+                                    <span class="report__offcut-label" aria-hidden="true">{{ t('report.sheet.offcut') }}</span>
                                     <template v-if="s.offcut">
                                         <span class="report__dims">{{ sheetDims(s.offcut.widthMm, s.offcut.heightMm) }}</span>
                                         <span
@@ -1036,18 +1037,16 @@ defineExpose({ reportEl })
         color: var(--label-tertiary);
     }
 
-    /* U3 passe 3 : le tableau s'adapte a la LARGEUR DU VOLET (requete de
-       conteneur), pas a celle de la fenetre. Sous 1200 px de volet il
-       tombe a cinq colonnes — #, Tole, Pieces, Densite, Chute — et
-       « Utilise » / « Libre » passent en ligne secondaire sous le format :
-       rien n'est rogne et il n'y a pas de defilement horizontal cache. */
+    /* Les points de rupture suivent l'espace disponible dans le rapport,
+       après retrait des marges et de la barre de défilement du volet. */
     &__table-wrap {
         container-type: inline-size;
         overflow-x: auto;
         margin-bottom: 8px;
     }
 
-    &__col-area {
+    &__col-area,
+    &__offcut-label {
         display: none;
     }
 
@@ -1122,8 +1121,79 @@ defineExpose({ reportEl })
         }
     }
 
-    &__dims {
-        white-space: nowrap;
+    &__dims,
+    &__badge--block {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+    }
+
+    &__offcut-label {
+        font-weight: 600;
+        color: var(--label-secondary);
+    }
+
+    /* Sur portable, deux formats de tôle côte à côte peuvent dépasser
+       les 350 px du volet. Garder les quatre premières colonnes alignées
+       et placer la chute sur une seule rangée sous la tôle correspondante. */
+    @media (min-width: 768px) {
+        @container (max-width: 36rem) {
+            .report__table {
+                display: block;
+                white-space: normal;
+                overflow-wrap: anywhere;
+
+                thead, tbody {
+                    display: block;
+                }
+
+                tr {
+                    display: grid;
+                    grid-template-columns: 3ch minmax(0, 1fr) 6ch 9ch;
+                    column-gap: 4px;
+                }
+
+                th, td {
+                    padding: 4px 0;
+                }
+
+                // L'en-tête reste associé à la cellule pour les lecteurs d'écran.
+                .report__offcut-heading {
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    padding: 0;
+                    overflow: hidden;
+                    clip-path: inset(50%);
+                }
+
+                tbody tr:not(:last-child) {
+                    border-bottom: 1px solid var(--separator-secondary);
+                    td { border-bottom: 0; }
+                }
+
+                .report__cell-sheet {
+                    min-width: 0;
+                }
+
+                .report__cell-offcut {
+                    grid-column: 1 / -1;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: baseline;
+                    gap: 2px 8px;
+                    padding-top: 0;
+                    text-align: left;
+                }
+
+                .report__offcut-label {
+                    display: inline;
+                }
+
+                .report__badge--block {
+                    margin-top: 0;
+                }
+            }
+        }
     }
 
     /* Téléphone seulement : le tableau devient une pile de mini-cartes, une par
@@ -1173,7 +1243,7 @@ defineExpose({ reportEl })
                     padding: 2px 0;
                     text-align: right;
 
-                    &::before {
+                    &:not(.report__cell-offcut)::before {
                         content: attr(data-label);
                         flex-shrink: 0;
                         font-weight: 600;
@@ -1195,6 +1265,10 @@ defineExpose({ reportEl })
             .report__sheet-sub {
                 flex: 1 1 100%;
                 text-align: right;
+            }
+
+            .report__offcut-label {
+                display: inline;
             }
 
             .report__badge--block {

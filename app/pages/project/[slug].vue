@@ -1249,8 +1249,9 @@ watch(useVaultUnlockRevision(), () => {
 })
 // [slug].vue is reused across projects: load THIS slug on every change
 // (home → new local project after visiting the demo used to keep marine files).
-watch(pageSlug, async (s, prev) => {
+watch(pageSlug, async (s, prev, onCleanup) => {
     if (!s) return
+    if (import.meta.client) onCleanup(() => actions.leaveProject(API_ROUTES.PROJECT(s)))
     if (prev && prev !== s) {
         localModeCtl.stopTimer()
         localComputeRunning.value = false

@@ -129,7 +129,20 @@ export async function openProjectFile(file, { seedProjectSnapshot, copyFrom, isC
         const { saveLocalFile } = await import('./localFilesStore')
         const { saveSheet } = await import('./localSheetsStore')
         for (const record of out.sheetRecords) await saveSheet({ ...record, projectSlug: data.slug })
-        for (const record of out.fileRecords) await saveLocalFile({ ...record, projectSlug: data.slug })
+        for (const record of out.fileRecords) {
+            if (copyFrom) {
+                // A fresh tab has no session snapshot. Store the original
+                // selections and sheet settings with each drawing so removal
+                // of any one drawing cannot reset the others.
+                const { v, params, paramsUnit, countBySlug, rotationBySlug, ratioBySlug, priorityBySlug } = out.snapshot
+                record.archiveSelection = {
+                    count: countBySlug[record.slug], rotation: rotationBySlug[record.slug],
+                    ratio: ratioBySlug?.[record.slug], priority: priorityBySlug?.[record.slug],
+                }
+                record.archiveSettings = { v, params, paramsUnit }
+            }
+            await saveLocalFile({ ...record, projectSlug: data.slug })
+        }
         seedProjectSnapshot(API_ROUTES.PROJECT(data.slug), out.snapshot)
     } catch (err) {
         // Retour arrière : le projet serveur, puis ce que le navigateur a reçu.

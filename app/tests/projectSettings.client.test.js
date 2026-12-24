@@ -68,6 +68,64 @@ it('retains the path of a locked read only until retry or project switch', async
     expect(store.getters.projectFiles[0].slug).toBe('other-f')
 })
 
+it('ignores a late locked response for a project that has already reopened', async () => {
+    await setup()
+    const dialog = ref(false)
+    vi.stubGlobal('useVaultUnlockDialog', () => dialog)
+    let deny
+    globalThis.$fetch.mockImplementationOnce(() => new Promise((resolve, reject) => { deny = reject }))
+    const old = open('vault')
+    await open('vault')
+    deny({ data: { statusMessage: 'vault_locked' } })
+    await old
+    expect(dialog.value).toBe(false)
+    expect(store.getters.vaultBlockedPath).toBeNull()
+    expect(store.getters.projectFiles[0].slug).toBe('vault-f')
+})
+
+it('ignores a locked response after returning home, without cancelling a later project', async () => {
+    await setup()
+    const dialog = ref(false)
+    vi.stubGlobal('useVaultUnlockDialog', () => dialog)
+    let deny
+    globalThis.$fetch.mockImplementationOnce(() => new Promise((resolve, reject) => { deny = reject }))
+    const pending = open('vault')
+    store.actions.leaveProject(API_ROUTES.PROJECT('vault'))
+    deny({ data: { statusMessage: 'vault_locked' } })
+    await pending
+    expect(dialog.value).toBe(false)
+    expect(store.getters.vaultBlockedPath).toBeNull()
+    const next = open('next')
+    store.actions.leaveProject(API_ROUTES.PROJECT('vault'))
+    await next
+    expect(store.getters.projectFiles[0].slug).toBe('next-f')
+})
+
+it('restores a local archive copy in a fresh tab, then respects edits in that tab', async () => {
+    const records = [
+        { slug: 'first', projectSlug: 'copy', archiveSelection: { count: 0, rotation: null, ratio: 3, priority: 4 },
+            archiveSettings: { paramsUnit: 'mm', v: 2, params: { sheets: [{ width: '410', height: '620', count: '2' }] } } },
+        { slug: 'second', projectSlug: 'copy', archiveSelection: { count: 7, rotation: '[90,180]' } },
+    ]
+    await setup(() => {
+        vi.doMock('~/composables/localFilesStore', () => ({ listLocalFiles: async () => records }))
+        vi.doMock('~/composables/localImport', () => ({ localRecordToUiFile: r => file(r.slug) }))
+    })
+    const copy = () => {
+        globalThis.$fetch.mockResolvedValueOnce({ slug: 'copy', local: true })
+        return open('copy')
+    }
+    await copy()
+    expect(store.getters.projectFiles).toMatchObject([
+        { count: 0, ratio: 3, maxFillPriority: 4 }, { count: 7, rotation: '[90,180]' },
+    ])
+    expect(sheetsOf()).toEqual([['410', '620', '2']])
+    store.actions.updateCount(12, 1)
+    await open('other')
+    await copy()
+    expect(Number(store.getters.projectFiles[1].count)).toBe(12)
+})
+
 it('browser-only keeps existing projects readable without sending files or requesting a calculation', async () => {
     await setup()
     vi.stubGlobal('useRuntimeConfig', () => ({ public: { browserOnly: 'true' } }))

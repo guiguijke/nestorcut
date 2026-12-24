@@ -230,6 +230,40 @@ describe('E4-c — explodeLocalFiche : N fiches NORMALES, le parent disparaît',
         }))
     })
 
+    it.each([0, 7])('copie rouverte après échelle, retour et éclatement, quantité %i par pièce', async (count) => {
+        const defaults = {
+            archiveSettings: { v: 2, paramsUnit: 'mm', params: { sheets: [{ width: '410', height: '620', count: '2' }] } },
+            archiveSelection: { count, rotation: '[90,180]', ratio: 3, priority: 2 },
+        }
+        const reopen = () => structuredClone(state.saved.at(-1))
+        await scaleLocalFiche({ ...FICHE, ...defaults }, { scale: 0.5 })
+        expect(reopen()).toMatchObject({ slug: FICHE.slug, ...defaults })
+        await resetLocalFicheScale(reopen())
+        expect(reopen()).toMatchObject({ slug: FICHE.slug, ...defaults })
+        const restored = reopen()
+        state.saved = []
+        await explodeLocalFiche(restored)
+        const children = structuredClone(state.saved)
+        expect(children).toHaveLength(3)
+        expect(state.deleted).toEqual([FICHE.slug])
+        for (const child of children) {
+            expect(child.slug).not.toBe(FICHE.slug)
+            expect(child).toMatchObject(defaults)
+        }
+    })
+
+    it('ne crée pas de réglages d’archive sur un dépôt ordinaire', async () => {
+        const [record] = await importLocalFiles(fakeFile('plaque.dxf'), 'p1')
+        const scaled = await scaleLocalFiche(record, { scale: 0.5 })
+        const restored = await resetLocalFicheScale(scaled)
+        await explodeLocalFiche(restored)
+        expect(state.saved).toHaveLength(6)
+        for (const saved of state.saved) {
+            expect(saved).not.toHaveProperty('archiveSelection')
+            expect(saved).not.toHaveProperty('archiveSettings')
+        }
+    })
+
     it('une fiche par pièce, « nom (k/N) », au RANG du parent, ordre des pièces', async () => {
         const out = await explodeLocalFiche(FICHE)
         expect(out).toHaveLength(3)
