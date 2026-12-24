@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.44
+
+*FR*
+
+- Dans le rapport, repérez les deux contours les plus proches et vérifiez séparément le jeu entre les pièces et la distance au bord de la tôle.
+- Pour les lots de pièces percées, NestorCut essaie de loger les petites pièces dans les ouvertures avant de passer à une deuxième tôle.
+- Déverrouillez vos archives et retrouvez les quantités et réglages de vos copies. Sur petit écran, la chute disponible est plus lisible.
+- Le navigateur libère plus tôt la mémoire des recherches terminées, notamment sur les postes qui en lancent peu à la fois.
+
+*EN*
+
+- Find the two closest contours in the report and check the gap between parts separately from the distance to the sheet edge.
+- For batches of parts with holes, NestorCut tries to fit smaller parts into the openings before starting a second sheet.
+- Unlock your archives and recover the quantities and settings saved with your copies. Offcut dimensions are easier to read on small screens.
+- The browser frees memory from completed searches sooner, especially on computers that run only a few searches at a time.
+
+*PT*
+
+- Localize os dois contornos mais próximos no relatório e verifique em separado a folga entre peças e a distância à borda da chapa.
+- Nos lotes de peças com furos, o NestorCut tenta encaixar as peças pequenas nas aberturas antes de passar a uma segunda chapa.
+- Desbloqueie os seus arquivos e recupere as quantidades e definições das suas cópias. As dimensões da sobra são mais legíveis em ecrãs pequenos.
+- O navegador liberta mais cedo a memória das pesquisas concluídas, sobretudo em computadores que executam poucas pesquisas em simultâneo.
+
+*IT*
+
+- Individua nel rapporto i due contorni più vicini e verifica separatamente la distanza tra i pezzi e quella dal bordo della lamiera.
+- Per i lotti di pezzi forati, NestorCut prova a inserire i pezzi piccoli nelle aperture prima di passare a una seconda lamiera.
+- Sblocca gli archivi e ritrova le quantità e le impostazioni delle copie. Le dimensioni dello sfrido sono più leggibili sugli schermi piccoli.
+- Il browser libera prima la memoria delle ricerche concluse, soprattutto sui computer che eseguono poche ricerche alla volta.
+
+*DE*
+
+- Finden Sie im Bericht die beiden nächstgelegenen Konturen und prüfen Sie den Teileabstand und den Abstand zum Blechrand getrennt.
+- Bei Teilen mit Ausschnitten versucht NestorCut, kleinere Teile in den Öffnungen unterzubringen, bevor ein zweites Blech verwendet wird.
+- Entsperren Sie Ihre Archive und rufen Sie die Stückzahlen und Einstellungen Ihrer Kopien ab. Auf kleinen Bildschirmen sind die Restmaße besser lesbar.
+- Der Browser gibt den Speicher abgeschlossener Suchläufe früher frei, besonders auf Rechnern mit wenigen gleichzeitigen Suchläufen.
+
+*ES*
+
+- Localiza en el informe los dos contornos más próximos y comprueba por separado la separación entre piezas y la distancia al borde de la chapa.
+- En lotes de piezas perforadas, NestorCut intenta colocar las piezas pequeñas en los huecos antes de pasar a una segunda chapa.
+- Desbloquea tus archivos y recupera las cantidades y ajustes de tus copias. Las dimensiones del retal se leen mejor en pantallas pequeñas.
+- El navegador libera antes la memoria de las búsquedas finalizadas, sobre todo en equipos que ejecutan pocas búsquedas a la vez.
+
 ## V0.9.43
 
 *FR*
