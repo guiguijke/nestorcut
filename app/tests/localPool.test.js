@@ -408,6 +408,57 @@ describe('runPool walks=4 (pool + merge moteur)', () => {
         expect(liveAtFirst[0]).toBe(1)
         expect(MockWorker.instances).toHaveLength(3)
     })
+
+    it('releases finished engines while keeping all eight solutions and two merge targets', async () => {
+        const mergeCalls = []
+        const respond = respondAllOk({ mergeCalls })
+        let peak = 0
+        let standby = 0
+        MockWorker.respond = (worker, msg) => {
+            const alive = MockWorker.instances.filter(w => !w.terminated).length
+            peak = Math.max(peak, alive)
+            if (msg.op === 'merge') standby = alive
+            respond(worker, msg)
+        }
+        const out = await runPool('limited', makePayload({ walks: 8 }), { concurrency: 2 })
+        expect(out.ok).toBe(true)
+        expect(mergeCalls[0].msg.merge.runs.map(r => r.seed)).toEqual(Array.from({ length: 8 }, (_, w) => runSeed(w)))
+        expect(peak).toBeLessThanOrEqual(4)
+        expect(standby).toBe(2)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+    })
+
+    it('releases every completed open-strip engine and returns all walks without merging', async () => {
+        const mergeCalls = []
+        const respond = respondAllOk({ mergeCalls })
+        let peak = 0
+        MockWorker.respond = (worker, msg) => {
+            peak = Math.max(peak, MockWorker.instances.filter(w => !w.terminated).length)
+            respond(worker, msg)
+        }
+        const payload = { ...makePayload({ walks: 8 }), openStripTrial: true }
+        const out = await runPool('strip', payload, { concurrency: 2 })
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(r => r.seed)).toEqual(Array.from({ length: 8 }, (_, w) => runSeed(w)))
+        expect(mergeCalls).toHaveLength(0)
+        expect(peak).toBeLessThanOrEqual(2)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+    })
+
+    it('starts the next queued walk when a worker cannot be constructed', async () => {
+        let attempts = 0
+        vi.stubGlobal('Worker', class extends MockWorker {
+            constructor(...args) {
+                if (++attempts === 1) throw new Error('resource unavailable')
+                super(...args)
+            }
+        })
+        MockWorker.respond = respondAllOk()
+        const result = runPool('limited-spawn', makePayload({ walks: 3 }), { concurrency: 1 })
+        expect(attempts).toBe(2)
+        expect((await result).ok).toBe(true)
+        expect(attempts).toBe(3)
+    })
 })
 
 // ---------------------------------------------------------------------------

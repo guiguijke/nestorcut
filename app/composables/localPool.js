@@ -6,7 +6,8 @@ import { prepareOfflineReport } from './reportTemplate'
  * JAMAIS navigator.hardwareConcurrency : même job + même taille de pool ⇒
  * même résultat ; un appareil plus lent est juste plus lent, pas différent.
  * Chaque walk tourne dans SON worker neuf (1 instance wasm par worker,
- * ~36 Mo, aucun SharedArrayBuffer — workers terminables à l'annulation) ;
+ * ~36 Mo, aucun SharedArrayBuffer — workers terminables à l'annulation).
+ * Une fois les résultats reçus, seules les cibles de fusion restent en vie.
  * la fusion des alternatives est déléguée au moteur wasm lui-même (export
  * `merge_alternatives`, op 'merge' du worker) — AUCUNE logique de rang
  * n'est réimplémentée en JS.
@@ -533,7 +534,9 @@ function pumpQueue(jobSlug, pool, payload, masterSeed) {
     while (room > 0 && pool.nextWalk < n) {
         const w = pool.nextWalk++
         startWalk(jobSlug, pool, payload, masterSeed, w)
-        room -= 1
+        // A synchronous construction failure produced no worker and
+        // therefore no future message to restart the queue.
+        if (!pool.slots[w].outcome) room -= 1
     }
 }
 
@@ -824,12 +827,18 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
     if (data.id) return
     // Règlement du solve de ce walk : { ok, result|error, memory }.
     slot.outcome = data
-    if (!data.ok) {
+    // postMessage already copied the complete result out of WASM. Keep
+    // only a merge worker and a replacement, not every finished engine
+    // across all waves. The open strip trial never sends a merge.
+    const standby = pool.slots.filter(s => s !== slot && s.outcome?.ok && !s.dead && s.worker)
+    if (!data.ok || payload.openStripTrial || standby.length >= MERGE_MAX_ATTEMPTS) {
+        slot.dead = true
         try {
             slot.worker?.terminate()
         } catch {
             // déjà mort
         }
+        slot.worker = null
     }
     pumpQueue(jobSlug, pool, payload, masterSeed ?? String(payload?.engineConfig?.prng_seed ?? '0'))
     checkAllSettled(jobSlug, pool, payload)
@@ -914,7 +923,7 @@ function postMerge(jobSlug, pool, payload) {
     if (pool.mergeTarget && !pool.mergeTarget.dead) return
     const survivors = pool.slots.filter((s) => s.outcome?.ok)
     const alive = survivors.filter((s) => !s.dead && s.worker)
-    if (!alive.length || pool.mergeAttempts >= MERGE_MAX_ATTEMPTS) {
+    if ((!alive.length && !payload.openStripTrial) || pool.mergeAttempts >= MERGE_MAX_ATTEMPTS) {
         // Plus personne (ou plus de tentatives) pour merger : on livre le
         // MEILLEUR walk complet (lot A ; sinon le premier survivant) — une
         // alternative au lieu de la fusion, dégradé mais le job TERMINE (le

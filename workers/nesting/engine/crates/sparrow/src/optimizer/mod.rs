@@ -311,6 +311,74 @@ mod tests {
     }
 
     #[test]
+    fn lbf_bound_preserves_ties_and_rejects_strictly_worse_positions() {
+        use crate::eval::lbf_evaluator::LBFEvaluator;
+        use crate::eval::sample_eval::{SampleEval, SampleEvaluator};
+        use jagua_rs::geometry::DTransformation;
+
+        let instance = series_with_angles(true);
+        let mut prob = SPProblem::new(instance.clone()).unwrap();
+        prob.change_strip_width(200.).unwrap();
+        let mut eval = LBFEvaluator::new(prob.layout(), instance.item(1));
+        for i in 0..24 {
+            let dt = DTransformation::new(i as f32 * 0.175, (60., 50.));
+            let exact = eval.evaluate_sample(dt, None);
+            let SampleEval::Clear { loss } = exact else { panic!("clear position expected") };
+            // Includes rotations beyond the cache capacity. Coordinate descent
+            // may move to an approximately tied sample in either direction.
+            let near = SampleEval::Clear { loss: loss.next_down() };
+            assert_eq!(eval.evaluate_sample(dt, Some(near)), exact);
+        }
+        let worse = DTransformation::new(0., (120., 50.));
+        let best = eval.evaluate_sample(DTransformation::new(0., (60., 50.)), None);
+        assert!(matches!(eval.evaluate_sample(worse, None), SampleEval::Clear { .. }));
+        assert_eq!(eval.evaluate_sample(worse, Some(best)), SampleEval::Invalid);
+    }
+
+    #[test]
+    fn lbf_bound_keeps_the_same_placements_evaluation_counts_and_random_stream() {
+        use crate::eval::lbf_evaluator::LBFEvaluator;
+        use crate::eval::sample_eval::{SampleEval, SampleEvaluator};
+        use crate::sample::search::search_placement;
+        use jagua_rs::geometry::DTransformation;
+        use jagua_rs::probs::spp::entities::SPPlacement;
+
+        struct Full<'a>(LBFEvaluator<'a>);
+        impl SampleEvaluator for Full<'_> {
+            fn evaluate_sample(&mut self, dt: DTransformation, _: Option<SampleEval>) -> SampleEval {
+                self.0.evaluate_sample(dt, None)
+            }
+            fn n_evals(&self) -> usize {
+                self.0.n_evals()
+            }
+        }
+
+        for continuous in [false, true] {
+            let instance = series_with_angles(continuous);
+            for seed in [42, 139, 357] {
+                let mut prob = SPProblem::new(instance.clone()).unwrap();
+                prob.change_strip_width(200.).unwrap();
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+                for item_idx in [0, 1, 0] {
+                    let item = instance.item(item_idx);
+                    let layout = prob.layout();
+                    let mut reference = rng.clone();
+                    let expected = search_placement(
+                        layout, item, None, Full(LBFEvaluator::new(layout, item)), LBF_SAMPLE_CONFIG, &mut reference,
+                    );
+                    let actual = search_placement(
+                        layout, item, None, LBFEvaluator::new(layout, item), LBF_SAMPLE_CONFIG, &mut rng,
+                    );
+                    assert_eq!(actual, expected);
+                    assert_eq!(rng.clone().next_u64(), reference.next_u64());
+                    let (d_transf, _) = actual.0.unwrap();
+                    prob.place_item(SPPlacement { item_idx, d_transf });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn edge_starts_fit_repeated_bars_without_uniform_draws() {
         let input = serde_json::from_value(serde_json::json!({
             "name": "slats", "strip_height": 100,
