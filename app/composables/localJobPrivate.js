@@ -33,6 +33,7 @@ import {
 } from './localBridge'
 import { assembleBrowserArtifactsOffThread } from './finalizeClient'
 import { dropPositionsUnlessBrowserBuilt } from './finalizeLocal'
+import { canTryDirectSeries } from './repackPlan'
 // Import STATIQUE (audit 2026-08-31 §R-i) : la sentinelle d'annulation des
 // zones est comparée dans runLocalJobPrivate — référencée sans import, elle
 // ne résolvait que par l'auto-import Nuxt (fragile : ReferenceError pile
@@ -858,11 +859,55 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
     if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
     const poolOptions = { onLive: liveHandler, walks: poolWalks, concurrency: poolConc }
+    // Une seule lecture de l'historique, même après une tentative directe.
+    // Les poses précédentes ne font partie ni du payload ni de sa graine.
+    let previous = null
+    let resume = null
+    let historyRead = false
+    const finalPayload = () => localCutSources ? { ...payload, cutSources: localCutSources } : payload
+    const assemble = async (result, requested, fallbacks) => {
+        if (!historyRead && ownerId && projectSlug && fetched?.mode === 'client-built') {
+            historyRead = true
+            try {
+                previous = await previousOrderResult({ projectSlug, jobSlug, ownerId })
+                resume = previousPlan(previous, payload, revisions, orderCompatibilityKey(fetched))
+            } catch { /* historique local indisponible : conserver le calcul libre */ }
+        }
+        return assembleBrowserArtifactsOffThread({
+            result, payload: finalPayload(), sources, jobSlug,
+            ...(resume ? { resume } : {}),
+            withPositions: fetched?.mode === 'client-built',
+            // §17.2 : état avant post-pass pour le harnais, hors graine.
+            qa: { dumpPrePostPass: typeof window !== 'undefined' && window.__QA_DUMP_PRE_POSTPASS === true },
+        }, { fallbacks, requested, isCancelled })
+    }
     // Stock serré : le worker de finalisation cherche le motif et contrôle
     // ses coupes en une passe, sans envoyer une commande refusée au solveur.
     let compact = pendingCapacity
         ? { ok: true, result: { problem: 'bpp', alternatives: [], capacityTrial: true } }
         : null
+    // Stock suffisant : seul un plan complet, contrôlé et déjà exporté peut
+    // remplacer le pool. À défaut, le solveur garde son budget intégral.
+    let directPlan = null
+    if (!pendingCapacity && !openStrip && fetched?.mode === 'client-built'
+        && typeof Worker !== 'undefined' && canTryDirectSeries(finalPayload())) {
+        try {
+            const candidate = await assemble({ problem: 'bpp', alternatives: [], directSeries: true }, requestedTotal)
+            if (candidate.cancelled) return { ok: false, error: 'cancelled' }
+            if (!candidate.cutExportError && !candidate.allAlternativesInvalid
+                && candidate.placed === requestedTotal && candidate.liveLayout?.items?.length === requestedTotal
+                && candidate.alternatives?.length === 1 && candidate.result?.alternatives?.length === 1
+                && candidate.alternatives[0].strategy === payload.engineConfig.biases[0]
+                && candidate.alternatives[0].report?.cutClearance?.status === 'measured') {
+                directPlan = candidate
+                compact = { ok: true, result: candidate.result }
+                liveWalks = 1
+            }
+        } catch (error) {
+            console.warn('[local] direct series failed', error)
+        }
+        if (isCancelled?.() || pool.isPoolCancelled(jobSlug)) return { ok: false, error: 'cancelled' }
+    }
     if (openStrip) {
         const original = payload
         const budget = original.engineConfig.time_budget_sec
@@ -973,7 +1018,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     if (typeof performance !== 'undefined') {
         try { globalThis.__solveDoneAt = performance.now() } catch { /* */ }
     }
-    if (onLive) {
+    if (onLive && !directPlan) {
         try { onLive({ stage: 'finalizing' }) } catch { /* */ }
     }
     // Two rAF: let Vue paint « Finalisation… » before the (possibly
@@ -984,7 +1029,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // fini côté moteur, restait « en recherche » jusqu'au retour sur l'onglet
     // (constat du 26/11 : 5 min pour une pièce, fin au premier affichage).
     // Onglet caché : pas d'attente ; sinon deux images ou 200 ms au plus.
-    await yieldForPaint()
+    if (!directPlan) await yieldForPaint()
     // AC6 (L2-ter) : miroir minimal de l'observabilité serveur — les
     // alternatives écartées laissent un diagnostic (raison + stratégie),
     // jamais une perte silencieuse. Portée FONCTION : le return et le
@@ -1050,18 +1095,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         console.warn('structural grid pass failed', e)
     }
 
-    // La recherche libre a déjà eu tout son budget. L'historique ne fournit
-    // qu'une proposition supplémentaire, jamais une contrainte du solveur.
-    // Ne jamais inclure les poses précédentes dans le payload ni sa graine.
-    let previous = null
-    let resume = null
     let reoptimization = null
-    if (ownerId && projectSlug && fetched?.mode === 'client-built') {
-        try {
-            previous = await previousOrderResult({ projectSlug, jobSlug, ownerId })
-            resume = previousPlan(previous, payload, revisions, orderCompatibilityKey(fetched))
-        } catch { /* historique local indisponible : conserver le calcul libre */ }
-    }
 
     // Artefacts calculés navigateur (SVG/rapport/DXF), forme serveur.
     // assembleBrowserArtifacts applique l'expansion meta + post-pass et
@@ -1074,23 +1108,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Tôles du `.job` SheetCam de chaque alternative affichée (même rang).
     let jobSheets = null
     {
-        const assembled = await assembleBrowserArtifactsOffThread({
-            result, payload: localCutSources ? { ...payload, cutSources: localCutSources } : payload, sources, jobSlug,
-            ...(resume ? { resume } : {}),
-            // Positions des pièces : seulement pour un job construit dans le navigateur.
-            withPositions: fetched?.mode === 'client-built',
-            // §17.2 : le harnais peut demander l'état MOTEUR des layouts,
-            // avant expansion meta / hole-fill / bandes résiduelles, pour
-            // savoir si un écart sous l'espacement existe DÉJÀ à la sortie
-            // du solveur ou s'il apparaît dans une passe. Drapeau posé par
-            // le harnais sur `window`, jamais en production, et transmis
-            // EXPLICITEMENT : le payload sert au seed canonique, on n'y
-            // glisse rien.
-            qa: {
-                dumpPrePostPass: typeof window !== 'undefined'
-                    && window.__QA_DUMP_PRE_POSTPASS === true,
-            },
-        }, { fallbacks: outcome.fallbacks, requested, isCancelled })
+        const assembled = directPlan ?? await assemble(result, requested, outcome.fallbacks)
         if (assembled.cancelled) return { ok: false, error: 'cancelled' }
         if (pendingCapacity && (assembled.allAlternativesInvalid || assembled.cutExportError
             || assembled.placed !== requested || !assembled.alternatives?.length)) {

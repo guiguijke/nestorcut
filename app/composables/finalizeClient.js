@@ -70,7 +70,10 @@ async function assembleOnce(args) {
         if (rest?.ok && usable(rest)) return rest
         if (rest && !rest.ok) console.warn('[local] finalize worker:', rest.error)
     } catch (e) {
-        console.warn('[local] finalize worker unavailable, main thread', e)
+        console.warn('[local] finalize worker unavailable', e)
     }
+    // La tentative anticipée est facultative. En cas de panne du worker,
+    // reprendre la recherche normale sans bloquer l'interface ni réexporter.
+    if (args.result?.directSeries) return { directSeriesUnavailable: true }
     return assembleBrowserArtifacts(args)
 }

@@ -358,13 +358,16 @@ async function appendBppGrid(result, payload) {
 export async function assembleBrowserArtifacts({ resume, ...args }) {
     // A hand-edited layout must never compete with a generated grid.
     if (args.manual) return assemblePlan(args, true)
-    // Aucun plan moteur à exporter en cas de refus statistique. La réparation
-    // valide le stock, les quantités par référence et les coupes du motif.
-    const initial = args.result?.capacityTrial
-        ? { result: { problem: 'bpp', alternatives: [] }, alternatives: [], placed: 0, allAlternativesInvalid: true }
+    // Aucun plan moteur à exporter pendant une tentative directe ou en cas de
+    // refus statistique. Le marqueur reste local à la recherche du motif.
+    const direct = args.result?.directSeries
+    const trial = direct || args.result?.capacityTrial
+    const initial = trial
+        ? { result: { problem: 'bpp', alternatives: [] }, alternatives: [], placed: 0,
+            ...(direct ? { directSeries: true } : { allAlternativesInvalid: true }) }
         : await assemblePlan(args)
     const free = await tryRepack(args.payload, initial, result => assemblePlan({ ...args, result }, true))
-    if (args.result?.capacityTrial && free === initial) return initial
+    if (trial && free === initial) return initial
     if (!resume) return free
     return competeWithPrevious(free, resume, args.payload, result => assemblePlan({ ...args, result }, true))
 }

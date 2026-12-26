@@ -1,4 +1,4 @@
-import { enginePlacedById, sheetDims } from './localBridge'
+import { enginePlacedById, realSheetDims, sheetDims } from './localBridge'
 import { bbox, isAxisRect, rotatedBbox } from './structureClient'
 import { REPACK_MAX_PARTS } from './sheetRepack'
 import { packSeries } from './seriesRepack'
@@ -16,6 +16,73 @@ function canRepack(payload, limit) {
         !Number.isSafeInteger(bin?.stock) || bin.stock < limit || bin.shape?.data?.inner?.length ||
         !isAxisRect(bin.shape.data.outer)) return false
     return payload.parts.every(p => !p.block && !p.holes?.length && Number.isSafeInteger(p.count) && p.count > 0)
+}
+
+// Cheap gate on the UI thread. The worker alone inspects source geometry,
+// constructs a plan and verifies the exported cuts. Never drop a direction.
+export function canTryDirectSeries(payload) {
+    const config = payload?.engineConfig
+    const bin = payload?.instance?.bins?.[0]
+    if (!Array.isArray(payload?.parts) || payload.parts.length < 2 || payload.hasHoles ||
+        !Array.isArray(config?.biases) || config.biases.length !== 1 ||
+        !['left', 'bottom', 'balanced'].includes(config.biases[0]) ||
+        (config.n_alternatives ?? 1) !== 1 || !Array.isArray(bin?.shape?.data?.outer) ||
+        !Number.isSafeInteger(bin.stock) || bin.stock < 2 || !canRepack(payload, bin.stock)) return false
+    const ids = new Set()
+    let total = 0
+    for (const p of payload.parts) {
+        if (p.id == null || ids.has(String(p.id)) || !Array.isArray(p.coords) ||
+            p.coords.length < 3 || p.coords.length > 16 || !p.rotations?.length ||
+            !p.rotations.every(a => Number.isFinite(a) && a % 90 === 0)) return false
+        ids.add(String(p.id))
+        total += p.count
+    }
+    return Number.isSafeInteger(total) && total >= 200 && total >= 4 * payload.parts.length
+}
+
+// Translate first to avoid subtracting large, nearly equal cross products
+// on drawings whose origin is far outside the part.
+function localArea(ring) {
+    const [x0, y0] = ring[0]
+    return ringArea(ring.map(([x, y]) => [x - x0, y - y0]))
+}
+
+// For each cut, a disk of radius half the requested gap can be added
+// without overlapping the expanded neighbours. Brunn–Minkowski gives
+// sqrt(expanded area) >= sqrt(area) + radius * sqrt(pi). The expanded
+// sheet is enclosed by a rectangle widened by the gap on both axes.
+// Only use original, unsimplified outlines and round conservatively.
+function directLimit(payload) {
+    const gap = payload.requestedSpace
+    if (!Number.isFinite(gap) || gap < 0 || gap !== (payload.engineConfig.min_item_separation ?? 0)) return 0
+    const edge = payload.requestedEdge ?? gap
+    const [w, h] = realSheetDims(payload, 0)
+    const width = w - 2 * edge, height = h - 2 * edge
+    if (!Number.isFinite(edge) || !(width > 0 && height > 0)) return 0
+    let material = 0, boxes = 0, expanded = 0
+    for (const p of payload.parts) {
+        const source = payload.cutSources?.[p.file_slug]?.parts
+        if (source?.length !== 1 || source[0].holes?.length) return 0
+        const ring = source[0].coordinates
+        if (!Array.isArray(ring) || ring.length !== p.coords.length) return 0
+        const area = localArea(ring)
+        if (!(area > 0) || !Number.isFinite(area) || Math.abs(area - localArea(p.coords)) > 1e-8 * area) return 0
+        const [x0, y0, x1, y1] = bbox(ring)
+        boxes += (x1 - x0) * (y1 - y0) * p.count
+        material += area * p.count
+        expanded += (Math.sqrt(area) + gap * Math.sqrt(Math.PI) / 2) ** 2 * p.count
+    }
+    const stock = payload.instance.bins[0].stock
+    const coverage = material / (width * height)
+    const lower = Math.ceil(expanded / ((width + gap) * (height + gap)) - 1e-8)
+    if (lower > stock) return 0
+    // Ordinarily require the area bound and at least 85% usable coverage.
+    // A dense rectangular grid can still waste a sheet. Only accept 95%
+    // without matching the bound if the outlines must interlock: their
+    // combined bounding boxes exceed the usable area of the proposed stock.
+    const interlocked = Math.ceil(boxes / (width * height) - 1e-8) - 1
+    const dense = Math.min(interlocked, Math.floor(coverage / 0.95))
+    return Math.min(stock, Math.floor(coverage / 0.85), Math.max(lower, dense))
 }
 
 // Start from the original outlines, in engine coordinates.
@@ -134,7 +201,8 @@ async function checkedPlan(payload, plan, assemble, alt, limit, requested) {
 // cut export must leave every artifact of the incumbent available.
 export async function tryRepack(payload, plan, assemble) {
     const best = plan.alternatives[0]
-    const failed = plan.cutExportError || plan.allAlternativesInvalid
+    const direct = plan.directSeries === true
+    const failed = direct || plan.cutExportError || plan.allAlternativesInvalid
     if (!failed && (!best || best.strategy === 'grid' || !Number.isInteger(best.report?.unplaced))) return plan
     try {
         if (payload?.problem !== 'bpp') return plan
@@ -142,8 +210,9 @@ export async function tryRepack(payload, plan, assemble) {
         const repair = failed || best.report.unplaced > 0
         if (!Number.isSafeInteger(requested) || (repair && requested <= REPACK_MAX_PARTS) ||
             (!failed && plan.placed + best.report.unplaced !== requested)) return plan
-        const limit = repair ? payload.instance?.bins?.[0]?.stock : best.layoutCount - 1
-        if (!canRepack(payload, limit)) return plan
+        if (direct && !canTryDirectSeries(payload)) return plan
+        const limit = direct ? directLimit(payload) : repair ? payload.instance?.bins?.[0]?.stock : best.layoutCount - 1
+        if (!limit || !canRepack(payload, limit)) return plan
         const bias = best?.strategy ?? payload.engineConfig?.biases?.[0]
         const global = seriesCandidate(payload, limit, bias)
         let next = null
