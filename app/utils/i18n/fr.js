@@ -873,6 +873,7 @@ export default {
     'live.title': 'Imbrication en direct',
     'live.ready': 'Prêt à imbriquer',
     'live.finished': 'Imbrication terminée',
+    'live.finishBest': 'Terminer avec le meilleur plan',
     'live.openResult': 'Ouvrir le résultat',
     'live.walks': 'parcours',
     'result.failed': "Échec de l'imbrication",

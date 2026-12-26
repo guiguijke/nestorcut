@@ -803,6 +803,7 @@ export default {
     "live.title": "Live-Nesting",
     "live.ready": "Bereit zum Verschachteln",
     "live.finished": "Nesting abgeschlossen",
+    "live.finishBest": "Mit bester Anordnung abschließen",
     "live.openResult": "Ergebnis öffnen",
     "live.walks": "Durchläufe",
     "result.failed": "Nesting fehlgeschlagen",

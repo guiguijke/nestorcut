@@ -800,6 +800,7 @@ export default {
     "live.title": "Nesting in diretta",
     "live.ready": "Pronto ad annidare",
     "live.finished": "Nesting completato",
+    "live.finishBest": "Termina con la disposizione migliore",
     "live.openResult": "Apri il risultato",
     "live.walks": "percorsi",
     "result.failed": "Nesting non riuscito",

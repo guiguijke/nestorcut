@@ -797,6 +797,7 @@ export default {
     "live.title": "Nesting ao vivo",
     "live.ready": "Pronto para aninhar",
     "live.finished": "Nesting concluído",
+    "live.finishBest": "Concluir com a melhor disposição",
     "live.openResult": "Abrir o resultado",
     "live.walks": "percursos",
     "result.failed": "Nesting falhou",

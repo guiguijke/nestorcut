@@ -896,6 +896,7 @@ export default {
     'live.title': 'Live nesting',
     'live.ready': 'Ready to nest',
     'live.finished': 'Nesting finished',
+    'live.finishBest': 'Finish with best layout',
     'live.openResult': 'Open the result',
     'live.walks': 'walks',
     'result.failed': 'Nesting failed',

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     mergeTimeoutMs,
     runPool,
+    finishPool,
     cancelPool,
     deriveSeed,
     dirBiases,
@@ -129,6 +130,50 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+})
+
+describe('Première vague de la tentative mono-tôle', () => {
+    function trial(verifyStripWave, concurrency = 2) {
+        const payload = { ...makePayload({ biases: ['left', 'bottom', 'balanced'] }), openStripTrial: true }
+        MockWorker.respond = (worker, msg) => {
+            const result = engineOut(msg.worker)
+            result.alternatives[0].bias = msg.engineConfig.biases[0]
+            worker.emit({ ok: true, result })
+        }
+        return runPool('strip-wave', payload, { walks: 8, concurrency, verifyStripWave })
+    }
+
+    it('attend un essai par direction avant de supprimer les recherches restantes', async () => {
+        const verify = vi.fn(async runs => runs.length === 3)
+        const out = await trial(verify)
+        expect(verify).toHaveBeenCalledOnce()
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(a => a.bias)).toEqual(['left', 'bottom', 'balanced'])
+        expect(out.result.alternatives.map(a => a.seed)).toEqual([0, 1, 2].map(w => runSeed(w)))
+        expect(MockWorker.instances).toHaveLength(3)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+    })
+
+    it.each([false, 'error'])('reprend avec toutes les graines si le contrôle échoue (%s)', async failure => {
+        const verify = vi.fn(async () => {
+            if (failure) throw new Error('geometry unavailable')
+            return false
+        })
+        const out = await trial(verify, 4)
+        expect(verify).toHaveBeenCalledOnce()
+        expect(verify.mock.calls[0][0]).toHaveLength(4)
+        expect(out.result.alternatives.map(a => a.seed)).toEqual(Array.from({ length: 8 }, (_, w) => runSeed(w)))
+        expect(MockWorker.instances).toHaveLength(8)
+    })
+
+    it('ne redémarre rien si le calcul est annulé pendant le contrôle', async () => {
+        const out = await trial(async () => {
+            cancelPool('strip-wave')
+            return false
+        })
+        expect(out).toEqual({ ok: false, error: 'cancelled' })
+        expect(MockWorker.instances).toHaveLength(3)
+    })
 })
 
 // ---------------------------------------------------------------------------
@@ -939,6 +984,120 @@ describe('runPool — thin_items relayés par les événements d’import', () =
         expect(out.ok).toBe(true)
         expect(out.result.degraded).toBeTruthy()
         expect(out.result.thin_items).toEqual([6])
+    })
+})
+
+describe('fin anticipée avec un plan complet', () => {
+    const frame = (width = 400, bias = 'left') => ({
+        feasible: true, strip_width: width, used_height: 750, bias, items: [[0, 0, 10, 10]],
+    })
+    const completed = (spp = true) => {
+        const out = engineOut(0, { spp })
+        const layout = { placed_items: [{ item_id: 0, transformation: { rotation: 0, translation: [5, 6] } }] }
+        out.alternatives[0].solution = spp ? { layout } : { layouts: [layout] }
+        out.alternatives[0].used_height = 800
+        return { ok: true, result: out }
+    }
+
+    it('conserve le plan complet même si la seule recherche finit sans alternative', async () => {
+        const result = runPool('empty-last', makePayload({ walks: 1 }), { onLive: () => {} })
+        const [worker] = MockWorker.instances
+        worker.emit({ live: frame(350) })
+        worker.emit({ ok: true, result: { problem: 'spp', alternatives: [] } })
+        expect((await result).result.alternatives).toMatchObject([{ strip_width: 350 }])
+    })
+
+    it('livre le meilleur par sens, préserve les quantités et ne lance pas la vague suivante', async () => {
+        const events = []
+        const slug = 'finish-dirs'
+        const result = runPool(slug, makePayload({ walks: 4 }), { concurrency: 2, onLive: e => events.push(e) })
+        const [left, bottom] = MockWorker.instances
+        expect(finishPool(slug)).toBe(false)
+        left.emit({ live: frame(350) })
+        left.emit({ live: frame(450) })
+        bottom.emit({ live: frame(200, 'bottom') })
+        expect(events.filter(e => e.stage === 'can-finish')).toHaveLength(1)
+        expect(finishPool(slug)).toBe(true)
+        expect(finishPool(slug)).toBe(false)
+        expect(MockWorker.instances).toHaveLength(2)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+        const out = await result
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(a => [a.bias, a.strip_width])).toEqual([['left', 350], ['bottom', 200]])
+    })
+
+    it('écarte les doublons, les images incomplètes ou hors tôle et respecte Annuler', async () => {
+        const payload = makePayload({ walks: 1 })
+        payload.instance.items.push({ id: 1, demand: 1 })
+        const slug = 'finish-counts'
+        const result = runPool(slug, payload, { onLive: () => {} })
+        const w = MockWorker.instances[0]
+        const both = [[0, 0, 10, 10], [1, 0, 100, 100]]
+        w.emit({ live: frame() })
+        w.emit({ live: { ...frame(), items: [both[0], both[0]] } })
+        w.emit({ live: { ...frame(3200), items: both } })
+        w.emit({ live: { ...frame(), items: both, feasible: false } })
+        expect(finishPool(slug)).toBe(false)
+        w.emit({ live: { ...frame(), items: both } })
+        cancelPool(slug)
+        expect(finishPool(slug)).toBe(false)
+        expect(await result).toEqual({ ok: false, error: 'cancelled' })
+    })
+
+    it('une panne du dernier moteur conserve le plan faisable précédent', async () => {
+        const result = runPool('finish-crash', makePayload({ walks: 1 }), { onLive: () => {} })
+        MockWorker.instances[0].emit({ live: frame() })
+        MockWorker.instances[0].crash('worker exited')
+        expect((await result).result.alternatives[0].strip_width).toBe(400)
+    })
+
+    it('le registre termine le bon projet par la voie normale, sans annulation', async () => {
+        const { ensureJob, configureSolver, progressFor, finishJob } = await import('../composables/localSolverRegistry')
+        const cancel = vi.fn()
+        configureSolver({ run: (slug, options) => runPool(slug, makePayload({ walks: 2 }), options), cancel })
+        const slug = 'finish-registry'
+        ensureJob({ slug }, { projectSlug: 'fixed' })
+        expect(await finishJob(slug)).toBe(false)
+        MockWorker.instances[0].emit({ live: frame() })
+        expect(progressFor('fixed').canFinish).toBe(true)
+        expect(progressFor('another')).toBeNull()
+        expect(await finishJob(slug)).toBe(true)
+        expect(await finishJob(slug)).toBe(false)
+        expect(progressFor('fixed').phase).toBe('done')
+        expect(progressFor('fixed').canFinish).toBe(false)
+        expect(cancel).not.toHaveBeenCalled()
+    })
+
+    it.each(['maxFill', 'maxFillRun', 'openStripTrial'])('un essai %s ne permet pas de terminer une commande', async key => {
+        const slug = 'finish-sub-' + key
+        const onLive = vi.fn()
+        const result = runPool(slug, { ...makePayload({ walks: 1 }), [key]: true }, { onLive })
+        MockWorker.instances[0].emit({ live: frame() })
+        expect(finishPool(slug)).toBe(false)
+        expect(onLive).not.toHaveBeenCalledWith(expect.objectContaining({ stage: 'can-finish' }))
+        cancelPool(slug)
+        expect((await result).error).toBe('cancelled')
+    })
+
+    it.each(['bpp', 'zero'])('aucun export des images %s avant une réponse exacte', async mode => {
+        const slug = 'finish-' + mode
+        const payload = makePayload({ walks: 2, spp: mode !== 'bpp' })
+        if (mode === 'zero') payload.engineConfig.min_item_separation = 0
+        const result = runPool(slug, payload, { onLive: () => {} })
+        MockWorker.instances[0].emit({ live: frame() })
+        expect(finishPool(slug)).toBe(false)
+        MockWorker.instances[0].emit(completed(mode !== 'bpp'))
+        expect(finishPool(slug)).toBe(true)
+        expect((await result).result.alternatives[0].seed).toBe(runSeed(0))
+    })
+
+    it.each(['not json', '{"alternatives":[]}'])('conserve le plan complet après une fusion inutilisable %s', async response => {
+        const slug = 'finish-merge-' + response
+        const result = runPool(slug, makePayload({ walks: 2 }), { onLive: () => {} })
+        MockWorker.instances[0].emit(completed())
+        MockWorker.instances[1].crash('worker exited')
+        MockWorker.instances[0].emit({ id: 'merge:' + slug, ok: true, result: response })
+        expect((await result).result.alternatives[0].strip_width).toBe(900)
     })
 })
 

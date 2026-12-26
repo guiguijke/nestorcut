@@ -43,6 +43,7 @@ async function realRunner(jobSlug, opts) {
     try {
         return await runLocalJobPrivate(jobSlug, opts)
     } catch (e) {
+        if (opts.isCancelled()) return { ok: false, error: 'cancelled' }
         // Exception NON gérée du solve (réseau local-payload / local-result,
         // finalisation…) : sans local-fail le job restait awaiting_local à
         // vie, quota consommé et slot de concurrence occupé (constat prod
@@ -70,6 +71,7 @@ function entry(jobSlug, projectSlug, itemMap) {
             itemMap: itemMap || null,
             result: null,
             phase: 'queued',
+            canFinish: false,
             frame: null,
             maxFill: null,
             // Remplissage maximum : les images en direct montrent déjà les trous remplis (gabarits).
@@ -113,13 +115,16 @@ async function launch(jobSlug, projectSlug, itemMap) {
         const run = runner || realRunner
         const res = await run(jobSlug, {
             projectSlug,
+            // The server cancellation request may still be in flight when
+            // the finalization worker answers. The UI decision is immediate.
+            isCancelled: () => job.phase === 'cancelled',
             // Lot E0 : la correspondance item → (fichier, pièce) du document
             // job, pour nommer la pièce refusée même sur un job préparé par
             // le serveur (compte Free sur un projet serveur).
             itemMap: job.itemMap || itemMap || null,
             onLive: (evt) => {
                 const j = state.jobs[jobSlug]
-                if (!j) return
+                if (!j || j.phase === 'cancelled') return
                 // Dès le premier événement du calcul, et jusqu'à la fin du job.
                 if (evt.holesLive === true) j.holesLive = true
                 if (evt.type === 'evals') { j.evals = evt.evals; return }
@@ -127,10 +132,12 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 // Remplissage maximum : la progression de la recherche (lots acquis, cible,
                 // phase) est une ligne de texte, jamais une frame à dessiner.
                 if (evt.type === 'progress') {
+                    if (evt.stage === 'can-finish' && j.phase === 'running') j.canFinish = true
                     if (evt.stage === 'maxfill') j.maxFill = { lots: evt.lots, cible: evt.cible ?? null, phase: evt.phase ?? 'search', ...(evt.single ? { single: true } : {}) }
                     return
                 }
                 if (evt.stage === 'finalizing') {
+                    j.canFinish = false
                     j.phase = 'finalizing'
                     // plus d'essai en cours : la ligne du remplissage maximum disparaît
                     j.maxFill = null
@@ -164,6 +171,7 @@ async function launch(jobSlug, projectSlug, itemMap) {
                 if ((evt.stage === 'final' && !lotsCompared) || !j.frame || liveFrameBetter(evt, j.frame)) j.frame = evt
             },
         })
+        if (job.phase === 'cancelled') return
         job.result = res || null
         job.ok = !!res?.ok
         job.error = res?.ok ? null : (res?.error || 'crash')
@@ -186,10 +194,12 @@ async function launch(jobSlug, projectSlug, itemMap) {
         job.edgeDetail = res?.ok ? null : (res?.edgeDetail || null)
         job.phase = res?.ok ? 'done' : (res?.error === 'cancelled' ? 'cancelled' : 'error')
     } catch (e) {
+        if (job.phase === 'cancelled') return
         job.ok = false
         job.error = 'crash'
         job.phase = 'error'
     } finally {
+        job.canFinish = false
         job.finishedAt = Date.now()
         state.running -= 1
         scheduleEviction(jobSlug)
@@ -237,6 +247,7 @@ export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
     // serveur l'a déjà finalisé + refundé, on ne le relance jamais.
     if (existing) {
         existing.phase = 'queued'
+        existing.canFinish = false
         existing.result = null
         existing.frame = null
         existing.maxFill = null
@@ -258,11 +269,21 @@ export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
     return readonly(state.jobs[jobSlug])
 }
 
+/** Finish an existing local solve through normal result validation and accounting. */
+export async function finishJob(jobSlug) {
+    const job = state.jobs[jobSlug]
+    if (!job?.canFinish || job.phase !== 'running') return false
+    job.canFinish = false
+    const { finishPool } = await import('./localPool')
+    return job.phase === 'running' && finishPool(jobSlug)
+}
+
 /** Annule un job (serveur + pools préfixe zones) et le retire de la file. */
 export async function cancelJob(jobSlug) {
     const job = state.jobs[jobSlug]
     if (job && job.phase !== 'done' && job.phase !== 'cancelled') {
         job.phase = 'cancelled'
+        job.canFinish = false
     }
     state.queue = state.queue.filter((q) => q.jobSlug !== jobSlug)
     const cancel = canceller || realCanceller

@@ -18,6 +18,22 @@ describe('localSolverRegistry — navigation isolée, file tier, idempotence', (
     beforeEach(() => { vi.resetModules() })
     afterEach(() => { vi.restoreAllMocks() })
 
+    it('une finalisation tardive ne rouvre pas une commande annulée', async () => {
+        let complete
+        const mod = await freshRegistry(async (_, { onLive, isCancelled }) => {
+            onLive({ stage: 'finalizing' })
+            await new Promise(resolve => { complete = resolve })
+            expect(isCancelled()).toBe(true)
+            onLive({ stage: 'finalizing' })
+            return { ok: true }
+        })
+        mod.ensureJob(job('j1'), { projectSlug: 'p1', maxConcurrent: 1 })
+        await mod.cancelJob('j1')
+        complete()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(mod.progressFor('p1')).toMatchObject({ phase: 'cancelled', result: null })
+    })
+
     it('ensureJob est idempotent : re-navigation/refresh ne relance PAS', async () => {
         let runs = 0
         const mod = await freshRegistry(async () => { runs += 1; await new Promise(r => setTimeout(r, 20)); return { ok: true } })

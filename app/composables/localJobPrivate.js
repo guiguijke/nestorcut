@@ -684,7 +684,7 @@ export async function completeStripAlternatives(alternatives, payload, cutSource
         .map((d, rank) => ({ ...accepted.get(d), rank }))
 }
 
-export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap } = {}) {
+export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap, isCancelled } = {}) {
     const ownerId = currentOrderOwner()
     // §M.3 (audit 2026-08-29, durci 2026-08-31) : fetch SANS timeout — un
     // serveur qui ne répond jamais laissait le slot du registre occupé à vie
@@ -869,10 +869,21 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         }
         const start = performance.now()
         try {
-            const attempt = await runPool(jobSlug, payload, poolOptions)
+            // A strip that fits the engine's bounding box can still fail on
+            // the original DXF. Skip queued retries only after verifying a
+            // complete plan for every requested direction.
+            let verifiedWave
+            const verifyStripWave = async runs => {
+                const valid = await completeStripAlternatives(runs, payload, localCutSources)
+                const directions = payload.engineConfig.biases
+                if (!valid.length || !directions?.every(d => valid.some(a => a.bias === d))) return false
+                verifiedWave = valid
+                return true
+            }
+            const attempt = await runPool(jobSlug, payload, { ...poolOptions, verifyStripWave })
             if (attempt.error === 'cancelled') return { ok: false, error: 'cancelled' }
             if (attempt.ok) {
-                const valid = await completeStripAlternatives(attempt.result.alternatives, payload, localCutSources)
+                const valid = verifiedWave ?? await completeStripAlternatives(attempt.result.alternatives, payload, localCutSources)
                 if (valid.length) compact = { ...attempt, result: { ...attempt.result, alternatives: valid } }
             }
         } catch (error) {
@@ -892,7 +903,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         },
     } : payload?.maxFill
         ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
-        : await runPool(jobSlug, payload, poolOptions))
+        : await runPool(jobSlug, payload, { ...poolOptions, keepFallbacks: true }))
     if (!outcome.ok) {
         // J-093 : annulation — le serveur a déjà finalisé + refundé via
         // POST /cancel ; JAMAIS de local-fail ensuite.
@@ -1072,7 +1083,8 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 dumpPrePostPass: typeof window !== 'undefined'
                     && window.__QA_DUMP_PRE_POSTPASS === true,
             },
-        })
+        }, { fallbacks: outcome.fallbacks, requested, isCancelled })
+        if (assembled.cancelled) return { ok: false, error: 'cancelled' }
         if (assembled.cutExportError) {
             await $fetch(`/api/results/${jobSlug}/local-fail`, {
                 method: 'POST', body: { error: assembled.cutExportError },
@@ -1246,6 +1258,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             }
         } catch { /* un échec du comparatif ne doit pas faire perdre les DXF */ }
     }
+    if (isCancelled?.()) return { ok: false, error: 'cancelled' }
     try {
         await saveLocalResult({
             slug: jobSlug,
@@ -1304,6 +1317,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         result?.thin_items, itemMap || payload?.itemMap, payload?.meta?.idMap,
     )
     const best = alternatives[0] || {}
+    if (isCancelled?.()) return { ok: false, error: 'cancelled' }
     await $fetch(`/api/results/${jobSlug}/local-quota`, {
         method: 'POST',
         body: {

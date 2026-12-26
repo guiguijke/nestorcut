@@ -29,7 +29,27 @@ function getWorker() {
     return worker
 }
 
-export async function assembleBrowserArtifactsOffThread(args) {
+export async function assembleBrowserArtifactsOffThread(args, { fallbacks, requested, isCancelled } = {}) {
+    if (isCancelled?.()) return { cancelled: true }
+    const first = await assembleOnce(args)
+    if (isCancelled?.()) return { cancelled: true }
+    if (!fallbacks?.length || !(first.cutExportError === 'cut_geometry_unverified'
+        || first.allAlternativesInvalid || first.placed < requested)) return first
+
+    // Rerun the same assembly and cut checks, including on the main-thread
+    // fallback. The losing walks are never posted to the server or stored.
+    for (const alt of fallbacks) {
+        if (isCancelled?.()) return { cancelled: true }
+        const result = { ...args.result, alternatives: [{ ...alt, rank: 0 }] }
+        const next = await assembleOnce({ ...args, result })
+        if (isCancelled?.()) return { cancelled: true }
+        if (!next.cutExportError && !next.allAlternativesInvalid
+            && next.placed === requested && next.alternatives?.length) return next
+    }
+    return first
+}
+
+async function assembleOnce(args) {
     const { assembleBrowserArtifacts } = await import('./finalizeLocal')
     const nAlts = args.result?.alternatives?.length || 0
     const usable = (out) => out && (!nAlts || (out.alternatives?.length > 0) || out.allAlternativesInvalid)

@@ -204,8 +204,18 @@
                      NAVIGATEUR — awaiting_local n'était reconnu nulle part
                      comme « en cours ») doit être annulable AUSSI depuis la
                      vue live, pas seulement depuis la carte résultat. -->
+                <div v-if="cancellableLiveSlug" class="live-actions">
                 <button
-                    v-if="cancellableLiveSlug"
+                    v-if="canFinishLive"
+                    type="button"
+                    class="live-finish"
+                    :disabled="liveCancelling"
+                    data-testid="live-finish"
+                    @click="finishJob(cancellableLiveSlug)"
+                >
+                    {{ t('live.finishBest') }}
+                </button>
+                <button
                     type="button"
                     class="live-cancel"
                     :disabled="liveCancelling"
@@ -214,6 +224,7 @@
                 >
                     {{ liveCancelling ? t('results.cancelling') : t('results.cancel') }}
                 </button>
+                </div>
             </div>
             <aside v-if="!serverArchive" ref="settingsEl" tabindex="-1" class="atelier__params">
                 <MainSettings />
@@ -324,7 +335,7 @@ import {
     shapeStatsFromShape,
 } from "~/utils/preflightModel";
 import { isLocalComputeEnabled } from "~/composables/localCompute";
-import { hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
+import { finishJob, hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
 import { invalidateLocalRecords } from "~/composables/localHydrate";
 import { latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useLocalMode } from "~/composables/useLocalMode";
@@ -380,6 +391,10 @@ const awaitingLocalJob = computed(() => pickAwaitingLocal(unref(resultsList), un
 const cancellableLiveSlug = computed(() =>
     unref(awaitingLocalJob)?.slug || unref(liveResult)?.slug || null);
 const liveCancelling = ref(false);
+const canFinishLive = computed(() => {
+    const job = progressFor(unref(pageSlug));
+    return job?.phase === 'running' && job.canFinish && job.slug === cancellableLiveSlug.value;
+});
 // AA2 (vérif L1 2026-09-05) : un NOUVEAU calcul réarme le bouton Annuler
 // (l'ancien liveCancelling=true ne repassait jamais à faux après une
 // annulation réussie — « Annulation… » désactivé au calcul suivant).
@@ -2009,9 +2024,15 @@ const startsNest = () => {
 
 /* C01 (audit UX 2026-09-05) : annulation d'un calcul en cours depuis la
    vue live — même action que la carte résultat, discret sous la scène. */
-.live-cancel {
+.live-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-top: 10px;
     align-self: flex-start;
+}
+.live-finish,
+.live-cancel {
     padding: 6px 14px;
     font-size: var(--fs-13);
     font-weight: 600;
@@ -2023,7 +2044,15 @@ const startsNest = () => {
     cursor: pointer;
     transition: color 0.15s ease, border-color 0.15s ease;
 
-    &:hover:not(:disabled) {
+    &.live-finish {
+        color: var(--accent-primary);
+        border-color: currentColor;
+        &:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+        }
+    }
+
+    &.live-cancel:hover:not(:disabled) {
         color: var(--error-text);
         border-color: var(--error-text);
     }

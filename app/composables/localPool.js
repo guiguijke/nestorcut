@@ -427,7 +427,7 @@ async function completeFixedDisks(jobSlug, payload, outcome, demand) {
     return { ...outcome, result: { ...outcome.result, alternatives: [alt] } }
 }
 
-export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
+export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifyStripWave, keepFallbacks } = {}) {
     // Job déjà annulé (marque de cancelPool) : aucun worker ne démarre.
     if (isPoolCancelled(jobSlug)) return Promise.resolve({ ok: false, error: 'cancelled' })
     const shape = resolvePoolShape({ payload, walks, concurrency })
@@ -459,12 +459,24 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
             slots: [],
             settled: false,
             nextWalk: 0,
+            // Cover every requested direction, even on a two-core device.
+            // Keep the original slot indices and seeds for a possible retry.
+            waveEnd: payload.openStripTrial && verifyStripWave
+                ? Math.min(n, Math.max(conc, classesInPlay.length)) : n,
+            verifyStripWave,
             conc,
             onLive: onLive || null,
             sheets: liveSheets(payload),
             isSpp,
             zeroClearance: isSpp && Number(baseCfg.min_item_separation ?? 0) === 0,
             demand,
+            requested: new Map((payload?.instance?.items || []).map(it => [it.id, it.demand])),
+            // An open-strip attempt still needs a stock check. Max-fill and
+            // zone solves are subproblems, never complete orders.
+            checkpoints: payload.openStripTrial || payload.maxFill || payload.maxFillRun || !onLive
+                ? null : new Map(),
+            masterSeed,
+            limit: Math.max(1, Number(baseCfg.n_alternatives) || 3),
             multiBias,
             thinRelayed: [],
             bestLive: null,
@@ -492,6 +504,18 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
             mergeAll: false,
             settle(outcome) {
                 if (pool.settled) return
+                // A failed worker/merge must not discard a recoverable
+                // snapshot. Cancellation always wins, even after a plan.
+                if (!outcome.ok && outcome.error !== 'cancelled' && finishSaved(pool)) return
+                // A merged plan can still fail on the original DXF. Keep
+                // independent, complete runs local until export succeeds.
+                // Do not mix in subproblems or change unlimited-stock priorities.
+                if (keepFallbacks && outcome.ok && !pool.isSpp && !payload.maxFill
+                    && !payload.maxFillRun && !payload.stockPriority) {
+                    outcome.fallbacks = completedRuns(pool)
+                        .filter(alt => completeAlternative(pool, alt))
+                        .sort((a, b) => compareKeys(altKey(a), altKey(b)))
+                }
                 pool.settled = true
                 if (pool.champTimer) {
                     clearTimeout(pool.champTimer)
@@ -528,7 +552,7 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency } = {}) {
 
 function pumpQueue(jobSlug, pool, payload, masterSeed) {
     if (pool.settled) return
-    const n = pool.slots.length
+    const n = pool.waveEnd
     const running = pool.slots.filter((s) => s.worker && !s.outcome).length
     let room = pool.conc - running
     while (room > 0 && pool.nextWalk < n) {
@@ -592,6 +616,86 @@ export function cancelPool(jobSlug) {
         }
     }
     return cancelled
+}
+
+// SPP live snapshots can be delivered through the usual finalization path
+// (as in the idle lock), except at zero clearance. In BPP only a finished
+// walk is usable: live items may still be moving between sheets.
+function completeOrder(pool, items) {
+    if (!pool.demand || items.length !== pool.demand) return false
+    const remaining = new Map(pool.requested)
+    for (const item of items) {
+        const id = Array.isArray(item) ? item[0] : item?.item_id
+        const n = remaining.get(id)
+        if (!(n > 0)) return false
+        remaining.set(id, n - 1)
+    }
+    return true
+}
+
+function completeAlternative(pool, alt) {
+    const sol = alt?.solution
+    const layouts = sol?.layouts ?? [sol?.layout]
+    return alt?.feasible !== false && !(alt?.cost_detail?.unplaced > 0)
+        && Array.isArray(layouts) && placedInAlt(alt) === pool.demand
+        && completeOrder(pool, layouts.flatMap(l => l?.placed_items || []))
+}
+
+function checkpoint(pool, payload, slot, alt, live = false) {
+    if (!pool.checkpoints) return
+    if (live) {
+        if (!pool.isSpp || pool.zeroClearance || !alt.feasible || !Array.isArray(alt.items)
+            || !completeOrder(pool, alt.items)
+            || alt.items.some(it => !Array.isArray(it) || it.length !== 4 || !it.every(Number.isFinite))) return
+    } else if (!completeAlternative(pool, alt)) return
+    if (pool.isSpp && !(liveStrip(alt) <= payload.engineConfig.max_strip_width
+        && liveHeight(alt) <= payload.instance.strip_height)) return
+
+    // Keep distinct directions. A bottom-first height must never displace
+    // a left-first width. Prefer exact engine poses on a tie.
+    const bias = alt.bias || 'left'
+    if (!DIR_BIAS_ORDER.includes(bias)) return
+    const previous = pool.checkpoints.get(bias)
+    const score = runScorer(payload)
+    const rank = score?.(alt)
+    const key = altKey(alt, Boolean(score))
+    if (pool.isSpp && bias === 'balanced') {
+        const top = payload.instance.strip_height - liveHeight(alt)
+        const right = payload.engineConfig.max_strip_width - liveStrip(alt)
+        key.unshift(Math.round(Math.abs(top - right) * 1e4))
+    }
+    if (previous) {
+        const diff = (score ? compareStockScores(rank, previous.rank) : 0) || compareKeys(key, previous.key)
+        if (diff > 0 || (diff === 0 && (live || !previous.live))) return
+    }
+    const first = !pool.checkpoints.size
+    const candidate = live ? snapshotLive(alt) : alt
+    pool.checkpoints.set(bias, { candidate, live, key, rank, w: slot.w })
+    if (first) pool.onLive({ type: 'progress', stage: 'can-finish' })
+}
+
+function finishSaved(pool) {
+    if (!pool?.checkpoints?.size || pool.settled) return false
+    const alternatives = DIR_BIAS_ORDER.filter(bias => pool.checkpoints.has(bias))
+        .slice(0, pool.limit).map((bias, rank) => {
+            const { candidate, live, w } = pool.checkpoints.get(bias)
+            const walkSeed = pool.slots.length === 1 ? BigInt(pool.masterSeed) : deriveSeed(pool.masterSeed, w)
+            const seed = deriveSeed(walkSeed, 0).toString()
+            if (!live) return { ...candidate, rank, seed }
+            const { items, ...metrics } = candidate
+            return { ...metrics, rank, bias, seed, solution: liveToSolution(candidate) }
+        })
+    if (!alternatives.length) return false
+    pool.settle({
+        ok: true, memory: poolMemory(pool),
+        result: withThinItems(pool, { problem: pool.isSpp ? 'spp' : 'bpp', alternatives }),
+    })
+    return true
+}
+
+/** Voluntary finish, distinct from cancellation. Never matches a subpool by prefix. */
+export function finishPool(jobSlug) {
+    return !isPoolCancelled(jobSlug) && finishSaved(pools.get(jobSlug))
 }
 
 // ---------------------------------------------------------------------------
@@ -667,7 +771,7 @@ function bestWalkDelivery(pool, payload, masterSeed, reason, message) {
         if (!slot.outcome?.ok) continue
         const alts = slot.outcome.result?.alternatives
         if (!Array.isArray(alts)) continue
-        const complete = alts.filter((a) => pool.demand > 0 && placedInAlt(a) === pool.demand)
+        const complete = alts.filter(a => completeAlternative(pool, a))
         if (!complete.length) continue
         const rank = score?.(complete[0])
         const key = altKey(complete[0], Boolean(score))
@@ -739,6 +843,7 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
         if (pool.lastLiveAt) pool.liveGapMs = now - pool.lastLiveAt
         pool.lastLiveAt = now
         noteChampion(pool, data.live)
+        checkpoint(pool, payload, slot, data.live, true)
         pool.onLive?.({ ...data.live, worker: slot.w, sheets: pool.sheets, isSpp: pool.isSpp })
         return
     }
@@ -777,6 +882,7 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
         let merged
         try {
             merged = JSON.parse(data.result)
+            if (!Array.isArray(merged?.alternatives)) throw new Error('merge_parse')
             // J-093 : JSON.parse mangle les seeds 63 bits (> 2^53) — on les
             // réécrit depuis la string brute du merge (ordre des
             // alternatives ; seeds émises en nombre ou en string selon le
@@ -788,10 +894,15 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
                 })
             }
         } catch {
+            const kept = bestWalkDelivery(pool, payload, masterSeed, 'merge_failed', 'merge_parse')
+            if (kept) {
+                pool.settle({ ok: true, result: kept, memory: poolMemory(pool) })
+                return
+            }
             pool.settle({ ok: false, error: 'merge_parse', memory: poolMemory(pool) })
             return
         }
-        const alternatives = Array.isArray(merged.alternatives) ? merged.alternatives : []
+        const alternatives = merged.alternatives
         // Tôle illimitée : la fusion n'avait que les runs retenus. Si sa garde
         // d'embouchure leur a retiré des pièces alors qu'une recherche du même
         // sens était complète, elle est refaite avec toutes les recherches (une
@@ -803,6 +914,8 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
             postMerge(jobSlug, pool, payload)
             return
         }
+        if (pool.checkpoints?.size && !alternatives.some(alt => completeAlternative(pool, alt))
+            && finishSaved(pool)) return
         const preferred = preferChampion(pool, alternatives)
         // La fusion ne voit pas l'import : `merge.rs` rend `thin_items` vide
         // (« rempli par l'appelant »). L'appelant, ici, c'est le pool — sans
@@ -827,6 +940,9 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
     if (data.id) return
     // Règlement du solve de ce walk : { ok, result|error, memory }.
     slot.outcome = data
+    if (data.ok && Array.isArray(data.result?.alternatives)) {
+        for (const alt of data.result.alternatives) checkpoint(pool, payload, slot, alt)
+    }
     // postMessage already copied the complete result out of WASM. Keep
     // only a merge worker and a replacement, not every finished engine
     // across all waves. The open strip trial never sends a merge.
@@ -868,14 +984,37 @@ function failSlot(jobSlug, pool, slot, payload, message, masterSeed) {
     checkAllSettled(jobSlug, pool, payload)
 }
 
-function checkAllSettled(jobSlug, pool, payload) {
+async function checkStripWave(jobSlug, pool, payload) {
+    pool.checkingWave = true
+    let complete = false
+    try {
+        complete = await pool.verifyStripWave(completedRuns(pool))
+    } catch {
+        // A failed contour check is never a reason to drop the remaining seeds.
+    }
     if (pool.settled) return
-    if (pool.slots.some((s) => !s.outcome)) return
+    pool.checkingWave = false
+    if (complete) {
+        postMerge(jobSlug, pool, payload)
+        return
+    }
+    pool.waveEnd = pool.slots.length
+    pumpQueue(jobSlug, pool, payload, pool.masterSeed)
+    checkAllSettled(jobSlug, pool, payload)
+}
+
+function checkAllSettled(jobSlug, pool, payload) {
+    if (pool.settled || pool.checkingWave) return
+    if (pool.slots.some((s) => s.w < pool.waveEnd && !s.outcome)) return
     const n = pool.slots.length
+    if (pool.waveEnd < n) return checkStripWave(jobSlug, pool, payload)
 
     // Mono-walk : résultat direct, jamais de merge (chemin historique).
     if (n === 1) {
         const out = pool.slots[0].outcome
+        if (out.ok && pool.checkpoints?.size
+            && !out.result?.alternatives?.some(alt => completeAlternative(pool, alt))
+            && finishSaved(pool)) return
         pool.settle(out.ok
             ? { ok: true, result: withThinItems(pool, out.result), memory: out.memory }
             : { ok: false, error: out.error || 'engine error', memory: out.memory })
@@ -916,6 +1055,20 @@ export function mergeTimeoutMs(nAlternatives) {
 }
 const MERGE_MAX_ATTEMPTS = 2
 
+function completedRuns(pool) {
+    const runs = []
+    for (const slot of pool.slots) {
+        if (!slot.outcome?.ok) continue
+        // Restore the exact 63-bit seed lost in the worker's JSON.parse.
+        const walkSeed = pool.slots.length === 1 ? BigInt(pool.masterSeed) : deriveSeed(pool.masterSeed, slot.w)
+        const runSeed = deriveSeed(walkSeed, 0).toString()
+        for (const alt of slot.outcome.result?.alternatives || []) {
+            runs.push({ ...alt, seed: runSeed })
+        }
+    }
+    return runs
+}
+
 function postMerge(jobSlug, pool, payload) {
     if (pool.settled) return
     // Merge déjà en vol sur un worker vivant : ne pas re-poster (le timeout
@@ -940,21 +1093,7 @@ function postMerge(jobSlug, pool, payload) {
         pool.settle({ ok: false, error: 'merge_failed', memory: poolMemory(pool) })
         return
     }
-    const masterSeed = String(payload?.engineConfig?.prng_seed ?? '0')
-    const runs = []
-    for (const slot of pool.slots) {
-        if (!slot.outcome.ok) continue
-        // J-093 : le seed 63 bits d'une alternative est MANGLÉ par le
-        // JSON.parse du worker (> 2^53) — on le réécrit depuis la dérivation
-        // BigInt exacte : le walk w tourne avec seed_w = derive_seed(master,
-        // w), son run interne mono-walk avec derive_seed(seed_w, 0). Sans ça
-        // les tie-breaks du merge et le replay dérivent silencieusement.
-        const walkSeed = pool.slots.length === 1 ? BigInt(masterSeed) : deriveSeed(masterSeed, slot.w)
-        const runSeed = deriveSeed(walkSeed, 0).toString()
-        for (const alt of slot.outcome.result?.alternatives || []) {
-            runs.push({ ...alt, seed: runSeed })
-        }
-    }
+    const runs = completedRuns(pool)
     // The transposed strip's nominal width can include numerical padding
     // beyond the stock. For the open-strip trial keep the full precision
     // poses per walk. The caller checks the actual contours against the
