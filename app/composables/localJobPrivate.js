@@ -543,9 +543,10 @@ export async function buildClientPayload(meta) {
         })
         sources[f.slug] = new Uint8Array(record.dxfBytes)
     }
-    const { payload, openStrip, cutSources, itemMap, ringHulls, placementSheets } = await buildLocalPayload(
+    const { payload, openStrip, pendingCapacity, cutSources, itemMap, ringHulls, placementSheets } = await buildLocalPayload(
         { files, params: meta.params, profile: meta.localConfig, sources },
         {
+            trySeriesOnRefusal: true,
             importTemplateGeometry: async (bytes, tolerance) => (await import('./geometryClient')).geoImportFile(bytes, tolerance),
             openHoles: (coords, holes, spaceMm) => geoOpenHoles(coords, holes, spaceMm),
             pinwheelCapacity: (ring, coords, spaceMm, allowed) => geoPinwheelCapacity(ring, coords, spaceMm, allowed),
@@ -577,7 +578,7 @@ export async function buildClientPayload(meta) {
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
     const revisions = records.map(r => r.storageRevision)
-    return { payload, openStrip, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
+    return { payload, openStrip, pendingCapacity, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -707,6 +708,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     let sheetcamContext = null
     let localCutSources = null
     let openStrip = null
+    let pendingCapacity = null
     // Slug -> nom affiché du fichier (projet « Cet appareil » seulement).
     let fileNames = null
     let revisions = null
@@ -717,6 +719,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             sources = built.sources
             localCutSources = built.cutSources
             openStrip = built.openStrip
+            pendingCapacity = built.pendingCapacity
             itemMap = built.itemMap
             placementSheets = built.placementSheets
             sheetcamContext = built.sheetcam || null
@@ -855,7 +858,11 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
     if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
     const poolOptions = { onLive: liveHandler, walks: poolWalks, concurrency: poolConc }
-    let compact = null
+    // Stock serré : le worker de finalisation cherche le motif et contrôle
+    // ses coupes en une passe, sans envoyer une commande refusée au solveur.
+    let compact = pendingCapacity
+        ? { ok: true, result: { problem: 'bpp', alternatives: [], capacityTrial: true } }
+        : null
     if (openStrip) {
         const original = payload
         const budget = original.engineConfig.time_budget_sec
@@ -1085,6 +1092,14 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             },
         }, { fallbacks: outcome.fallbacks, requested, isCancelled })
         if (assembled.cancelled) return { ok: false, error: 'cancelled' }
+        if (pendingCapacity && (assembled.allAlternativesInvalid || assembled.cutExportError
+            || assembled.placed !== requested || !assembled.alternatives?.length)) {
+            const refusal = { error: 'capacity_exceeded', unfit: pendingCapacity }
+            await $fetch(`/api/results/${jobSlug}/local-fail`, {
+                method: 'POST', body: refusal,
+            }).catch(() => {})
+            return { ok: false, ...refusal }
+        }
         if (assembled.cutExportError) {
             await $fetch(`/api/results/${jobSlug}/local-fail`, {
                 method: 'POST', body: { error: assembled.cutExportError },

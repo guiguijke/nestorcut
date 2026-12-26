@@ -99,6 +99,7 @@ import { edgeShiftMm } from '~~/app/utils/spacingParams.js'
 import { isValidRatio } from '~~/app/utils/maxFill.js'
 import { maxFillAreaBound, netInflatedArea } from '~~/app/utils/maxFillBound.js'
 import { MAX_RELAXATION_DISKS } from './diskRelaxation.js'
+import { REPACK_MAX_PARTS } from './sheetRepack.js'
 // Patience du plateau : fichier sans dépendance, lu aussi par les sous-calculs
 // du remplissage maximum. Réexportée ici (les tests et les appelants d'avant).
 import { adaptivePlateauPatienceSec } from '~~/app/utils/plateauPatience.js'
@@ -1833,6 +1834,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
     // — quelques millisecondes au lieu de 4 min de wasm, aucune pose
     // invalide, les trois leviers partent avec l'erreur (local-fail →
     // bandeau UI). Miroir du 422 serveur.
+    let pendingCapacity = null
     if (cap && cap.refused) {
         const totalMax = Object.values(cap.maxPartsAtSpacing || {})
             .reduce((n, v) => n + Number(v || 0), 0)
@@ -1855,7 +1857,16 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
                 zeroSpacingMargin,
             ),
         }
-        throw err
+        // Au-delà du seuil statistique, un motif répété peut encore tenir.
+        // Seul le calcul local qui fera vérifier ce motif dans le worker de
+        // finalisation peut différer le refus. Ne jamais lancer les walks.
+        const canTrySeries = deps.trySeriesOnRefusal && cap.ratio <= 1
+            && totalRequestedCount > REPACK_MAX_PARTS && sheets.length === 1
+            && !hasShaped && !hasUnlimited && !maxFillOn && !touchingCircleLayouts
+            && requestedEdge >= 0 && !reserveNotes.length && !activeFiles.some(f => f.polylineArcs)
+            && !inputItems.some(it => it.block || it.blockParts?.length || it.holes?.length)
+        if (!canTrySeries) throw err
+        pendingCapacity = err.__unfit
     }
     const totalInflated = inputItems.reduce(
         (n, it) => n + inflatedArea(it, space) * (it.count || 0), 0)
@@ -2374,6 +2385,7 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
             })),
         }])),
         payload,
+        ...(pendingCapacity ? { pendingCapacity } : {}),
         ...(openStrip ? { openStrip } : {}),
         seed,
         itemMap,
