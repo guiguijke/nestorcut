@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.46
+
+*FR*
+
+- Au-delà de 30 pièces, NestorCut peut désormais répéter un emboîtement sur une même tôle et d’une tôle à l’autre, en respectant les quantités et les rotations autorisées.
+- Quand le stock semble insuffisant, NestorCut peut vérifier si un motif répété permet de placer toute la commande.
+- Pour les séries mixtes, NestorCut associe les contours complémentaires et tente de regrouper les pièces des tôles peu remplies pour économiser de la matière.
+- Sur certaines grandes séries, le navigateur peut livrer plus vite un plan dense après vérification des quantités, des jeux et des fichiers DXF.
+
+*EN*
+
+- For batches of more than 30 parts, NestorCut can now repeat an interlocking pattern on one sheet and across several sheets, respecting quantities and allowed rotations.
+- When stock appears insufficient, NestorCut can check whether a repeating pattern fits the whole order.
+- For mixed batches, NestorCut pairs complementary shapes and tries to consolidate parts from sparsely filled sheets to save material.
+- For some large batches, the browser can deliver a dense layout sooner after checking quantities, clearances and DXF files.
+
+*PT*
+
+- Em lotes com mais de 30 peças, o NestorCut já pode repetir um padrão de encaixe na mesma chapa e em várias chapas, respeitando as quantidades e as rotações permitidas.
+- Quando o stock parece insuficiente, o NestorCut pode verificar se um padrão repetido permite colocar todas as peças da encomenda.
+- Nos lotes mistos, o NestorCut combina contornos complementares e tenta reagrupar as peças das chapas pouco preenchidas para poupar material.
+- Em alguns lotes grandes, o navegador pode apresentar mais cedo uma disposição compacta após verificar as quantidades, as folgas e os ficheiros DXF.
+
+*IT*
+
+- Per lotti di oltre 30 pezzi, NestorCut può ora ripetere uno schema di incastro sulla stessa lamiera e su più lamiere, rispettando le quantità e le rotazioni consentite.
+- Quando le scorte sembrano insufficienti, NestorCut può verificare se uno schema ripetuto permette di collocare tutti i pezzi dell’ordine.
+- Nei lotti misti, NestorCut abbina profili complementari e prova a raggruppare i pezzi delle lamiere poco utilizzate per risparmiare materiale.
+- Per alcuni lotti di grandi dimensioni, il browser può fornire prima una disposizione compatta dopo aver verificato le quantità, le distanze e i file DXF.
+
+*DE*
+
+- Bei mehr als 30 Teilen kann NestorCut jetzt ineinandergreifende Muster auf einem Blech und über mehrere Bleche hinweg wiederholen. Stückzahlen und zulässige Drehwinkel bleiben gewahrt.
+- Wenn der Blechvorrat knapp erscheint, kann NestorCut prüfen, ob sich mit einem wiederholten Muster alle Teile des Auftrags platzieren lassen.
+- Bei gemischten Serien kombiniert NestorCut passende Konturen und versucht, Teile von wenig belegten Blechen zusammenzulegen, um Material zu sparen.
+- Bei manchen großen Serien kann der Browser nach der Prüfung von Stückzahlen, Abständen und DXF-Dateien eine dichte Anordnung schneller bereitstellen.
+
+*ES*
+
+- En lotes de más de 30 piezas, NestorCut ya puede repetir un patrón de encaje en una misma chapa y en varias chapas, respetando las cantidades y los giros permitidos.
+- Cuando las existencias parecen insuficientes, NestorCut puede comprobar si un patrón repetido permite colocar todas las piezas del pedido.
+- En lotes mixtos, NestorCut combina contornos complementarios e intenta reagrupar las piezas de las chapas poco aprovechadas para ahorrar material.
+- En algunos lotes grandes, el navegador puede entregar antes una distribución compacta tras comprobar las cantidades, las separaciones y los archivos DXF.
+
 ## V0.9.45
 
 *FR*
