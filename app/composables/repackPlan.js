@@ -1,6 +1,7 @@
 import { enginePlacedById, sheetDims } from './localBridge'
 import { bbox, isAxisRect, rotatedBbox } from './structureClient'
 import { repackSheets, REPACK_MAX_PARTS } from './sheetRepack'
+import { contourPairs } from './contourPairs'
 
 // Keep a small reserve for the conversion to engine floats and DXF coordinates.
 const RESERVE_MM = 0.05
@@ -26,20 +27,27 @@ function candidate(payload, limit, bias) {
         const other = quarter.find(a => (a - base) % 180 !== 0)
         const bounds = bbox(p.coords)
         const [x0, y0, x1, y1] = rotatedBbox(bounds, base)
-        const part = { id: p.id, bounds, base, other, width: x1 - x0, height: y1 - y0, turn: other != null }
+        const part = { id: p.id, bounds, base, other, width: x1 - x0, height: y1 - y0, turn: other != null,
+            coords: p.coords, rotations: quarter }
         for (let i = 0; i < p.count; i++) parts.push(part)
     }
 
     const [width, height] = sheetDims(payload, 0)
     const gap = payload.engineConfig.min_item_separation ?? 0
     const margin = gap + RESERVE_MM
-    const sheets = repackSheets(parts, width - 2 * margin, height - 2 * margin, gap + 2 * RESERVE_MM, limit, bias)
+    const clearance = gap + 2 * RESERVE_MM
+    const pack = pairs => repackSheets(parts, width - 2 * margin, height - 2 * margin, clearance, limit, bias, pairs)
+    let sheets = pack()
+    if (!sheets) {
+        const pairs = contourPairs(parts, clearance)
+        if (pairs.length) sheets = pack(pairs)
+    }
     if (!sheets) return null
     const layouts = sheets.map(sheet => ({
         container_id: 0,
-        placed_items: sheet.map(({ index, x, y, turned }) => {
+        placed_items: sheet.map(({ index, x, y, turned, rotation: pairedAngle }) => {
             const p = parts[index]
-            const rotation = turned ? p.other : p.base
+            const rotation = pairedAngle ?? (turned ? p.other : p.base)
             const [left, bottom] = rotatedBbox(p.bounds, rotation)
             const translation = [x + margin - left, y + margin - bottom]
             return { item_id: p.id, transformation: { rotation, translation } }

@@ -1,5 +1,5 @@
-// Assemblages par coupes guillotine. Seules les boîtes sont utilisées ici,
-// le contrôle des contours de coupe reste à la charge de la finalisation.
+// Assemblages par coupes guillotine de boîtes simples ou de paires emboîtées.
+// Le contrôle des contours de coupe reste à la charge de la finalisation.
 export const REPACK_MAX_PARTS = 30 // un bit par exemplaire, masque signé sur 32 bits
 const MAX_BLOCKS = 8000
 const MAX_PAIRS = 300000
@@ -27,7 +27,9 @@ function cover(candidates, remaining, count) {
 }
 
 function unpack(block, x = 0, y = 0, sheet = []) {
-    if (!block.a) {
+    if (block.items) {
+        for (const pose of block.items) sheet.push({ ...pose, x: x + pose.x, y: y + pose.y })
+    } else if (!block.a) {
         sheet.push({ index: block.index, turned: block.turned, x, y })
     } else {
         const { a, b, horizontal } = block
@@ -39,7 +41,7 @@ function unpack(block, x = 0, y = 0, sheet = []) {
 
 // Constituer des blocs de taille croissante, puis couvrir la commande
 // exactement une fois. Les limites portent sur le travail, pas sur l'horloge.
-function search(parts, width, height, gap, count, slack, alignment, bias) {
+function search(parts, width, height, gap, count, slack, alignment, bias, areas, interlocks) {
     const groups = Array.from({ length: parts.length + 1 }, () => [])
     const seen = new Map()
     const candidates = new Map()
@@ -67,13 +69,28 @@ function search(parts, width, height, gap, count, slack, alignment, bias) {
         }
     }
 
+    // Au premier passage, réserver les exemplaires appariables aux duos.
+    // Le second autorise aussi leurs placements isolés (effectifs impairs,
+    // partenaire déjà utilisé ou incompatible avec la tôle).
+    let paired = 0
+    if (alignment < 1) {
+        for (const pair of interlocks) for (const item of pair.items) paired |= 1 << item.index
+    }
     parts.forEach(({ width, height, turn }, index) => {
+        if (paired & (1 << index)) return
         const w = width + gap
         const h = height + gap
-        const leaf = { index, mask: 1 << index, w, h, area: w * h, turned: false }
+        const leaf = { index, mask: 1 << index, w, h, area: areas[index], turned: false }
         add(1, leaf)
         if (turn === true && w !== h) add(1, { ...leaf, w: h, h: w, turned: true })
     })
+
+    // Une paire occupe les deux bits des exemplaires. Elle peut donc
+    // concourir avec leurs placements isolés et toutes les autres paires.
+    for (const { width, height, items } of interlocks) {
+        const [{ index: i }, { index: j }] = items
+        add(2, { items, mask: (1 << i) | (1 << j), w: width + gap, h: height + gap, area: areas[i] + areas[j] })
+    }
 
     build: for (let size = 2; size <= parts.length; size++) {
         for (let i = 1; i <= size / 2; i++) {
@@ -106,7 +123,7 @@ function search(parts, width, height, gap, count, slack, alignment, bias) {
  * Boîtes dépliées par exemplaire, dimensions utiles hors marges.
  * Renvoie des tôles complètes en coordonnées utiles ou null en cas d'échec.
  */
-export function repackSheets(parts, width, height, gap, maxSheets, bias = 'balanced') {
+export function repackSheets(parts, width, height, gap, maxSheets, bias = 'balanced', interlocks = []) {
     if (!Array.isArray(parts) || !parts.length || parts.length > REPACK_MAX_PARTS ||
         !Number.isInteger(maxSheets) || maxSheets < 1 ||
         !Number.isFinite(gap) || gap < 0 ||
@@ -116,12 +133,25 @@ export function repackSheets(parts, width, height, gap, maxSheets, bias = 'balan
     const w = width + gap
     const h = height + gap
     const capacity = w * h * maxSheets
-    let slack = capacity
+    const areas = []
     for (const part of parts) {
         if (!Number.isFinite(part?.width) || !Number.isFinite(part?.height) ||
             part.width <= 0 || part.height <= 0) return null
-        slack -= (part.width + gap) * (part.height + gap)
+        areas.push((part.width + gap) * (part.height + gap))
     }
+    // Une même aire minorante par exemplaire pour toutes ses orientations
+    // et associations. Sinon la somme des boîtes simples écarterait les
+    // commandes qui ne tiennent que grâce à des emboîtements.
+    if (interlocks.length) {
+        const boxes = areas.slice()
+        for (const { width, height, items } of interlocks) {
+            const [{ index: i }, { index: j }] = items
+            const ratio = (width + gap) * (height + gap) / (boxes[i] + boxes[j])
+            areas[i] = Math.min(areas[i], boxes[i] * ratio)
+            areas[j] = Math.min(areas[j], boxes[j] * ratio)
+        }
+    }
+    let slack = areas.reduce((rest, area) => rest - area, capacity)
     // Absorber uniquement les arrondis des sommes de surfaces. Les tests
     // dimensionnels de chaque assemblage restent stricts.
     slack += capacity * Number.EPSILON * (parts.length + 2)
@@ -129,6 +159,6 @@ export function repackSheets(parts, width, height, gap, maxSheets, bias = 'balan
 
     // Essayer d'abord les côtés presque alignés pour conserver un budget
     // de recherche suffisant sur les commandes à forte densité.
-    return search(parts, w, h, gap, maxSheets, slack, 0.01, bias) ??
-        search(parts, w, h, gap, maxSheets, slack, 1, bias)
+    return search(parts, w, h, gap, maxSheets, slack, 0.01, bias, areas, interlocks) ??
+        search(parts, w, h, gap, maxSheets, slack, 1, bias, areas, interlocks)
 }

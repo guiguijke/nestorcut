@@ -31,6 +31,20 @@ describe('Redistribution des enveloppes entre tôles', () => {
     // la quatrième peut pivoter pour compléter la seconde tôle.
     const order = [box(68, 60), box(53, 60), box(30, 28), box(60, 45, true), box(30, 30)]
 
+    it('autorise un exemplaire isolé sans réutiliser son partenaire dans deux paires', () => {
+        const parts = [box(5, 10), box(5, 10), box(5, 10)]
+        const pairs = [0, 2].map(index => ({
+            width: 8, height: 10,
+            items: [{ index, rotation: 0, x: 0, y: 0 }, { index: 1, rotation: 180, x: 3, y: 0 }],
+        }))
+        expect(repackSheets(parts, 14, 10, 1, 1)).toBeNull()
+        const [sheet] = repackSheets(parts, 14, 10, 1, 1, 'left', pairs)
+        expect(sheet.map(p => p.index).sort()).toEqual([0, 1, 2])
+        expect(sheet.find(p => p.index === 1).rotation).toBe(180)
+        expect(sheet.map(p => p.x).sort((a, b) => a - b)).toEqual([0, 6, 9])
+        expect(repackSheets(parts, 13, 10, 1, 1, 'left', pairs)).toBeNull()
+    })
+
     it('départage les mêmes pièces par largeur ou hauteur selon la direction', () => {
         const parts = [box(20, 20), box(20, 20)]
         expect(repackSheets(parts, 100, 100, 2, 1, 'left')[0][1]).toMatchObject({ x: 0, y: 22 })

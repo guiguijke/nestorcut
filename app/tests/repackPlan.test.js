@@ -28,6 +28,31 @@ const assembled = result => ({
 })
 
 describe('Répartition finale des tôles', () => {
+    it('déplie les deux décrochements avec leurs origines et leurs angles propres', async () => {
+        const payload = order()
+        payload.instance.bins[0].shape.data.outer = rect(87, 59)
+        const coords = [[5, -3], [55, -3], [55, 22], [35, 22], [35, 51], [5, 51], [5, -3]]
+        payload.parts = [
+            { id: 8, count: 1, coords, rotations: [0] },
+            { id: 5, count: 1, coords, rotations: [180] },
+        ]
+        const before = { ...incumbent(), placed: 2 }
+        const after = await tryRepack(payload, before, result => ({ ...assembled(result), placed: 2 }))
+        expect(after.liveLayout.bins).toBe(1)
+        const items = after.result.alternatives[0].solution.layouts[0].placed_items
+        expect(items.map(p => [p.item_id, p.transformation.rotation])).toEqual([[8, 0], [5, 180]])
+        const [[x, y], [u, v]] = items.map(p => p.transformation.translation)
+        expect(x + 5).toBeCloseTo(2.05)
+        expect(y - 3).toBeCloseTo(2.05)
+        expect(v - 51).toBeCloseTo(2.05)
+        expect((u - 35) - (x + 55)).toBeCloseTo(2.1)
+        expect(before.liveLayout.bins).toBe(2)
+        payload.parts[1].rotations = [0]
+        const assemble = vi.fn()
+        expect(await tryRepack(payload, before, assemble)).toBe(before)
+        expect(assemble).not.toHaveBeenCalled()
+    })
+
     it('suit les rotations, les origines DXF et la marge moteur, sans toucher à la deuxième option', async () => {
         const after = await tryRepack(order(), incumbent(), assembled)
         const [best, second] = after.result.alternatives
