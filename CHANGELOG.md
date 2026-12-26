@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.45
+
+*FR*
+
+- À quantités fixes, dès qu’un plan complet est disponible, choisissez « Terminer avec le meilleur plan » pour lancer les contrôles de coupe sans attendre la fin de la recherche.
+- Si le premier plan échoue au contrôle du DXF, NestorCut peut vérifier d’autres plans complets déjà trouvés.
+- Pour les lots de 30 pièces maximum sur un seul format de tôle rectangulaire en stock limité, NestorCut essaie de redistribuer les pièces pour économiser une tôle.
+- Les pièces à décrochements ou à biseaux complémentaires peuvent s’emboîter en respectant le jeu et les rotations autorisées pour chaque pièce.
+
+*EN*
+
+- For fixed quantities, choose “Finish with best layout” as soon as a complete layout is available to start the cutting checks without waiting for the search to end.
+- If the first layout fails the DXF check, NestorCut can check other complete layouts it has already found.
+- For batches of up to 30 parts with a limited stock of rectangular sheets in one size, NestorCut tries to rearrange parts across sheets to save a sheet.
+- Parts with matching steps or sloping edges can fit together while keeping the required gap and respecting each part’s allowed rotations.
+
+*PT*
+
+- Com quantidades fixas, assim que houver uma disposição completa, escolha «Concluir com a melhor disposição» para iniciar as verificações de corte sem esperar pelo fim da pesquisa.
+- Se a primeira disposição falhar na verificação do DXF, o NestorCut pode verificar outras disposições completas já encontradas.
+- Para lotes de até 30 peças com um stock limitado de chapas retangulares de um único formato, o NestorCut tenta redistribuir as peças para poupar uma chapa.
+- As peças com recortes em degrau ou arestas inclinadas complementares podem encaixar entre si, respeitando a folga e as rotações permitidas para cada peça.
+
+*IT*
+
+- Con quantità fisse, appena è disponibile una disposizione completa, scegli «Termina con la disposizione migliore» per avviare i controlli di taglio senza attendere la fine della ricerca.
+- Se la prima disposizione non supera il controllo del DXF, NestorCut può verificare altre disposizioni complete già trovate.
+- Per lotti fino a 30 pezzi con una scorta limitata di lamiere rettangolari di un unico formato, NestorCut prova a ridistribuire i pezzi per risparmiare una lamiera.
+- I pezzi con gradini o bordi inclinati complementari possono incastrarsi rispettando la distanza richiesta e le rotazioni consentite per ogni pezzo.
+
+*DE*
+
+- Bei festen Stückzahlen können Sie mit „Mit bester Anordnung abschließen“ die Schnittprüfung starten, sobald eine vollständige Anordnung vorliegt und die Suche noch läuft.
+- Besteht die erste Anordnung die DXF-Prüfung nicht, kann NestorCut weitere bereits gefundene vollständige Anordnungen prüfen.
+- Bei bis zu 30 Teilen und einem begrenzten Vorrat an rechteckigen Blechen eines Formats versucht NestorCut, die Teile so umzuverteilen, dass ein Blech eingespart wird.
+- Teile mit passenden Stufen oder schrägen Kanten können ineinandergreifen. Dabei bleiben der vorgegebene Abstand und die zulässigen Drehwinkel jedes Teils gewahrt.
+
+*ES*
+
+- Con cantidades fijas, en cuanto haya una distribución completa, elige «Finalizar con la mejor distribución» para iniciar las comprobaciones de corte sin esperar a que termine la búsqueda.
+- Si la primera distribución no supera la comprobación del DXF, NestorCut puede comprobar otras distribuciones completas que ya ha encontrado.
+- Para lotes de hasta 30 piezas con existencias limitadas de chapas rectangulares de un solo formato, NestorCut intenta redistribuir las piezas para ahorrar una chapa.
+- Las piezas con escalones o bordes inclinados complementarios pueden encajar entre sí respetando la separación y los giros permitidos para cada pieza.
+
 ## V0.9.44
 
 *FR*
