@@ -2472,7 +2472,9 @@ export async function buildAlternativeArtifacts(result, payload, qa = null) {
                     }
                 }
             }
-            if (!selfContained && !alt.structural && finishKept !== 'spp' && !shapedJob
+            // La redistribution finale conserve les autres tôles, déjà en
+            // coordonnées réelles. Ne plus déplacer de poses entre tôles.
+            if (!alt.tailRepacked && !selfContained && !alt.structural && finishKept !== 'spp' && !shapedJob
                 && ((payload?.problem || 'spp') !== 'spp' || layouts.length >= 2)) {
                 fillResidualBands(parts, layouts, space, payload, postPass)
                 // A13 (audit 2026-09-03) : le pass résidiel déplace des

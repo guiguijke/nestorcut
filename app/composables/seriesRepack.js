@@ -1,5 +1,6 @@
 import { ringArea } from '../utils/sheetShape.js'
 import { contourPairs } from './contourPairs.js'
+import { packMixed } from './mixedSeries.js'
 import { repackSheets, REPACK_MAX_PARTS } from './sheetRepack.js'
 
 const EXTRA_SEARCHES = 16
@@ -175,8 +176,15 @@ export function packSeries(types, width, height, gap, limit, bias) {
     const size = counts.reduce((sum, n) => sum + n, 0)
     if (size <= REPACK_MAX_PARTS) {
         const one = batch(types, counts, 1, width, height, gap, limit, bias)
-        return one && [one]
+        return one ? [one] : packMixed(types, width, height, gap, limit, bias)
     }
+    const previous = repeated(types, width, height, gap, limit, bias, size)
+    if (types.length < 2) return previous
+    const target = previous ? previous.reduce((n, batch) => n + batch.copies * batch.sheets.length, 0) - 1 : limit
+    return packMixed(types, width, height, gap, target, bias) ?? previous
+}
+
+function repeated(types, width, height, gap, limit, bias, size) {
     const tiles = tilePairs(types, width, height, gap, limit, bias)
     if (tiles) limit = tiles.count - 1
     if (size > REPACK_MAX_PARTS * limit) return tiles?.series ?? null

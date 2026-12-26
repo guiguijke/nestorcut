@@ -2,24 +2,27 @@ import { enginePlacedById, sheetDims } from './localBridge'
 import { bbox, isAxisRect, rotatedBbox } from './structureClient'
 import { REPACK_MAX_PARTS } from './sheetRepack'
 import { packSeries } from './seriesRepack'
+import { ringArea } from '../utils/sheetShape'
 
 // Keep a small reserve for the conversion to engine floats and DXF coordinates.
 const RESERVE_MM = 0.05
 
-// Start from the original outlines. The incumbent's translations have already
-// been shifted into the real sheet frame and must never be shifted again.
-function seriesCandidate(payload, limit, bias = 'left') {
+function canRepack(payload, limit) {
     const bin = payload.instance?.bins?.[0]
     if (payload.problem !== 'bpp' || payload.instance?.bins?.length !== 1 ||
         payload.stockPriority || payload.shapedSheets?.length || payload.requestedEdge < 0 ||
         payload.meta || payload.maxFill || payload.touchingCircleLayouts || payload.leadInReserve?.length ||
         payload.polylineArcs || !Number.isSafeInteger(limit) || limit < 1 ||
         !Number.isSafeInteger(bin?.stock) || bin.stock < limit || bin.shape?.data?.inner?.length ||
-        !isAxisRect(bin.shape.data.outer)) return null
+        !isAxisRect(bin.shape.data.outer)) return false
+    return payload.parts.every(p => !p.block && !p.holes?.length && Number.isSafeInteger(p.count) && p.count > 0)
+}
 
+// Start from the original outlines, in engine coordinates.
+function seriesCandidate(payload, limit, bias = 'left') {
+    const bin = payload.instance.bins[0]
     const parts = []
     for (const p of payload.parts) {
-        if (p.block || p.holes?.length || !Number.isSafeInteger(p.count) || p.count < 1) return null
         const angles = p.rotations?.length ? p.rotations : [0]
         const quarter = angles.filter(a => Number.isFinite(a) && a % 90 === 0)
         if (!quarter.length) return null
@@ -55,6 +58,78 @@ function seriesCandidate(payload, limit, bias = 'left') {
     return { bias, rank: 0, solution: { layouts, cost: layouts.length * (bin.cost ?? 1) } }
 }
 
+// At most eight groups, each a single bounded search. Only the local
+// neighbourhood has to fit in one mask, not the entire order.
+const TAIL_SHEETS = 5
+
+function tailCandidate(payload, plan, bias, target) {
+    const original = plan.result?.alternatives?.[0]?.solution?.layouts
+    if (!Array.isArray(original) || original.length < 3 || original.length !== plan.alternatives[0].layoutCount) return null
+    const saving = original.length - target
+    if (saving >= TAIL_SHEETS) return null
+    const areas = new Map(payload.parts.map(p => [String(p.id), ringArea(p.coords)]))
+    const sheets = []
+    for (const layout of original) {
+        if ((layout.container_id ?? 0) !== 0 || !layout.placed_items?.length) return null
+        const area = layout.placed_items.reduce((a, pi) => a + areas.get(String(pi.item_id)), 0)
+        if (!(area > 0)) return null
+        sheets.push({ index: sheets.length, area, layout })
+    }
+    const [width, height] = sheetDims(payload, 0)
+    const sparse = [...sheets].sort((a, b) => a.area - b.area || b.index - a.index)
+    const options = []
+    for (let n = saving + 1; n <= TAIL_SHEETS && n < sheets.length; n++) {
+        for (const group of [sheets.slice(-n), sparse.slice(0, n)]) {
+            if (group.reduce((n, s) => n + s.layout.placed_items.length, 0) > REPACK_MAX_PARTS) continue
+            const area = group.reduce((a, s) => a + s.area, 0)
+            const potential = n - Math.ceil(area / (width * height))
+            if (potential >= saving) options.push({ group, potential })
+        }
+    }
+    // Prefer a larger possible saving, then disturb fewer sheets.
+    options.sort((a, b) => b.potential - a.potential || a.group.length - b.group.length)
+    const seen = new Set()
+    for (const { group } of options) {
+        const counts = enginePlacedById({ solution: { layouts: group.map(s => s.layout) } })
+        const parts = payload.parts.filter(p => counts.has(String(p.id)))
+            .map(p => ({ ...p, count: counts.get(String(p.id)) }))
+        const key = JSON.stringify(parts.map(p => [p.id, p.count]))
+        if (seen.has(key)) continue
+        seen.add(key)
+        const alt = seriesCandidate({ ...payload, parts }, group.length - saving, bias)
+        if (!alt) continue
+
+        // The incumbent has already passed layoutsToRealFrame. Keep its
+        // original Y axis and both translations, without adding the edge
+        // shift again. Only the new sheets are in the engine frame.
+        const keep = sheets.filter(s => !group.includes(s)).map(({ layout }) => ({
+            container_id: 0, edgeReal: true,
+            placed_items: layout.placed_items.map(({ item_id, transformation }) => ({
+                item_id, transformation: { ...transformation, translation: [...transformation.translation] },
+            })),
+        }))
+        const layouts = [...keep, ...alt.solution.layouts]
+        return { ...alt, tailRepacked: true,
+            solution: { layouts, cost: layouts.length * (payload.instance.bins[0].cost ?? 1) } }
+    }
+    return null
+}
+
+async function checkedPlan(payload, plan, assemble, alt, limit, requested) {
+    const next = await assemble({ ...plan.result, alternatives: [alt] })
+    const improved = next.alternatives[0]
+    const report = improved?.report
+    if (next.cutExportError || next.allAlternativesInvalid || next.placed !== requested ||
+        !improved || improved.layoutCount > limit || report?.unplaced !== 0 ||
+        improved.dxfs?.length !== improved.layoutCount || next.liveLayout?.bins !== improved.layoutCount ||
+        next.jobSheets?.[0]?.length !== improved.layoutCount || report.verifyStatus !== 'measured' ||
+        report.insideSheet !== true || report.overlapFree !== true || report.spacingOk !== true ||
+        report.edgeOk === false || report.duplicatePoses || report.holesOverflow ||
+        report.cutClearance?.status !== 'measured') return null
+    const counts = enginePlacedById(next.result.alternatives[0])
+    return payload.parts.every(p => counts.get(String(p.id)) === p.count) ? next : null
+}
+
 // Rebuild the proposed replacement in isolation. A failed geometry check or
 // cut export must leave every artifact of the incumbent available.
 export async function tryRepack(payload, plan, assemble) {
@@ -68,20 +143,21 @@ export async function tryRepack(payload, plan, assemble) {
         if (!Number.isSafeInteger(requested) || (repair && requested <= REPACK_MAX_PARTS) ||
             (!failed && plan.placed + best.report.unplaced !== requested)) return plan
         const limit = repair ? payload.instance?.bins?.[0]?.stock : best.layoutCount - 1
-        const alt = seriesCandidate(payload, limit, best?.strategy ?? payload.engineConfig?.biases?.[0])
-        if (!alt) return plan
-        const next = await assemble({ ...plan.result, alternatives: [alt] })
-        const improved = next.alternatives[0]
-        const report = improved?.report
-        if (next.cutExportError || next.allAlternativesInvalid || next.placed !== requested ||
-            !improved || improved.layoutCount > limit || report?.unplaced !== 0 ||
-            improved.dxfs?.length !== improved.layoutCount || next.liveLayout?.bins !== improved.layoutCount ||
-            next.jobSheets?.[0]?.length !== improved.layoutCount || report.verifyStatus !== 'measured' ||
-            report.insideSheet !== true || report.overlapFree !== true || report.spacingOk !== true ||
-            report.edgeOk === false || report.duplicatePoses || report.holesOverflow ||
-            report.cutClearance?.status !== 'measured') return plan
-        const counts = enginePlacedById(next.result.alternatives[0])
-        if (payload.parts.some(p => counts.get(String(p.id)) !== p.count)) return plan
+        if (!canRepack(payload, limit)) return plan
+        const bias = best?.strategy ?? payload.engineConfig?.biases?.[0]
+        const global = seriesCandidate(payload, limit, bias)
+        let next = null
+        if (!repair) {
+            try {
+                const target = global ? global.solution.layouts.length - 1 : limit
+                const tail = tailCandidate(payload, plan, bias, target)
+                if (tail) next = await checkedPlan(payload, plan, assemble, tail, target, requested)
+            } catch (error) {
+                console.warn('[local] tail repack failed', error)
+            }
+        }
+        if (!next && global) next = await checkedPlan(payload, plan, assemble, global, limit, requested)
+        if (!next) return plan
 
         if (failed) return next
         if (repair) {
@@ -103,7 +179,7 @@ export async function tryRepack(payload, plan, assemble) {
         return {
             ...plan, liveLayout: next.liveLayout,
             result: { ...plan.result, alternatives: [next.result.alternatives[0], ...plan.result.alternatives.slice(1)] },
-            alternatives: [improved, ...plan.alternatives.slice(1)],
+            alternatives: [next.alternatives[0], ...plan.alternatives.slice(1)],
             jobSheets: [next.jobSheets[0], ...plan.jobSheets.slice(1)],
         }
     } catch (error) {
