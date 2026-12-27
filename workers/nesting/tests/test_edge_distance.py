@@ -92,11 +92,42 @@ def make_input(files, sheets, space=2, edge=None, directions=None,
                         "level": "browser"}}
 
 
+@pytest.mark.parametrize("owner,project", [("u2", "p1"), ("u1", "p2"), ("u1", None)])
+def test_source_outside_job_is_rejected(monkeypatch, owner, project):
+    files = FakeCollection([{"slug": "a", "ownerId": owner, "projectSlug": project}])
+    monkeypatch.setattr(m, "db", FakeDb(user_dxf_files=files))
+    monkeypatch.setattr(m, "get_dek", lambda *_: None)
+    monkeypatch.setattr(m, "resolve_polygon_parts", lambda *_: pytest.fail("unscoped read"))
+    job = {"slug": "job", "ownerId": "u1", "projectSlug": "p1", "params": {},
+           "files": [{"slug": "a", "count": 1, "ownerId": owner, "projectSlug": project}]}
+    with pytest.raises(ValueError, match="source unavailable"):
+        m.nesting_process(job)
+
+
+def test_seeded_demo_requires_technical_owner_and_explicit_flag(monkeypatch):
+    job = {"ownerId": "u1", "projectSlug": "demo", "files": [{"slug": "a", "count": 1}]}
+    files = FakeCollection([
+        {"slug": "a", "ownerId": "u1", "projectSlug": "demo", "isDemo": True},
+        {"slug": "a", "ownerId": "demo", "projectSlug": "demo"},
+    ])
+    monkeypatch.setattr(m, "db", FakeDb(user_dxf_files=files))
+    with pytest.raises(ValueError, match="source unavailable"):
+        m.convert_files_to_input_items(job)
+    files.docs.append({"slug": "a", "ownerId": "demo", "projectSlug": "demo", "isDemo": True,
+                       "polygonParts": [{"coordinates": rect(30, 20), "handles": ["A"]}]})
+    assert m.convert_files_to_input_items(job)[0]["file_slug"] == "a"
+    # A client-provided flag on a private job or request does not grant demo access.
+    job.update(projectSlug="p1", isDemo=True)
+    job["files"][0].update(projectSlug="demo", ownerId="demo", isDemo=True)
+    with pytest.raises(ValueError, match="source unavailable"):
+        m.convert_files_to_input_items(job)
+
+
 def run_job(mp, inp, local=True):
     """Rejoue l'entrée « navigateur » dans le worker (vrai
     convert_files_to_input_items, base factice). Rend (job, exception)."""
     files_db = FakeCollection([
-        {"slug": f["slug"], "name": f["name"], "ownerId": "u1",
+        {"slug": f["slug"], "name": f["name"], "ownerId": "u1", "projectSlug": "p1",
          "polygonParts": [{"coordinates": p["coordinates"], "holes": p["holes"],
                            "handles": p["handles"], "color": p["color"]}
                           for p in f["parts"]]}

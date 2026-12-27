@@ -235,7 +235,7 @@ def main():
             dxf_bytes, handles = make_dxf(rings)
             write_gridfs(bucket, f["slug"], dxf_bytes, OWNER, None)
             db["user_dxf_files"].update_one(
-                {"slug": f["slug"]},
+                {"ownerId": OWNER, "projectSlug": "bench-project", "slug": f["slug"]},
                 {"$set": {
                     "slug": f["slug"],
                     "ownerId": OWNER,

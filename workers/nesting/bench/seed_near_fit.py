@@ -54,7 +54,7 @@ def main():
     db["users"].update_one({"id": OWNER}, {"$setOnInsert": {"id": OWNER}}, upsert=True)
     write_gridfs(bucket, slug, dxf_bytes, OWNER, None)
     db["user_dxf_files"].update_one(
-        {"slug": slug},
+        {"ownerId": OWNER, "projectSlug": "bench-project", "slug": slug},
         {"$set": {
             "slug": slug,
             "ownerId": OWNER,

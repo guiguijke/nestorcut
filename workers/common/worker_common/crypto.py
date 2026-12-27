@@ -40,6 +40,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from gridfs.errors import NoFile
 
 PLAINTEXT_BLOCK = 256 * 1024
 NONCE_SIZE = 12
@@ -239,26 +240,35 @@ def wipe_job_dek(db, collection_name: str, doc_id) -> None:
         logger.error(f"Failed to wipe job DEK state: {e}")
 
 
-def get_file_metadata(bucket, filename: str):
-    """Metadata of the latest GridFS file version (uploadDate desc).
+def _owned_versions(bucket, filename: str, owner_id: str):
+    if not all(isinstance(s, str) and s for s in (filename, owner_id)):
+        raise ValueError("Missing or invalid file identity")
+    return bucket.find({"filename": filename, "metadata.ownerId": owner_id})
 
-    pymongo's GridFSBucket.find yields GridOut objects (not dicts), hence the
-    attribute access.
-    """
-    grid_out = bucket.find({"filename": filename}).sort("uploadDate", -1).limit(1).next()
-    return grid_out.metadata or {}
+
+def delete_owned_gridfs(bucket, filename: str, owner_id: str):
+    """Delete only the selected owner's versions, including their chunks."""
+    for version in _owned_versions(bucket, filename, owner_id):
+        try:
+            bucket.delete(version._id)
+        except NoFile:
+            pass  # A concurrent cleanup already removed this version.
 
 
 def read_gridfs(bucket, filename: str, owner_id: str, dek=None) -> bytes:
     """Reads a GridFS file, transparently decrypting when it carries the enc
     flag. Raises VaultLockedError when encrypted but no DEK is available."""
-    metadata = get_file_metadata(bucket, filename)
-    data = bucket.open_download_stream_by_name(filename).read()
+    # GridOut binds the metadata and the chunks to the same immutable file id.
+    versions = _owned_versions(bucket, filename, owner_id).sort("uploadDate", -1).limit(1)
+    version = next(iter(versions), None)
+    if version is None:
+        raise NoFile("File unavailable")
+    metadata = version.metadata or {}
     if metadata.get("enc"):
         if dek is None:
             raise VaultLockedError(f"File '{filename}' is encrypted but the vault is locked")
-        return decrypt_bytes(dek, filename, owner_id, data)
-    return data
+        return decrypt_bytes(dek, filename, owner_id, version.read())
+    return version.read()
 
 
 def write_gridfs(bucket, filename: str, data: bytes, owner_id: str, dek=None, *, file_id=None):

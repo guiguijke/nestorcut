@@ -241,7 +241,27 @@ def _blocks_report(input_items, result_containers):
     return {"blocks": {"placed": placed_blocks, "pieces": pieces}}
 
 
-def convert_files_to_input_items(files, dek=None, stats=None):
+# Mirror shared/constants/demo.constants.js and server/plugins/4_demoProjectSeed.js.
+DEMO_PROJECT_SLUG = "demo"
+DEMO_OWNER_ID = "demo"
+
+
+def _source_owner(job):
+    # Only the seeded project shares inputs. Results still belong to the caller.
+    return DEMO_OWNER_ID if job["projectSlug"] == DEMO_PROJECT_SLUG else job["ownerId"]
+
+
+def _source_query(job, file_slug):
+    # Scope comes from the claimed job, never from an individual file entry.
+    query = {"ownerId": job.get("ownerId"), "projectSlug": job.get("projectSlug"), "slug": file_slug}
+    if not all(isinstance(s, str) and s for s in query.values()):
+        raise ValueError("File source unavailable")
+    if job["projectSlug"] == DEMO_PROJECT_SLUG:
+        query.update(ownerId=_source_owner(job), isDemo=True)
+    return query
+
+
+def convert_files_to_input_items(job, dek=None, stats=None):
     """Builds the nesting input items from the project's files.
 
     The requested gap (`space`) is enforced natively by jagua-rs via
@@ -254,12 +274,14 @@ def convert_files_to_input_items(files, dek=None, stats=None):
     """
     input_items = []
     id = 0
-    for file in files:
+    for file in job["files"]:
         file_slug = file.get("slug")
         count = file.get("count")
         rotations = file.get("rotations", [0, 90, 180, 270]) or [0.0]  # P-m.1 : [] -> [0] a l'entree
 
-        user_dxf_file = db["user_dxf_files"].find_one({"slug": file_slug})
+        user_dxf_file = db["user_dxf_files"].find_one(_source_query(job, file_slug))
+        if user_dxf_file is None:
+            raise ValueError("File source unavailable")
         # Decrypts the enc blob when the file was processed while the vault
         # was enabled; passes legacy plaintext through untouched.
         plogonParts = resolve_polygon_parts(db, user_dxf_file, dek)
@@ -591,8 +613,9 @@ def get_entities_from_dxf_file(dxf_file_slug, handles, owner_id=None, dek=None):
     Opens a DXF file and returns the doc object and a list of entities
     matching the given handles.
     """
-    if dxf_file_slug in dxf_document_cache:
-        doc = dxf_document_cache[dxf_file_slug]
+    key = (owner_id, dxf_file_slug)
+    if key in dxf_document_cache:
+        doc = dxf_document_cache[key]
     else:
         dxf_bytes = read_gridfs(valid_dxf_bucket, dxf_file_slug, owner_id, dek)
         doc = read_dxf(io.BytesIO(dxf_bytes))
@@ -604,7 +627,7 @@ def get_entities_from_dxf_file(dxf_file_slug, handles, owner_id=None, dek=None):
                 f"The stored DXF copy for file {dxf_file_slug} could not "
                 "be re-read (recovery failed). Re-upload the file."
             )
-        dxf_document_cache[dxf_file_slug] = doc
+        dxf_document_cache[key] = doc
 
     msp = doc.modelspace()
 
@@ -668,7 +691,6 @@ def _nesting_process_impl(doc):
     dxf_document_cache.clear()
 
     slug = doc.get("slug")
-    files = doc.get("files")
     params = doc.get("params")
     space = params.get("space") or 0
     allow_rotation = params.get("allowRotation", True)
@@ -721,7 +743,8 @@ def _nesting_process_impl(doc):
     # `space` devient l'INTERNE = demandé + marge, pour tout le pipeline.
     requested_space = space
     _simpl_stats = {}
-    input_items = convert_files_to_input_items(files, dek, _simpl_stats)
+    input_items = convert_files_to_input_items(doc, dek, _simpl_stats)
+    source_owner = _source_owner(doc)
     circular_parts = {}
     circle_sources_checked = set()
 
@@ -736,7 +759,7 @@ def _nesting_process_impl(doc):
         for group in groups.values():
             try:
                 shapes = circular_parts_by_item(group, lambda slug, handles:
-                    get_entities_from_dxf_file(slug, handles, owner_id, dek)[1])
+                    get_entities_from_dxf_file(slug, handles, source_owner, dek)[1])
             except Exception:
                 if not optional:
                     raise
@@ -790,7 +813,7 @@ def _nesting_process_impl(doc):
             if file_slug:
                 try:
                     name = (db["user_dxf_files"].find_one(
-                        {"slug": file_slug}, {"name": 1}) or {}).get("name")
+                        _source_query(doc, file_slug), {"name": 1}) or {}).get("name")
                 except Exception:
                     name = None
             return name or file_slug
@@ -897,7 +920,7 @@ def _nesting_process_impl(doc):
             if p.get("slug"):
                 try:
                     p["name"] = (db["user_dxf_files"].find_one(
-                        {"slug": p["slug"]}, {"name": 1}) or {}).get("name")
+                        _source_query(doc, p["slug"]), {"name": 1}) or {}).get("name")
                 except Exception:
                     p["name"] = None
         message = too_large_message(
@@ -1743,7 +1766,7 @@ def _nesting_process_impl(doc):
             _fname = None
             if _target.get("slug"):
                 _fdoc = db["user_dxf_files"].find_one(
-                    {"slug": _target["slug"]}, {"name": 1}) or {}
+                    _source_query(doc, _target["slug"]), {"name": 1}) or {}
                 _fname = _fdoc.get("name")
             _message = (item_geometry_message if _item_id is not None
                         else item_unplaceable_message)
@@ -2803,9 +2826,9 @@ def _nesting_process_impl(doc):
         }:
             if not fslug:
                 continue
-            doc = db["user_dxf_files"].find_one({"slug": fslug}, {"name": 1}) or {}
-            if doc.get("name"):
-                names[fslug] = doc["name"]
+            source = db["user_dxf_files"].find_one(_source_query(doc, fslug), {"name": 1}) or {}
+            if source.get("name"):
+                names[fslug] = source["name"]
         thin = thin_parts(thin_items_seen, part_index_by_id, names)
         thin_count = thin_named_count(thin_items_seen, part_index_by_id)
         logger.info("thin parts (inflation fallback)", extra={
@@ -2853,7 +2876,7 @@ def _nesting_process_impl(doc):
     # An unplaced source of a legitimately partial job is never exported.
     cut_drawings = None
     try:
-        cut_drawings = _prepare_cut_drawings(input_items, export_plans, owner_id, dek)
+        cut_drawings = _prepare_cut_drawings(input_items, export_plans, source_owner, dek)
         for alt, alt_slug, containers in export_plans:
             alt["dxf_files"], alt["svg_files"] = build_result_dxf_files(
                 owner_id, alt_slug, containers, input_items, add_out_shape, requested_space, dek,

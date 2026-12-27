@@ -99,7 +99,7 @@ def piece_floor(dxf_text):
 def main():
     db = MongoClient(os.environ["MONGO_URI"]).get_default_database()
     files = list(db["user_dxf_files"].find(
-        {"projectSlug": "demo", "processingStatus": "completed"},
+        {"ownerId": "demo", "projectSlug": "demo", "isDemo": True, "processingStatus": "completed"},
         {"slug": 1, "demoQuantity": 1}))
     assert len(files) == 24, f"projet démo incomplet : {len(files)} fichiers"
     job_files = [{"slug": f["slug"], "count": int(f["demoQuantity"]),

@@ -43,8 +43,10 @@ def _convert(monkeypatch, ring):
 
     monkeypatch.setattr(m, "db", {"user_dxf_files": FakeFiles()})
     stats = {}
-    items = m.convert_files_to_input_items(
-        [{"slug": "a.dxf", "count": 2, "rotations": [0]}], None, stats)
+    items = m.convert_files_to_input_items({
+        "ownerId": "u1", "projectSlug": "p1",
+        "files": [{"slug": "a.dxf", "count": 2, "rotations": [0]}],
+    }, None, stats)
     return items, stats
 
 

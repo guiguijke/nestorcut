@@ -514,7 +514,12 @@ class _FakeBucket:
         self.files = dict(files)
         self.deleted = []
 
-    def delete_by_name(self, filename):
+    def find(self, query):
+        from types import SimpleNamespace
+        assert query["metadata.ownerId"] == "u"
+        return [SimpleNamespace(_id=query["filename"])] if query["filename"] in self.files else []
+
+    def delete(self, filename):
         self.deleted.append(filename)
         self.files.pop(filename, None)
 
@@ -553,6 +558,7 @@ def test_premiere_application_garde_l_original(scale_env):
     # L'original est gardÃ© AVANT l'Ã©crasement â€” bit-identique Ã  ce qui Ã©tait
     # en base : c'est ce que Â« RÃ©initialiser l'Ã©chelle Â» restaurera.
     assert bucket.files["f-abc.dxf.orig"] == b"CANONIQUE"
+    assert bucket.deleted == ["f-abc.dxf"]
     # Le document porte facteur + appliquÃ© (Ã©crits par l'appel).
     sets = coll.updates[-1][1]["$set"]
     assert sets["importScaleApplied"] is True
@@ -583,7 +589,7 @@ def test_restore_replace_la_copie_et_retire_le_drapeau(scale_env):
     # La copie d'origine ne sert plus (la prochaine application en gardera
     # une neuve â€” identique : les octets restaurÃ©s SONT l'original).
     assert "f-abc.dxf.orig" not in bucket.files
-    assert "f-abc.dxf.orig" in bucket.deleted
+    assert bucket.deleted == ["f-abc.dxf", "f-abc.dxf.orig"]
     # Le drapeau est retirÃ© : un crash-reprise ne restaurera pas deux fois.
     assert coll.updates[-1][1]["$unset"] == {"importScaleReset": ""}
     assert "importScaleReset" not in doc

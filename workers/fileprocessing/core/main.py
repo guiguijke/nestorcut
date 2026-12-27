@@ -35,6 +35,7 @@ from core.dwg_convert import (
 )
 from worker_common.colors import pick_colors
 from worker_common.crypto import (
+    delete_owned_gridfs,
     encrypt_polygon_parts,
     get_dek,
     read_gridfs,
@@ -48,14 +49,20 @@ user_dxf_files_svg_bucket = get_bucket("userDxfFilesSvg")
 
 _drawing_cache = {}
 
+
+def _drawing_key(doc):
+    return doc["ownerId"], doc.get("projectSlug"), doc["slug"]
+
+
 def _getting_drawing(doc) -> Drawing:
     logger = setup_logger("getting_drawing")
     dxf_file_slug = doc["slug"]
     
     logger.info("Getting drawing", extra={"slug": dxf_file_slug})
     
-    if dxf_file_slug in _drawing_cache:
-        return _drawing_cache[dxf_file_slug]
+    key = _drawing_key(doc)
+    if key in _drawing_cache:
+        return _drawing_cache[key]
     
     if not doc.get("isDxfCopyExist", False):
         raise Exception("Dxf copy not exists")
@@ -68,7 +75,7 @@ def _getting_drawing(doc) -> Drawing:
     drawing = ezdxf.read(io.StringIO(dxf_bytes.decode("utf-8-sig")))
     # Legacy copies already hold mm coordinates but can declare meters.
     drawing.header["$INSUNITS"] = 4
-    _drawing_cache[dxf_file_slug] = drawing
+    _drawing_cache[key] = drawing
     
     return drawing
 
@@ -148,7 +155,7 @@ def _make_dxf_copy(doc) -> Drawing:
     dxf_copy_bytes = dxf_copy_text.encode('utf-8')
  
     try:
-        valid_dxf_bucket.delete_by_name(filename=dxf_file_slug)
+        delete_owned_gridfs(valid_dxf_bucket, dxf_file_slug, user_id)
     except Exception as e:
         logger.info("Error deleting dxf file", extra={"error": e})
         
@@ -339,13 +346,13 @@ def _rewrite_scaled_copy(doc, drawing, factor, logger):
     stream.close()
     dek = get_dek(db, doc)
     try:
-        valid_dxf_bucket.delete_by_name(filename=doc["slug"])
+        delete_owned_gridfs(valid_dxf_bucket, doc["slug"], doc["ownerId"])
     except Exception as exc:  # noqa: BLE001
         logger.info("scaled copy: delete failed", extra={"error": str(exc)[:120]})
     write_gridfs(valid_dxf_bucket, doc["slug"], scaled_bytes, doc["ownerId"], dek)
     # Le cache de lecture porte l'ANCIEN document : le vider, sinon la
     # relecture rendrait le dessin non mis a l'echelle.
-    _drawing_cache.pop(doc["slug"], None)
+    _drawing_cache.pop(_drawing_key(doc), None)
     db["user_dxf_files"].update_one(
         {"_id": doc["_id"]},
         {"$set": {
@@ -372,17 +379,17 @@ def _restore_original_copy(doc, logger):
     dek = get_dek(db, doc)
     orig_bytes = read_gridfs(valid_dxf_bucket, f"{doc['slug']}.orig", doc["ownerId"], dek)
     try:
-        valid_dxf_bucket.delete_by_name(filename=doc["slug"])
+        delete_owned_gridfs(valid_dxf_bucket, doc["slug"], doc["ownerId"])
     except Exception as exc:  # noqa: BLE001
         logger.info("scale reset: delete failed", extra={"error": str(exc)[:120]})
     write_gridfs(valid_dxf_bucket, doc["slug"], orig_bytes, doc["ownerId"], dek)
     # La copie d'origine ne sert plus : la prochaine mise a l'echelle en
     # gardera une neuve (identique — les octets restaures SONT l'original).
     try:
-        valid_dxf_bucket.delete_by_name(filename=f"{doc['slug']}.orig")
+        delete_owned_gridfs(valid_dxf_bucket, f"{doc['slug']}.orig", doc["ownerId"])
     except Exception as exc:  # noqa: BLE001
         logger.info("scale reset: orig delete failed", extra={"error": str(exc)[:120]})
-    _drawing_cache.pop(doc["slug"], None)
+    _drawing_cache.pop(_drawing_key(doc), None)
     db["user_dxf_files"].update_one(
         {"_id": doc["_id"]},
         {"$unset": {"importScaleReset": ""}},

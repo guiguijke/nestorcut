@@ -122,9 +122,11 @@ def test_engine_gets_internal_and_verify_layout_gets_requested(monkeypatch):
         assert m_ == pytest.approx(margin, abs=1e-9)
 
 
-@pytest.mark.parametrize(('unit', 'scale', 'insunits'), [('mm', 1, 4), ('inch', 25.4, 1)])
+@pytest.mark.parametrize(('unit', 'scale', 'insunits', 'project', 'source_owner'),
+                         [('mm', 1, 4, 'p1', 'u1'), ('inch', 25.4, 1, 'p1', 'u1'),
+                          ('mm', 1, 4, 'demo', 'demo')])
 @pytest.mark.parametrize('case', ['tangent', 'tangent_partial', 'tangent_bad_source', 'fallback', 'fallback_unplaced'])
-def test_circle_overlap_is_discarded_before_real_export(monkeypatch, unit, scale, insunits, case):
+def test_circle_overlap_is_discarded_before_real_export(monkeypatch, unit, scale, insunits, project, source_owner, case):
     engine_has_tangent = case.startswith('tangent')
     monkeypatch.setenv('NEST_REVEAL_STEP_SEC', '0')
     source = ezdxf.new()
@@ -145,7 +147,7 @@ def test_circle_overlap_is_discarded_before_real_export(monkeypatch, unit, scale
     source.write(drawing)
 
     job = {
-        '_id': 'job-circles', 'slug': 'circles', 'projectSlug': 'p1', 'ownerId': 'u1',
+        '_id': 'job-circles', 'slug': 'circles', 'projectSlug': project, 'ownerId': 'u1',
         'status': 'processing', 'files': [{'slug': 'disc', 'count': 2, 'rotations': [0.0, 180.0]}],
         'params': {'sheets': [{'width': 100 if engine_has_tangent else 18,
                                'height': 51 if case == 'fallback_unplaced' else (100 if engine_has_tangent else 34),
@@ -163,7 +165,8 @@ def test_circle_overlap_is_discarded_before_real_export(monkeypatch, unit, scale
         {'coordinates': ring, 'holes': [], 'handles': [handle]},
     ])
 
-    def read_source(_bucket, slug, *_):
+    def read_source(_bucket, slug, owner, *_):
+        assert owner == source_owner
         if slug == 'unused' and case == 'tangent_bad_source':
             raise OSError('unreadable DXF')
         assert slug == 'disc' or (slug == 'unplaced-disc' and case == 'fallback_unplaced')
@@ -172,7 +175,8 @@ def test_circle_overlap_is_discarded_before_real_export(monkeypatch, unit, scale
     monkeypatch.setattr(m, 'read_gridfs', read_source)
     exported = {}
 
-    def save_dxf(_owner, name, doc, _dek):
+    def save_dxf(owner, name, doc, _dek):
+        assert owner == job['ownerId']
         stream = io.StringIO()
         doc.write(stream)
         exported[name] = ezdxf.read(io.StringIO(stream.getvalue()))

@@ -106,9 +106,10 @@ class TestConvertFilesToInputItems:
                 self["user_dxf_files"] = FakeFiles()
 
         monkeypatch.setattr(m, "db", FakeDb())
-        return m.convert_files_to_input_items(
-            [{"slug": slug, "count": 2, "rotations": [0, 90]} for slug in parts_by_slug],
-        )
+        return m.convert_files_to_input_items({
+            "ownerId": "u1", "projectSlug": "p1",
+            "files": [{"slug": slug, "count": 2, "rotations": [0, 90]} for slug in parts_by_slug],
+        })
 
     def test_multi_part_file_becomes_one_block_item(self, monkeypatch):
         parts = [

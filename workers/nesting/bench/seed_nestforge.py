@@ -161,7 +161,7 @@ def main():
         doc.write(buf)
         write_gridfs(bucket, slug, buf.getvalue().encode("ascii", "ignore"), OWNER, None)
         db["user_dxf_files"].update_one(
-            {"slug": slug},
+            {"ownerId": OWNER, "projectSlug": "bench-project", "slug": slug},
             {"$set": {
                 "slug": slug,
                 "ownerId": OWNER,
