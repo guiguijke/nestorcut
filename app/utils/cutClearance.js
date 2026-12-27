@@ -33,7 +33,14 @@ function decodeSheet(dxf, transforms, scale, original) {
     // peut lui-même comporter un calque BIN_BOUNDARY ou OUT_SHAPE.
     const border = entities[start]
     if (border?.layer !== 'BIN_BOUNDARY' || !border.closed) return null
-    const extra = entities.slice(start + 1)
+    // Les marquages ajoutés par l'écrivain suivent la tôle et ses zones.
+    // Leur nombre est vérifié à l'export. Le préfixe seul n'exclut jamais
+    // une entité de la coupe, notamment dans les anciens dessins.
+    const nMarks = dxf.markCount ?? 0
+    if (!Number.isSafeInteger(nMarks) || nMarks < 0 || start + nMarks >= entities.length) return null
+    const end = entities.length - nMarks
+    if (nMarks && entities.slice(end).some(e => e.bad || !e.layer?.startsWith('MARK_'))) return null
+    const extra = entities.slice(start + 1, end)
     if (extra.some(e => !['FORBIDDEN_ZONE', 'OUT_SHAPE'].includes(e.layer))) return null
     // Un défaut débouchant devient une entaille du contour livré. Conserver
     // son rôle de zone à espacer, et le bord d'origine, comme nest-report.

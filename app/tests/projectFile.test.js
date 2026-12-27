@@ -221,6 +221,84 @@ async function expectCode(promise, code) {
 
 const u8 = (buf) => new Uint8Array(buf)
 
+describe('fichier de projet .nestorcut : calques', () => {
+    const drawing = (...tags) => strToU8([0, 'SECTION', 2, 'ENTITIES', ...tags, 0, 'ENDSEC', 0, 'EOF', ''].join('\n'))
+    const marking = (y) => drawing(0, 'LINE', 5, '2F', 8, 'MARK_Scribe', 10, 1, 20, y, 11, 4, 21, y)
+    function classified() {
+        const { input, records: [record] } = sampleProject()
+        const outline = s => drawing(0, 'LWPOLYLINE', 5, '1A', 8, 'CUT_Profil', 90, 4, 70, 1,
+            10, 0, 20, 0, 10, s, 20, 0, 10, s, 20, s, 10, 0, 20, s).buffer
+        record.dxfBytes = outline(10)
+        record.origDxfBytes = outline(5)
+        record.parts[0].handles = ['1A']
+        record.parts[0].holes = []
+        record.layerPlan = {
+            layers: [
+                { name: 'Profil', output: 'CUT_Profil', role: 'cut', count: 1 },
+                { name: 'Scribe', output: 'MARK_Scribe', role: 'mark', count: 1 },
+                { name: 'Cotation', output: null, role: 'info', count: 3 },
+            ],
+            marks: marking(4),
+            originalMarks: marking(2),
+            groups: [{ handles: ['incorrect'], marks: [] }],
+        }
+        return input
+    }
+
+    it('préserve les calques, la copie avant échelle et les réglages, en recalculant les groupes', async () => {
+        const input = classified()
+        const file = await writeProjectFile(input)
+        const entries = unzipSync(file)
+        const manifest = JSON.parse(strFromU8(entries['manifest.json']))
+        expect(manifest.minReader).toBe(2)
+        expect(manifest.version).toBe(2)
+        expect(entries['pieces/p1.marks.dxf']).toEqual(marking(4))
+        expect(entries['pieces/p1.orig.marks.dxf']).toEqual(marking(2))
+        expect(strFromU8(entries['pieces/p1.json'])).not.toContain('incorrect')
+        const { fileRecords, snapshot } = materializeProject(await readProjectFile(file), deps())
+        expect(fileRecords[0].layerPlan).toEqual({ ...input.pieces[0].record.layerPlan,
+            groups: [{ handles: ['1A'], marks: ['2F'] }] })
+        expect(fileRecords[0].importScale).toBe(2)
+        expect(snapshot.countBySlug[fileRecords[0].slug]).toBe(12)
+        expect(fileRecords[1].layerPlan).toBeUndefined()
+    })
+
+    it('accepte les calques sans marquage et conserve le format historique des dossiers ordinaires', async () => {
+        const input = classified()
+        const { layerPlan } = input.pieces[0].record
+        layerPlan.layers.splice(1, 1)
+        layerPlan.marks = null
+        delete layerPlan.originalMarks
+        const file = await writeProjectFile(input)
+        const plan = materializeProject(await readProjectFile(file), deps()).fileRecords[0].layerPlan
+        expect(plan.marks).toBeNull()
+        expect(plan.layers).toEqual(layerPlan.layers)
+        const ordinary = await writeProjectFile(sampleProject().input)
+        expect(JSON.parse(strFromU8(unzipSync(ordinary)['manifest.json']))).toMatchObject({ version: 1, minReader: 1 })
+    })
+
+    it('refuse la perte des octets de marquage et les marques non attribuables', async () => {
+        const file = await writeProjectFile(classified())
+        const path = 'pieces/p1.marks.dxf'
+        const missing = await tamper(file, ({ files }) => { delete files[path] })
+        await expectCode(readProjectFile(missing), 'damaged')
+        const corrupt = await tamper(file, ({ files }) => { files[path] = marking(3) }, { rehash: false })
+        await expectCode(readProjectFile(corrupt), 'damaged')
+        const outside = await tamper(file, ({ files }) => { files[path] = marking(20) })
+        await expectCode(readProjectFile(outside), 'invalid')
+        const wrong = await tamper(file, ({ files }) => {
+            const meta = JSON.parse(strFromU8(files['pieces/p1.json']))
+            meta.layers[1].role = 'cut'
+            files['pieces/p1.json'] = strToU8(JSON.stringify(meta))
+        })
+        await expectCode(readProjectFile(wrong), 'invalid')
+        const downgrade = await tamper(file, ({ manifest }) => { manifest.minReader = 1 })
+        await expectCode(readProjectFile(downgrade), 'invalid')
+        const mismatch = await tamper(file, ({ manifest }) => { delete manifest.pieces[0].originalMarks })
+        await expectCode(readProjectFile(mismatch), 'invalid')
+    })
+})
+
 describe('fichier de projet .nestorcut : aller-retour', () => {
     it('restaure les rotations par nouvelle fiche, dont les 360 angles et le réglage hérité', async () => {
         const { input } = sampleProject()

@@ -19,7 +19,7 @@
 import init, {
     import_file, import_file_limited, import_sheet_limited, cut_sheet, offset_ring, open_holes, export_svg_sheet,
     compute_report,
-    export_checked_dxf_sheet,
+    export_checked_dxf_sheet, export_dxf,
     canonical_dxf, canonical_dxf_scaled, extract_dxf_parts, pinwheel_capacity,
 } from '/geometry/nest_geometry.js'
 
@@ -74,6 +74,11 @@ self.onmessage = async (event) => {
                 break
             case 'compute_report':
                 result = compute_report(args.json)
+                break
+            case 'export_dxf_marks':
+                // Même écrivain et mêmes transformations que la coupe, pour
+                // les seules entités de marquage déjà associées à une pièce.
+                result = export_dxf(args.bytes, args.json)
                 break
             case 'export_dxf_sheet':
             case 'export_checked_dxf_sheet':

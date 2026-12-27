@@ -878,6 +878,10 @@ async function explodeFiche(file) {
 async function importDxfReplacingJobFiche(file, slug, options = {}) {
     const state = filesState()
     const { importLocalFiles } = await import('./localImport')
+    const { isLayerFile } = await import('./dxfLayerReview')
+    // Explicit layer review imports an independent drawing. Never replace
+    // a same-named SheetCam source with differently classified geometry.
+    if (isLayerFile(file)) return importLocalFiles(file, slug, options)
     const nameEq = (a, b) => String(a || '').trim().toLowerCase()
         === String(b || '').trim().toLowerCase()
     const candidates = (state.projectFiles || []).filter(
@@ -963,7 +967,7 @@ async function addFiles(files, slug) {
         // un nom venu du binaire d'un `.job` remplace cette fiche en place.
         try {
             for (const file of files) {
-                await importDxfReplacingJobFiche(file, slug)
+                await importDxfReplacingJobFiche(file, slug, { reviewLayers: true })
             }
         } catch (err) {
             state.localImportError = err?.message || 'localImport.parseError'

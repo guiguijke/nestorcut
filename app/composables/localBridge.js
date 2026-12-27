@@ -17,6 +17,7 @@
  * en string pour les maps JS (l'instance les porte en nombre).
  */
 import { geoExportSvgSheet, geoComputeReport, geoExportDxfSheet } from './geometryClient'
+import { attachDxfMarks } from '../utils/dxfMarkExport.js'
 import { withSheetShapeSvg, shortHash } from '~~/app/utils/sheetDraw.js'
 import { sortStockFirst, unlimitedLayoutTest } from '~~/app/utils/sheetStock.js'
 import { maxFillCounts } from '../utils/maxFillReport.js'
@@ -2988,9 +2989,12 @@ export async function buildSheetDxf(jobSlug, layoutIndex, container, payload, so
         })
         const dxf = typeof exported === 'string' ? exported : exported?.content
         if (typeof dxf !== 'string' || !dxf.length) return null
+        const drawing = payload?.layerPlans
+            ? await attachDxfMarks(dxf, transforms, payload.layerPlans, outputUnit)
+            : { content: dxf }
         return {
             fileName: `${jobSlug}_part_${layoutIndex}.dxf`,
-            content: dxf,
+            ...drawing,
             ...(exported.counts ? { cutCounts: exported.counts } : {}),
         }
     } catch {

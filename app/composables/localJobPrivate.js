@@ -579,7 +579,13 @@ export async function buildClientPayload(meta) {
     // l'utilisateur et le fichier peut être supprimé ensuite.
     const fileNames = Object.fromEntries(records.map((r) => [r.slug, String(r.name || '')]))
     const revisions = records.map(r => r.storageRevision)
-    return { payload, openStrip, pendingCapacity, cutSources, sources, itemMap, placementSheets, fileNames, revisions, ...(sheetcam ? { sheetcam } : {}) }
+    // Send only the canonical marks and handle groups to the finalizer.
+    // Keep source names, original scales and all linework out of the solver.
+    const marked = records.filter(r => r.layerPlan)
+    const layerPlans = marked.length ? Object.fromEntries(marked.map(({ slug, layerPlan }) =>
+        [slug, { marks: layerPlan.marks, groups: layerPlan.groups }])) : null
+    return { payload, openStrip, pendingCapacity, cutSources, sources, itemMap, placementSheets, fileNames, revisions,
+        ...(layerPlans ? { layerPlans } : {}), ...(sheetcam ? { sheetcam } : {}) }
 }
 
 /**
@@ -713,12 +719,14 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Slug -> nom affiché du fichier (projet « Cet appareil » seulement).
     let fileNames = null
     let revisions = null
+    let layerPlans = null
     if (fetched?.mode === 'client-built') {
         try {
             const built = await buildClientPayload(fetched)
             payload = built.payload
             sources = built.sources
             localCutSources = built.cutSources
+            layerPlans = built.layerPlans
             openStrip = built.openStrip
             pendingCapacity = built.pendingCapacity
             itemMap = built.itemMap
@@ -864,7 +872,8 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     let previous = null
     let resume = null
     let historyRead = false
-    const finalPayload = () => localCutSources ? { ...payload, cutSources: localCutSources } : payload
+    const finalPayload = () => localCutSources
+        ? { ...payload, cutSources: localCutSources, ...(layerPlans ? { layerPlans } : {}) } : payload
     const assemble = async (result, requested, fallbacks) => {
         if (!historyRead && ownerId && projectSlug && fetched?.mode === 'client-built') {
             historyRead = true

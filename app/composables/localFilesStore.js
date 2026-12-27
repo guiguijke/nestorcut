@@ -136,5 +136,6 @@ export async function purgeProjectFiles(projectSlug) {
 /** Somme des octets stockés (dxfBytes) — garde-fou quota navigateur. */
 export async function localFilesBytes(projectSlug) {
     const all = await listLocalFiles(projectSlug)
-    return all.reduce((total, rec) => total + (rec?.dxfBytes?.byteLength || 0), 0)
+    return all.reduce((total, rec) => total + (rec?.dxfBytes?.byteLength || 0)
+        + (rec?.layerPlan?.marks?.byteLength || 0) + (rec?.layerPlan?.originalMarks?.byteLength || 0), 0)
 }

@@ -15,6 +15,12 @@
             <p class="file__name" :title="file.name">
                 {{ file.name }}
             </p>
+            <details v-if="file.dxfLayers?.length" class="file__layers" data-testid="dxf-layers-summary">
+                <summary>{{ layerText.title }} · {{ file.dxfLayers.length }}</summary>
+                <p v-for="layer of file.dxfLayers" :key="layer.name">
+                    <bdi>{{ layer.name }}</bdi> · {{ layerText[layer.role] }} → <bdi>{{ layer.output || layerText.excluded }}</bdi>
+                </p>
+            </details>
             <!-- Lot J8-c : provenance compacte pour une fiche issue d'un
                  `.job` — une puce « .job » et, en ligne secondaire, le NOM
                  DU FICHIER DÉPOSÉ. Le titre reste le nom du DESSIN (celui
@@ -152,8 +158,10 @@ import { themeType } from '~~/constants/theme.constants'
 import { composeCardLine } from '~/composables/importFindings'
 import { trackEvent } from '~/utils/track'
 import { useId, unref } from 'vue'
+import { dxfLayerText } from '~/utils/dxfLayerText'
 
-const { t, fmtNumber } = useLocale()
+const { t, fmtNumber, locale } = useLocale()
+const layerText = computed(() => dxfLayerText(unref(locale)))
 
 const props = defineProps({
     file: {
@@ -285,6 +293,18 @@ const openModal = () => {
         gap: 6px;
         min-width: 0;
         font-size: var(--fs-12);
+    }
+
+    &__layers {
+        width: 100%;
+        min-width: 0;
+        z-index: 1;
+        margin: -4px 0 8px;
+        font-size: var(--fs-12);
+        overflow-wrap: anywhere;
+        color: var(--text-2);
+        summary { color: var(--accent); cursor: pointer; font-weight: 600; }
+        p { margin-top: 4px; }
     }
 
     &__job-chip {

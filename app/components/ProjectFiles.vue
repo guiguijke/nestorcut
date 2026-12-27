@@ -14,6 +14,12 @@
         />
         <div v-if="local && !readonly" class="files__tools">
             <DxfInspector :project-files="projectFiles" :busy="busy" @import="addFiles" />
+            <button type="button" class="files__layers" :disabled="busy" data-testid="dxf-layers-open"
+                    @click="layerInput.click()">
+                {{ layerText.title }}
+            </button>
+            <input ref="layerInput" type="file" accept=".dxf" hidden :disabled="busy" :aria-label="layerText.title"
+                   data-testid="dxf-layers-file" @change="pickLayers" />
             <FabricationList v-if="projectFiles.length" :files="projectFiles" :busy="busy" />
         </div>
         <p v-if="rejectError" class="files__error">{{ t(rejectError, rejectParams) }}</p>
@@ -135,6 +141,9 @@ import FileError from "./FileError.vue";
 import { allQuantitiesAtOne } from '~/utils/quantityHint'
 import { maxFillReasonSlug } from '~/utils/maxFill'
 import { computePolicy } from '~/utils/computePolicy'
+import { markLayerFile } from '~/composables/dxfLayerReview'
+import { dxfLayerText } from '~/utils/dxfLayerText'
+import { MAX_UPLOAD_FILE_BYTES } from '~~/shared/constants/upload.constants'
 
 const { browserOnly } = computePolicy(useRuntimeConfig().public)
 
@@ -169,7 +178,18 @@ const uploadExtensions = computed(() =>
 )
 
 const emit = defineEmits(["addFiles"])
-const { t } = useLocale()
+const { t, locale } = useLocale()
+const layerText = computed(() => dxfLayerText(unref(locale)))
+const layerInput = ref(null)
+function pickLayers(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || props.busy || !props.local || props.readonly) return
+    if (!/\.dxf$/i.test(file.name)) return onRejected([file])
+    if (file.size > MAX_UPLOAD_FILE_BYTES) return onOversize([file])
+    markLayerFile(file)
+    addFiles([file])
+}
 const rejectError = ref('')
 const rejectParams = ref({})
 
@@ -309,6 +329,20 @@ const openModal = (file) => {
         flex-wrap: wrap;
         gap: 8px;
         margin-block: 8px;
+    }
+
+    &__layers {
+        height: 36px;
+        padding: 8px 12px;
+        font-size: var(--fs-13);
+        font-weight: 600;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius);
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+        &:enabled:hover { border-color: currentColor; }
+        &:disabled { opacity: .6; cursor: default; }
     }
 
     &__hint {

@@ -349,7 +349,8 @@ async function save() {
         const candidate = applyEdits(original, plan.value.sheets, false, { transfer: true, additions: plan.value.additions })
         const out = await assembleBrowserArtifactsOffThread({
             manual: true, result: manualSolution(candidate, option), sources: built.sources,
-            payload: { ...copyPayload(built.payload, candidate.additions), cutSources: built.cutSources, meta: null },
+            payload: { ...copyPayload(built.payload, candidate.additions), cutSources: built.cutSources, meta: null,
+                ...(built.layerPlans ? { layerPlans: built.layerPlans } : {}) },
             jobSlug: record.slug + '_edit', withPositions: true,
         })
         const copy = verifiedCopy(out, candidate, index, built.fileNames)

@@ -215,6 +215,17 @@ export async function geoExportDxfSheet(slugs, sourcesBytes, spec) {
     return { counts, content }
 }
 
+// Le marquage peut être ouvert ou ponctuel. Aucun de ses traits ne doit
+// participer à l'extraction des faces de coupe ni au calcul du cadre.
+export async function geoExportDxfMarks(bytes, transforms, outputUnit) {
+    const r = await call('export_dxf_marks', {
+        bytes,
+        json: JSON.stringify({ transforms, output_unit: outputUnit }),
+    })
+    if (!r.ok || !r.result) throw new Error('cut_geometry_unverified')
+    return r.result
+}
+
 /** J-090 : bytes DXF canoniques mm (import 100 % client — contrat d'export
  * par handle, miroir de la copie validDxf du pipeline serveur). */
 export async function geoCanonicalDxf(bytes, tol = 0.01) {

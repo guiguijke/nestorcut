@@ -8,9 +8,12 @@ import * as quantityHint from '../utils/quantityHint'
 import * as maxFill from '../utils/maxFill'
 import * as computePolicy from '../utils/computePolicy'
 import * as importFindings from '../composables/importFindings'
+import * as dxfLayerText from '../utils/dxfLayerText'
+import * as dxfLayerReview from '../composables/dxfLayerReview'
+import * as upload from '../../shared/constants/upload.constants'
 
 const component = name => resolve(__dirname, '../components/' + name + '.vue')
-const useLocale = () => ({ t: (key, params) => translate(key, 'fr', params), fmtNumber: String })
+const useLocale = () => ({ locale: ref('fr'), t: (key, params) => translate(key, 'fr', params), fmtNumber: String })
 const modules = { '~/utils/rotationChoice': rotations }
 const button = (view, key) => view.byTestId('piece-rotation-' + key)
 const click = (view, key) => view.click(button(view, key))
@@ -93,6 +96,8 @@ async function cards(files, options = {}) {
             '~~/constants/icon.constants': { iconType: {} }, '~~/constants/size.constants': { sizeType: {} },
             '~~/constants/theme.constants': { themeType: {} }, '~/utils/computePolicy': computePolicy,
             '~/utils/quantityHint': quantityHint, '~/utils/maxFill': maxFill,
+            '~/utils/dxfLayerText': dxfLayerText, '~/composables/dxfLayerReview': dxfLayerReview,
+            '~~/shared/constants/upload.constants': upload,
             '~/composables/importFindings': importFindings, '~/utils/track': { trackEvent: vi.fn() },
         },
         components: {
@@ -109,6 +114,30 @@ async function cards(files, options = {}) {
 
 const part = (slug, params = {}) => ({ slug, name: slug + '.dxf', processingStatus: 'done', count: 1, ...params })
 describe('project cards', () => {
+    it('reviews a DXF only on editable local projects and names the exported layers', async () => {
+        const onAddFiles = vi.fn()
+        const file = { name: 'PART.DXF', size: 32 }
+        const { view, props } = await cards([part('a', { dxfLayers: [
+            { name: 'Gravure', role: 'mark', output: 'MARK_Gravure' },
+            { name: 'Cotes', role: 'info', output: null },
+        ] })], { local: true, onAddFiles })
+        const summary = view.textOf(view.byTestId('dxf-layers-summary'))
+        expect(summary).toContain('MARK_Gravure')
+        expect(summary).toContain('Exclu du DXF')
+        const input = view.byTestId('dxf-layers-file')
+        input.props.onChange({ target: { files: [{ ...file, size: upload.MAX_UPLOAD_FILE_BYTES + 1 }] } })
+        expect(onAddFiles).not.toHaveBeenCalled()
+        input.props.onChange({ target: { files: [file] } })
+        expect(onAddFiles).toHaveBeenCalledWith([file])
+        props.readonly = true
+        await nextTick()
+        expect(view.byTestId('dxf-layers-open')).toBeNull()
+        props.readonly = false
+        props.local = false
+        await nextTick()
+        expect(view.byTestId('dxf-layers-open')).toBeNull()
+    })
+
     it('updates only the selected block, follows global changes on inherited cards, and ignores expired files', async () => {
         const { view, props, updateRotation } = await cards([part('a'), part('b', { block: true, ratio: 1 }), part('c', { expired: true })])
         const chips = () => view.byClass('rotation')

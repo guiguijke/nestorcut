@@ -17,6 +17,7 @@ import { sheetCentre, sheetPositions } from '../utils/partPositions.js'
 import { tryRepack } from './repackPlan'
 import { entityIndexOf, hasPolylineArc } from '../utils/dxfEntities.js'
 import { checkCutClearance } from '../utils/cutClearance.js'
+import { previewSheetMarks } from '../utils/dxfMarkPreview.js'
 import { linearCutItems } from '../utils/linearCutItems.js'
 import { applyCircleVerification, hasOnlyCertifiedDisks, measureSolidDiskSheet, placedCircularParts } from '../utils/circleVerification.js'
 import { comparePriorityScores, maxFillRequested, priorityScore } from '../utils/maxFillReport.js'
@@ -674,6 +675,11 @@ async function assemblePlan({ result, payload, sources, jobSlug, qa = null, with
             }
             for (const dxf of dxfs) delete dxf.cutCounts
             alternatives[rank].dxfs = dxfs
+            for (const [i, dxf] of dxfs.entries()) {
+                if (dxf.markCount && alternatives[rank].svgs?.[i]) {
+                    alternatives[rank].svgs[i] = previewSheetMarks(alternatives[rank].svgs[i], dxf, payload.outputUnit)
+                }
+            }
             alternatives[rank].altId = accepted.length
             accepted.push(rank)
             // Additif : unité du DXF livré (celle du CSV) et positions des

@@ -156,7 +156,7 @@ export function resolveJobDrawingSources(read, droppedFiles, projectFiles = [], 
     const { matched, missing } = matchDrawings(read, droppedFiles)
     const projectByName = new Map()
     for (const f of projectFiles || []) {
-        if (!f?.name || f.sheetcam || f.sheetcamJobBytes || f.source === 'job') continue
+        if (!f?.name || f.sheetcam || f.sheetcamJobBytes || f.source === 'job' || f.layerPlan) continue
         const name = key(f.name)
         if (ambiguousNames.has(name)) continue
         projectByName.set(name, projectByName.has(name) ? null : f.slug)

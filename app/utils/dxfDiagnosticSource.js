@@ -137,6 +137,13 @@ function valid(e) {
     return e.a[0] !== e.b[0] || e.a[1] !== e.b[1]
 }
 
+// Le tri des calques travaille dans les unités du fichier, sur les mêmes
+// enregistrements et les mêmes arcs que le diagnostic avant conversion.
+export {
+    entities as readEntityRecords, value as tagText, number as tagNumber,
+    segments as entityEdges, planar as isPlanar, valid as validEdge,
+}
+
 function edits(record, refs) {
     const { type, tags, start, end } = record
     const handle = value(record, 5, '').toUpperCase()

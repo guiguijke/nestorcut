@@ -45,6 +45,9 @@
             </div>
             <div class="modal__name">
                 {{ fileModalData.name }}
+                <small v-if="fileModalData.dxfLayers?.some(l => l.role === 'mark')">
+                    · {{ dxfLayerText(locale).cutPreview }}
+                </small>
             </div>
             <!-- Lot 2c : la fiche montre TOUT, une ligne par constat avec son
                  niveau — jamais un résumé (le résumé est sur la carte). -->
@@ -67,11 +70,12 @@ import { iconType } from '~~/constants/icon.constants';
 import { sizeType } from '~~/constants/size.constants';
 import { themeType } from '~~/constants/theme.constants';
 import { composeFindingList } from '~/composables/importFindings';
+import { dxfLayerText } from '~/utils/dxfLayerText'
 
 const { getters } = globalStore;
 const fileModalData = computed(() => getters.fileModalData);
 
-const { t, fmtNumber } = useLocale();
+const { t, fmtNumber, locale } = useLocale();
 const findingList = computed(() =>
     composeFindingList(fileModalData.value?.findings, t, (v) => fmtNumber(v, 0), (v) => fmtNumber(v, 2)),
 );

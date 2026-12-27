@@ -12,6 +12,7 @@
  *                         constats, échelle, éclatement, réglages du `.job`)
  *   pieces/<id>.dxf       le DXF en mm tel que l'application le garde
  *   pieces/<id>.orig.dxf  les octets d'origine d'une fiche mise à l'échelle
+ *   pieces/<id>.marks.dxf et .orig.marks.dxf  marquages courants et d'origine
  *   pieces/<id>.job       le `.job` SheetCam d'origine
  *   toles/<id>.json       une tôle importée : de quoi la reconstruire
  *                         (makeSheetRecord refait et revérifie tout)
@@ -38,7 +39,8 @@ export const PROJECT_FILE_FORMAT = 'nestorcut-project'
 /** Version du format écrit par ce code. */
 export const PROJECT_FILE_VERSION = 1
 /** Plus haute version de lecteur exigée (`minReader`) que ce code sait lire. */
-export const PROJECT_FILE_READER = 1
+export const PROJECT_FILE_READER = 2
+const LAYER_VERSION = 2
 
 /** Bornes de lecture : un fichier reçu ne doit ni saturer la mémoire ni le stockage. */
 export const PROJECT_FILE_LIMITS = Object.freeze({
@@ -62,7 +64,7 @@ const MANIFEST = 'manifest.json'
 const MANIFEST_HASH = 'manifest.sha256'
 // Les noms d'éléments sont fabriqués ici : jamais un nom venu du fichier.
 const ID_RE = /^[a-z][0-9]{1,6}$/
-const ENTRY_RE = /^(pieces\/[a-z][0-9]{1,6}(\.json|\.dxf|\.orig\.dxf|\.job)|toles\/[a-z][0-9]{1,6}\.json)$/
+const ENTRY_RE = /^(pieces\/[a-z][0-9]{1,6}(\.json|(?:\.orig)?(?:\.marks)?\.dxf|\.job)|toles\/[a-z][0-9]{1,6}\.json)$/
 const HEX64_RE = /^[0-9a-f]{64}$/
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 
@@ -217,6 +219,19 @@ export async function writeProjectFile({
         // Remplissage maximum : la clé n'existe que pour une fiche cochée (proportion invalide : 1).
         if (ratio != null) entry.ratio = isValidRatio(ratio) ? Number(ratio) : 1
         if (ratio != null && maxFillPriority != null && isValidRatio(maxFillPriority)) entry.maxFillPriority = Number(maxFillPriority)
+        if (record.layerPlan) {
+            const { layers, marks, originalMarks } = record.layerPlan
+            meta.layers = checkedLayers(layers, id)
+            if (Boolean(marks) !== layers.some(l => l.role === 'mark')
+                || Boolean(originalMarks) !== Boolean(marks && record.origDxfBytes)) fail('invalid', 'marks')
+            for (const [field, suffix, data] of [['marks', 'marks', marks], ['originalMarks', 'orig.marks', originalMarks]]) {
+                if (!data) continue
+                const bytes = toBytes(data)
+                if (!bytes?.length) fail('invalid', field)
+                entry[field] = `pieces/${id}.${suffix}.dxf`
+                await put(entry[field], bytes)
+            }
+        }
         await put(entry.meta, encoder.encode(JSON.stringify(plainJson(meta))))
         await put(entry.dxf, dxf)
         const orig = toBytes(record.origDxfBytes)
@@ -246,10 +261,12 @@ export async function writeProjectFile({
     }
     delete savedParams.demoWalks
 
+    // Un lecteur v1 reconstruirait la coupe sans ses marquages.
+    const layered = pieces.some(({ record }) => record.layerPlan)
     const manifest = {
         format: PROJECT_FILE_FORMAT,
-        version: PROJECT_FILE_VERSION,
-        minReader: 1,
+        version: layered ? LAYER_VERSION : PROJECT_FILE_VERSION,
+        minReader: layered ? LAYER_VERSION : 1,
         app: String(appVersion ?? ''),
         savedAt: String(savedAt ?? ''),
         title: String(title ?? '').slice(0, PROJECT_FILE_LIMITS.titleLength),
@@ -506,7 +523,63 @@ function checkSheetInput(input, id) {
     if (input.cut != null && !(isObject(input.cut) && plainData(input.cut))) fail('invalid', `sheet_${id}_cut`)
 }
 
-/** Version 1 : rien à transformer. Chaque version future ajoute son passage ici. */
+function checkedLayers(input, id) {
+    const invalid = () => fail('invalid', `piece_${id}_layers`)
+    if (!Array.isArray(input) || !input.length || input.length > 512) invalid()
+    const names = new Set(), outputs = new Set()
+    const layers = input.map(layer => {
+        if (!isObject(layer)) invalid()
+        const { name, role, count, output } = layer
+        if (!shortString(name, 255) || !name.trim() || names.has(name)
+            || !['cut', 'mark', 'info'].includes(role)
+            || !Number.isInteger(count) || count < 1 || count > 100000) invalid()
+        names.add(name)
+        if (role === 'info') {
+            if (output !== null) invalid()
+        } else {
+            if (!shortString(output, 64) || !/^(CUT|MARK)_[A-Za-z0-9_-]+$/.test(output)
+                || !output.startsWith(role === 'cut' ? 'CUT_' : 'MARK_') || outputs.has(output.toUpperCase())) invalid()
+            outputs.add(output.toUpperCase())
+        }
+        return { name, role, count, output }
+    })
+    if (!layers.some(l => l.role === 'cut')) invalid()
+    return layers
+}
+
+async function restoreLayers(layers, parts, cut, marks, original) {
+    const { assignLayerMarks } = await import('./dxfLayerPlan.js')
+    const { readDxfEntities } = await import('./dxfEntities.js')
+    // Une polyligne avec arcs devient plusieurs entités dans la copie mm.
+    // Conserver le compteur de l'import, vérifier toutes les entités livrées.
+    function checkDrawing(bytes, role, expected) {
+        if (!bytes.length || bytes.length > 32 * 1024 * 1024) fail('invalid', 'layer_size')
+        const index = readDxfEntities(bytes)
+        if (!index?.size) fail('invalid', 'layer_dxf')
+        const counts = new Map(layers.filter(l => l.role === role).map(l => [l.output, 0]))
+        for (const [handle, group] of index) {
+            const e = group[0]
+            if (!handle || group.length !== 1 || e.bad || !counts.has(e.layer)) fail('invalid', 'layer_geometry')
+            counts.set(e.layer, counts.get(e.layer) + 1)
+        }
+        for (const l of layers) {
+            if (l.role !== role) continue
+            const n = counts.get(l.output)
+            if (n < l.count || (expected && n !== expected.get(l.output))) fail('invalid', 'layer_count')
+        }
+        return counts
+    }
+    checkDrawing(cut, 'cut')
+    const count = marks && checkDrawing(marks, 'mark')
+    if (original) checkDrawing(original, 'mark', count)
+    // Les associations ne sont jamais prises dans l'archive.
+    try {
+        const plan = assignLayerMarks(parts, cut, marks)
+        return { layers, ...plan, ...(original ? { originalMarks: original } : {}) }
+    } catch { fail('invalid', 'layer_placement') }
+}
+
+/** Les fiches v1 et les fiches ordinaires de la v2 ont la même structure. */
 function migrate(manifest) {
     return manifest
 }
@@ -536,7 +609,7 @@ export async function readProjectFile(input, { limits = {} } = {}) {
 
     let unpacked = 0
     let entryCount = 0
-    const maxEntries = L.pieces * 4 + L.sheets + 2
+    const maxEntries = L.pieces * 6 + L.sheets + 2
     let files
     try {
         files = unzipSync(bytes, {
@@ -618,6 +691,8 @@ export async function readProjectFile(input, { limits = {} } = {}) {
         claim(p.id, 'p')
         if (p.meta !== `pieces/${p.id}.json` || p.dxf !== `pieces/${p.id}.dxf`
             || (p.origDxf != null && p.origDxf !== `pieces/${p.id}.orig.dxf`)
+            || (p.marks != null && p.marks !== `pieces/${p.id}.marks.dxf`)
+            || (p.originalMarks != null && p.originalMarks !== `pieces/${p.id}.orig.marks.dxf`)
             || (p.job != null && p.job !== `pieces/${p.id}.job`)) {
             fail('invalid', `piece_${p.id}_path`)
         }
@@ -643,6 +718,15 @@ export async function readProjectFile(input, { limits = {} } = {}) {
         }
         if (p.origDxf != null) piece.origDxfBytes = toArrayBuffer(await entry(p.origDxf))
         if (p.job != null) piece.sheetcamJobBytes = toArrayBuffer(await entry(p.job))
+        if (meta.layers != null || p.marks != null || p.originalMarks != null) {
+            if (minReader < LAYER_VERSION || m.version < LAYER_VERSION) fail('invalid', 'layer_version')
+            const layers = checkedLayers(meta.layers, p.id)
+            if (Boolean(p.marks) !== layers.some(l => l.role === 'mark')
+                || Boolean(p.originalMarks) !== Boolean(p.marks && p.origDxf)) fail('invalid', 'marks')
+            const marks = p.marks ? await entry(p.marks) : null
+            const original = p.originalMarks ? await entry(p.originalMarks) : null
+            piece.layerPlan = await restoreLayers(layers, meta.parts, dxf, marks, original)
+        }
         pieces.push(piece)
     }
 
@@ -729,6 +813,7 @@ export function materializeProject(project, { projectSlug, newFileSlug, newSheet
             slug,
             projectSlug,
             dxfBytes: piece.dxfBytes,
+            ...(piece.layerPlan ? { layerPlan: piece.layerPlan } : {}),
             ...(piece.origDxfBytes ? { origDxfBytes: piece.origDxfBytes } : {}),
             ...(piece.sheetcamJobBytes ? { sheetcamJobBytes: piece.sheetcamJobBytes } : {}),
         }

@@ -502,6 +502,19 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
         throw err
     }
 
+    if (ext === '.dxf' && options.reviewLayers && !options.sheetcam && !options.replace) {
+        const { reviewLayers } = await import('./dxfLayerReview')
+        const result = await reviewLayers(file, source, async roles => {
+            const { splitLayers } = await import('../utils/dxfLayers')
+            const split = splitLayers(source, roles)
+            return prepareLocalDrawing(split.cut, name, projectSlug, options, split)
+        })
+        if (!result) return []
+        if (result.record) {
+            const { saveLocalFile } = await import('./localFilesStore')
+            return [await saveLocalFile(result.record)]
+        }
+    }
     return importLocalBytes(source, name, projectSlug, options)
 }
 
@@ -524,6 +537,12 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
  * (le DXF d'origine, s'il est déposé ou déjà dans le projet, gagne toujours).
  */
 export async function importLocalBytes(source, label, projectSlug, options = {}) {
+    const record = await prepareLocalDrawing(source, label, projectSlug, options)
+    const { saveLocalFile } = await import('./localFilesStore')
+    return [await saveLocalFile(record)]
+}
+
+async function prepareLocalDrawing(source, label, projectSlug, options, split = null) {
     source = source instanceof Uint8Array ? source : new Uint8Array(source)
     const ext = (label.lastIndexOf('.') >= 0
         ? label.slice(label.lastIndexOf('.')).toLowerCase() : '')
@@ -551,6 +570,10 @@ export async function importLocalBytes(source, label, projectSlug, options = {})
     let canonical
     try {
         canonical = await geoCanonicalDxf(source)
+        if (split) {
+            const { checkLayerCounts } = await import('../utils/dxfLayerPlan')
+            checkLayerCounts(canonical, split.layers, 'cut')
+        }
         const converted = await expandPartArcs(canonical, { initial: imported })
         if (converted) {
             canonical = converted.canonical
@@ -570,10 +593,15 @@ export async function importLocalBytes(source, label, projectSlug, options = {})
     // Sans cela, l'utilisateur qui obéit au constat « DXF d'origine non
     // fourni » DOUBLAIT ses quantités sans le voir (mesure §9.64).
     const replace = options.replace || null
-    return [await storeFiche(imported, canonical, label, projectSlug, options, {
+    const record = makeFiche(imported, canonical, label, projectSlug, options, {
         ...(replace?.slug ? { slug: String(replace.slug) } : {}),
         ...(replace?.addedAt ? { addedAt: String(replace.addedAt) } : {}),
-    })]
+    })
+    if (split) {
+        const { prepareLayerPlan } = await import('./localLayerPlan')
+        record.layerPlan = await prepareLayerPlan(record.parts, canonical, split)
+    }
+    return record
 }
 
 // The millimetre copy has already lost the source unit, skipped entities,
@@ -682,6 +710,13 @@ async function storeFiche(...args) {
     return saveLocalFile(record)
 }
 
+async function scaleLayers(record, parts, bytes, factor) {
+    if (!record.layerPlan) return {}
+    const { scaledLayerPlan } = await import('./localLayerPlan')
+    try { return { layerPlan: await scaledLayerPlan(record.layerPlan, parts, bytes, factor) } }
+    catch { throw new Error('localImport.parseError') }
+}
+
 // Réglages initiaux de la copie locale, relus après fermeture de l'onglet.
 // Ils restent dans IndexedDB et ne font pas partie du dessin exporté.
 function archiveDefaults(record) {
@@ -749,6 +784,7 @@ export async function scaleLocalFiche(record, options = {}) {
         appliedScale: factor,
         fields: {
             ...archiveDefaults(record),
+            ...await scaleLayers(record, imported.parts, bytes, factor),
             importScale: cumulative,
             importScaleApplied: true,
             // Les octets d'origine ne se gardent qu'UNE fois : à la première
@@ -803,6 +839,7 @@ export async function resetLocalFicheScale(record) {
         // la première application.
         fields: {
             ...archiveDefaults(record),
+            ...await scaleLayers(record, imported.parts, orig, null),
             ...(record.explodedFrom ? {
                 explodedFrom: record.explodedFrom,
                 explodedIndex: record.explodedIndex,
@@ -869,6 +906,10 @@ export async function explodeLocalFiche(record) {
             fields: { ...inherited, explodedIndex: k + 1 },
         }),
     )
+    if (record.layerPlan) {
+        const { splitLayerPlan } = await import('./localLayerPlan')
+        try { splitLayerPlan(record.layerPlan, out) } catch { throw new Error('files.explodeGeometryMismatch') }
+    }
     await replaceLocalFileWithParts(record, out)
     return out
 }
@@ -923,6 +964,7 @@ export function localRecordToUiFile(record) {
         processingStatus: 'done',
         expired: false,
         local: true,
+        ...(record.layerPlan ? { dxfLayers: record.layerPlan.layers } : {}),
         // Lot 2c : les constats voyagent jusqu'à l'UI (ils mouraient ici).
         findings: record.findings || [],
         parts: (record.parts || []).map((p) => ({

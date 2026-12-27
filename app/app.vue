@@ -7,10 +7,17 @@
              l'identifiant de resultat ne montrait rien. Monte une fois,
              au-dessus de tout. -->
         <UiToast />
+        <LazyDxfLayerDialog v-if="layerReview" :request="layerReview"
+                            @apply="applyLayerReview" @classic="useClassicImport" @cancel="cancelLayerReview()" />
     </NuxtLayout>
 </template>
 
 <script setup>
+import { layerReview, applyLayerReview, cancelLayerReview, useClassicImport } from '~/composables/dxfLayerReview'
+
+const route = useRoute()
+watch(() => route.path, () => cancelLayerReview(true))
+
 // L0-bis (plan des langues) : la LANGUE DU DOCUMENT suit la locale,
 // réactivement — l'attribut figé « fr » de nuxt.config déclarait du
 // français même sur une page entièrement anglaise, et Google lit cet

@@ -90,6 +90,7 @@ const emit = defineEmits(['import', 'close'])
 const { locale, fmtNumber } = useLocale()
 const text = computed(() => dxfDiagnosticText(locale.value))
 const available = computed(() => props.projectFiles.filter(f => f.local && !f.expired && f.source !== 'job'
+    && !f.dxfLayers?.some(layer => layer.role === 'mark')
     && !f.sheetcamDrawingName && !f.sheetcamJobName && /\.dxf$/i.test(f.name)))
 
 const picker = ref(null)
@@ -161,7 +162,10 @@ async function load(file, stored) {
         let buffer
         if (stored) {
             const record = await getLocalFile(file.slug)
-            if (!record?.dxfBytes || record.sheetcam || record.source === 'job' || record.sheetcamJobBytes) throw Error('format')
+            // The repair tool rewrites one drawing. A cutting-only copy
+            // would silently drop the separate marking geometry.
+            if (!record?.dxfBytes || record.layerPlan?.marks || record.sheetcam
+                || record.source === 'job' || record.sheetcamJobBytes) throw Error('format')
             buffer = record.dxfBytes
         } else buffer = await file.arrayBuffer()
         original.value = await analyze(new Uint8Array(buffer))
