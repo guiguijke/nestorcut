@@ -193,6 +193,8 @@ function insert(p, shape, fixed, sheet, plan, gap, byRow, budget) {
         const blocked = budget.blocked.get(pose)
         const [l, b, r, t] = pose.box
         const w = r - l, h = t - b
+        if (w > sheet.width - 2 * edge + EPS || h > sheet.height - 2 * edge + EPS) continue
+        if (budget.batch && (budget.work -= 1 + fixed.length) < 0) return null
         const span = byRow ? h : w, crossSpan = byRow ? w : h
         const xs = new Set([edge, sheet.width - edge - w, p.l])
         const ys = new Set([edge, sheet.height - edge - h, p.b])
@@ -233,6 +235,109 @@ function insert(p, shape, fixed, sheet, plan, gap, byRow, budget) {
         }
     }
     return best
+}
+
+function moved(p) {
+    return { ...p.item, angle: p.pose.angle, x: p.x, y: p.y }
+}
+
+function constraintsFor(plan) {
+    const margin = plan.margin ?? 0
+    if (!finite(margin) || margin < 0) return null
+    return { edge: plan.edge + margin, space: plan.space + margin }
+}
+
+// Un contact par translation axiale est un sommet contre un segment ou un
+// sommet contre un autre sommet. Intersecter le rayon de déplacement avec
+// les deux parallèles du segment et les arcs de rayon "jeu" à ses extrémités.
+// Les deux sens sommet/segment couvrent aussi les perçages et les concavités.
+function contacts(vertices, edges, space, sign, add, budget) {
+    for (const [x, y] of vertices) {
+        let [a, b] = edges.at(-1)
+        for (const [u, v] of edges) {
+            if (--budget.work < 0) return false
+            const dx = u - a, dy = v - b
+            const length = Math.hypot(dx, dy)
+            if (length > 0) {
+                for (const offset of space ? [-space, space] : [0]) {
+                    const left = a - dy * offset / length, bottom = b + dx * offset / length
+                    const s = (y - bottom) / dy, t = (x - left) / dx
+                    if (s >= 0 && s <= 1) add(0, sign * (left + s * dx - x))
+                    if (t >= 0 && t <= 1) add(1, sign * (bottom + t * dy - y))
+                }
+            }
+            if (Math.abs(v - y) <= space) {
+                const d = Math.sqrt(Math.max(0, space * space - (v - y) ** 2))
+                add(0, sign * (u - x - d))
+                add(0, sign * (u - x + d))
+            }
+            if (Math.abs(u - x) <= space) {
+                const d = Math.sqrt(Math.max(0, space * space - (u - x) ** 2))
+                add(1, sign * (v - y - d))
+                add(1, sign * (v - y + d))
+            }
+            a = u
+            b = v
+        }
+    }
+    return true
+}
+
+function snap(p, fixed, sheet, { edge, space }, budget) {
+    const bounds = [[edge - p.l, sheet.width - edge - p.r], [edge - p.b, sheet.height - edge - p.t]]
+    const axes = bounds.map(pair => new Set(pair))
+    function add(axis, d) {
+        if (d >= bounds[axis][0] - EPS && d <= bounds[axis][1] + EPS) axes[axis].add(d)
+        if (axes[axis].size > 20000) budget.work = -1
+    }
+    for (const q of fixed) {
+        if ((q.l - p.r > space || p.l - q.r > space) && (q.b - p.t > space || p.b - q.t > space)) continue
+        for (const a of contours(p)) for (const b of contours(q)) {
+            if (!contacts(a, b, space, 1, add, budget) || !contacts(b, a, space, -1, add, budget)) return null
+        }
+    }
+    const gap = gapThreshold(space)
+    const candidates = axes.flatMap((values, axis) => Array.from(values, d => ({ axis, d })))
+    candidates.sort((a, b) => Math.abs(a.d) - Math.abs(b.d))
+    for (const { axis, d } of candidates) {
+        const next = place(p.item, p.pose, axis ? p.x : p.x + d, axis ? p.y + d : p.y)
+        if (fits(next, sheet, edge) && !fixed.some(q => --budget.work < 0 || conflict(next, q, gap, budget))) return next
+        if (budget.work < 0) break
+    }
+    return null
+}
+
+// Une demande interactive ne déplace jamais une autre pièce. Les verrous
+// peuvent servir de modèle d'ajout, mais le nouvel exemplaire reste libre.
+export function editManualPlan(plan, { type, key, target, newKey }) {
+    const constraints = constraintsFor(plan)
+    if (!constraints || !Number.isInteger(target) || !plan.sheets?.[target]) return null
+    const state = inspect(plan)
+    if (state.issues.some(i => i.reason === 'invalid')) return null
+    const source = state.sheets.findIndex(row => row.some(p => p.item.key === key))
+    if (source < 0) return null
+    const p = state.sheets[source].find(q => q.item.key === key)
+    if (type === 'add') {
+        if (typeof newKey !== 'string' || !newKey || state.sheets.some(row => row.some(q => q.item.key === newKey))) return null
+    } else if (p.item.locked || !(type === 'transfer' && target !== source || type === 'snap' && target === source)) return null
+    const sheet = plan.sheets[target]
+    const budget = { work: 4_000_000, blocked: new Map(), cacheLeft: 20_000 }
+    const next = type === 'snap'
+        ? snap(p, state.sheets[target].filter(q => q !== p), sheet, constraints, budget)
+        : insert(p, state.shapes.get(p.item.id), state.sheets[target], sheet,
+            constraints, gapThreshold(constraints.space), true, budget)
+    if (!next) return null
+    const sheets = plan.sheets.slice()
+    if (type === 'transfer') {
+        const from = sheets[source]
+        sheets[source] = { ...from, items: from.items.filter(item => item.key !== key) }
+    }
+    const item = type === 'add' ? { ...moved(next), key: newKey, locked: false } : moved(next)
+    sheets[target] = { ...sheet, items: type === 'snap'
+        ? sheet.items.map(q => q.key === key ? item : q)
+        : [...sheet.items, item] }
+    const candidate = { ...plan, sheets }
+    return validateManualPlan(candidate).ok ? candidate : null
 }
 
 // On maximise la bande de matière intacte sur toute la largeur ou hauteur.
@@ -277,11 +382,83 @@ function improveSheet(plan, sheet, placements, state) {
         const byKey = new Map(fixed.map(p => [p.item.key, p]))
         result = { ...sheet, items: sheet.items.map(item => {
             if (item.locked) return item
-            const p = byKey.get(item.key)
-            return { ...item, angle: p.pose.angle, x: p.x, y: p.y }
+            return moved(byKey.get(item.key))
         }) }
     }
     return result
+}
+
+// Une solution multi-tôles n'est retenue qu'en bloc. On garnit d'abord les
+// tôles imposées par les verrous, puis les autres tôles déjà utilisées.
+// Les deux passages essaient des ordres de formats et des axes différents.
+function redistribute(plan, constraints, state, valid) {
+    const { shapes } = state
+    const movable = [], targets = []
+    let active = 0, required = 0
+    for (const [i, placements] of state.sheets.entries()) {
+        const sheet = plan.sheets[i]
+        if (placements.length) active++
+        const fixed = []
+        const area = Math.max(0, sheet.width - 2 * plan.edge) * Math.max(0, sheet.height - 2 * plan.edge)
+        const target = { i, sheet, fixed, area, room: area }
+        for (const p of placements) {
+            if (p.item.locked) {
+                fixed.push(p)
+                target.room -= shapes.get(p.item.id).area
+            } else {
+                movable.push(p)
+                required += shapes.get(p.item.id).area
+            }
+        }
+        if (placements.length || !valid) targets.push(target)
+    }
+    if (!movable.length || valid && (active < 2 || targets.every(t => t.fixed.length))) return null
+    const gap = gapThreshold(constraints.space)
+    const order = new Map(state.sheets.flat().map((p, i) => [p.item.key, i]))
+    movable.sort((a, b) => shapes.get(b.item.id).area - shapes.get(a.item.id).area)
+    let best = null, limit = valid ? active - 1 : targets.length
+    for (const byRow of [true, false]) {
+        const sorted = targets.slice().sort((a, b) =>
+            Number(!a.fixed.length) - Number(!b.fixed.length)
+            || Number(!a.sheet.items.length) - Number(!b.sheet.items.length)
+            || (byRow ? a.area - b.area : b.area - a.area))
+        const bins = sorted.slice(0, limit).map(t => ({ ...t, fixed: t.fixed.slice(), blocked: new Map() }))
+        if (sorted.slice(limit).some(t => t.fixed.length)
+            || bins.reduce((sum, t) => sum + t.room, 0) < required - EPS) continue
+        // Budget commun à toutes les tôles de cet essai. Les positions
+        // rejetées dépendent des obstacles d'une tôle et ne sont pas partagées.
+        const budget = { work: 4_000_000, cacheLeft: 20_000, batch: true }
+        let placed = 0
+        for (const p of movable) {
+            const shape = shapes.get(p.item.id)
+            for (const t of bins) {
+                if (--budget.work < 0) break
+                if (shape.area > t.room + EPS) continue
+                budget.blocked = t.blocked
+                const next = insert(p, shape, t.fixed, t.sheet, constraints, gap, byRow, budget)
+                if (!next) continue
+                t.fixed.push(next)
+                t.room -= shape.area
+                placed++
+                break
+            }
+            if (budget.work < 0) break
+        }
+        if (placed !== movable.length) continue
+        const sheets = plan.sheets.map(sheet => ({ ...sheet, items: [] }))
+        for (const t of bins) {
+            const resident = new Set(t.sheet.items.map(item => item.key))
+            t.fixed.sort((a, b) => Number(resident.has(b.item.key)) - Number(resident.has(a.item.key))
+                || order.get(a.item.key) - order.get(b.item.key))
+            sheets[t.i].items = t.fixed.map(p => p.item.locked ? p.item : moved(p))
+        }
+        const candidate = { ...plan, sheets }
+        if (!validateManualPlan(candidate).ok) continue
+        best = candidate
+        limit = sheets.filter(s => s.items.length).length - 1
+        if (!limit) break
+    }
+    return best
 }
 
 export function optimizeManualPlan(plan) {
@@ -290,11 +467,17 @@ export function optimizeManualPlan(plan) {
     // Même réserve de courbes que le moteur, à la génération des nouvelles
     // poses seulement. Les verrous et le plan de départ restent contrôlés
     // avec les distances demandées par l'utilisateur.
-    const margin = plan.margin ?? 0
-    if (!finite(margin) || margin < 0) return plan
-    const constraints = { edge: plan.edge + margin, space: plan.space + margin }
+    const constraints = constraintsFor(plan)
+    if (!constraints) return plan
+    if (plan.sheets.length > 1 && !state.issues.length) {
+        const candidate = redistribute(plan, constraints, state, true)
+        if (candidate) return candidate
+    }
     const sheets = plan.sheets.map((sheet, i) => improveSheet(constraints, sheet, state.sheets[i], state))
-    if (sheets.every((sheet, i) => sheet === plan.sheets[i])) return plan
-    const candidate = { ...plan, sheets }
-    return validateManualPlan(candidate).ok ? candidate : plan
+    if (sheets.some((sheet, i) => sheet !== plan.sheets[i])) {
+        const candidate = { ...plan, sheets }
+        if (validateManualPlan(candidate).ok) return candidate
+    }
+    if (plan.sheets.length > 1 && state.issues.length) return redistribute(plan, constraints, state, false) ?? plan
+    return plan
 }

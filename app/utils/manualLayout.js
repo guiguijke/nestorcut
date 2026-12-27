@@ -1,4 +1,5 @@
 import { entityIndexOf, hasPolylineArc } from './dxfEntities'
+import { rotationAllowed } from '../composables/structureClient'
 
 // Coordinates are in the real sheet frame. Persistence keeps only the
 // poses and input settings. Source contours are re-read from IndexedDB.
@@ -58,7 +59,7 @@ export function manualLayout({ payload, fileNames, cutSources, sources }, option
         }
         parts[p.id] = {
             coords: raw?.coordinates || p.coords, holes: raw?.holes || p.holes,
-            name: fileNames[p.file_slug], angles: p.rotations, color: p.color,
+            name: fileNames[p.file_slug], slug: p.file_slug, angles: p.rotations, color: p.color,
         }
     }
     const internal = payload.engineConfig?.min_item_separation ?? 0
@@ -99,28 +100,110 @@ export function turned(part, item, angle) {
 }
 
 // Never take the optimiser's geometry, identity or permissions on trust.
-// Keys remain tied to the same instance and the same sheet.
-export function applyEdits(original, sheets, respectLocks = true) {
+// A key identifies a physical copy, independent of its position in the array.
+// The worker cannot authorize extra copies. Only the editor's confirmed list can.
+export function applyEdits(original, sheets, respectLocks = true, { transfer = false, additions = [] } = {}) {
     if (sheets.length !== original.sheets.length) throw new Error('invalid')
-    return { ...original, sheets: original.sheets.map((sheet, i) => {
-        const items = sheets[i].items
-        const edits = new Map(items.map(p => [p.key, p]))
-        if (edits.size !== sheet.items.length || edits.size !== items.length) throw new Error('invalid')
-        return { ...sheet, items: sheet.items.map(item => {
-            const p = edits.get(item.key)
-            if (!p || p.id !== item.id || ![p.x, p.y, p.angle].every(Number.isFinite)
-                || typeof p.locked !== 'boolean'
+    const remaining = new Map()
+    original.sheets.forEach((sheet, i) => sheet.items.forEach(item => {
+        if (remaining.has(item.key)) throw new Error('invalid')
+        remaining.set(item.key, { item, i })
+    }))
+    const existing = new Set([...remaining.values()].map(({ item }) => item.id))
+    for (const { key, id } of additions) {
+        if (!existing.has(id) || !/^extra-\d+$/.test(key) || remaining.has(key)) throw new Error('invalid')
+        remaining.set(key, { item: { key, id, locked: false }, i: -1 })
+    }
+    const checked = original.sheets.map((sheet, i) => ({
+        ...sheet,
+        items: sheets[i].items.map(p => {
+            const prior = remaining.get(p.key)
+            const item = prior?.item
+            if (!item || p.id !== item.id || ![p.x, p.y, p.angle].every(Number.isFinite)
+                || (original.parts[item.id].angles !== null && !rotationAllowed(original.parts[item.id].angles, degrees(p.angle)))
+                || (!transfer && prior.i !== i) || typeof p.locked !== 'boolean'
                 || (respectLocks && (item.locked !== p.locked || (item.locked
-                    && (item.angle !== p.angle || item.x !== p.x || item.y !== p.y))))) throw new Error('invalid')
+                    && (prior.i !== i || item.angle !== p.angle || item.x !== p.x || item.y !== p.y))))) throw new Error('invalid')
+            remaining.delete(item.key)
             return { ...item, x: p.x, y: p.y, angle: p.angle, locked: p.locked }
-        }) }
-    }) }
+        }),
+    }))
+    if (remaining.size) throw new Error('invalid')
+    return { ...original, sheets: checked, additions: [...(original.additions || []), ...additions] }
+}
+
+// Keep empty slots while editing so undo, locks and the original format
+// indices remain stable. Only occupied slots get files and sheet numbers.
+export function occupiedSlots(sheets) {
+    return sheets.flatMap((s, i) => s.items.length ? [i] : [])
+}
+
+export function locateItem(plan, key) {
+    for (const [i, sheet] of plan.sheets.entries()) {
+        const index = sheet.items.findIndex(p => p.key === key)
+        if (index >= 0) return [i, index]
+    }
+    return null
+}
+
+// An individual move may not quietly repack a neighbour. For an addition
+// the reference and the new key come from the confirmation, not the worker.
+export function applyManualAction(plan, sheets, action) {
+    const source = locateItem(plan, action.key)
+    if (!source || !plan.sheets[action.target]) throw new Error('invalid')
+    const item = plan.sheets[source[0]].items[source[1]]
+    const added = action.type === 'add'
+    if ((!added && item.locked) || (action.type === 'snap' && action.target !== source[0])
+        || !['add', 'snap', 'transfer'].includes(action.type)) throw new Error('invalid')
+    const key = added ? action.newKey : action.key
+    const result = applyEdits(plan, sheets, true, {
+        transfer: true, additions: added ? [{ id: item.id, key }] : [],
+    })
+    if (locateItem(result, key)?.[0] !== action.target) throw new Error('invalid')
+    for (const [i, sheet] of plan.sheets.entries()) {
+        const unchanged = new Map(result.sheets[i].items.map(p => [p.key, p]))
+        for (const p of sheet.items) {
+            if (p.key === key) continue
+            const q = unchanged.get(p.key)
+            if (!q || p.x !== q.x || p.y !== q.y || p.angle !== q.angle) throw new Error('invalid')
+        }
+    }
+    return result
+}
+
+export function copyPayload(payload, additions = []) {
+    if (!additions.length) return payload
+    const extra = new Map()
+    for (const { id } of additions) extra.set(id, (extra.get(id) || 0) + 1)
+    const parts = payload.parts.map(part => {
+        const n = extra.get(String(part.id))
+        if (!n) return part
+        extra.delete(String(part.id))
+        return { ...part, count: Number(part.count) + n }
+    })
+    if (extra.size) throw new Error('invalid')
+    return { ...payload, parts }
+}
+
+// Rebuild the demand used by the report, never mutate the original order or
+// let the new quantity escape into the project's next ordinary calculation.
+export function copyRecord(record, copy, index) {
+    const alternatives = record.alternatives.map((a, i) => i === index ? copy.alt : a)
+    const additions = copy.additions || []
+    const extra = new Map()
+    for (const { slug } of additions) extra.set(slug, (extra.get(slug) || 0) + 1)
+    const files = record.orderSnapshot.files.map(f => ({
+        ...f, requested: f.requested + (extra.get(f.slug) || 0),
+    }))
+    const requested = record.requested + additions.length
+    const placed = copy.sheets.reduce((sum, s) => sum + s.items.length, 0)
+    return { ...record, alternatives, requested, placed, orderSnapshot: { ...record.orderSnapshot, files } }
 }
 
 export function manualSolution(plan, option) {
-    const layouts = plan.sheets.map(({ items }, i) => ({
+    const layouts = occupiedSlots(plan.sheets).map(i => ({
         container_id: option[i].format, edgeReal: true,
-        placed_items: items.map(p => ({
+        placed_items: plan.sheets[i].items.map(p => ({
             item_id: Number(p.id),
             transformation: { rotation: degrees(p.angle), translation: [p.x, p.y] },
         })),
@@ -131,10 +214,12 @@ export function manualSolution(plan, option) {
 export function verifiedCopy(out, plan, index, fileNames) {
     const alt = out.alternatives?.[0]
     const v = alt?.report
-    const n = plan.sheets.length
+    const slots = occupiedSlots(plan.sheets)
+    const n = slots.length
     const poses = out.liveLayout?.items
     let j = 0
-    for (const [i, sheet] of plan.sheets.entries()) {
+    for (const [i, slot] of slots.entries()) {
+        const sheet = plan.sheets[slot]
         for (const item of sheet.items) {
             const pose = poses?.[j++]
             if (!pose || pose[0] !== Number(item.id) || pose[1] !== i || pose[2] !== degrees(item.angle)
@@ -146,9 +231,10 @@ export function verifiedCopy(out, plan, index, fileNames) {
         || v.spacingOk !== true || v.edgeOk === false || v.duplicatePoses || v.verifyStatus === 'skipped'
         || alt.layoutCount !== n || alt.dxfs?.length !== n || alt.svgs?.length !== n
         || alt.dxfs.some(d => !d?.content) || alt.svgs.some(s => !s)
-        || alt.positions?.length !== n || alt.positions.some((s, i) => s.rows.length !== plan.sheets[i].items.length)) {
+        || alt.positions?.length !== n || alt.positions.some((s, i) => s.rows.length !== plan.sheets[slots[i]].items.length)) {
         throw new Error('invalid')
     }
     const dxfs = alt.dxfs.map(d => ({ ...d, fileName: d.fileName.replace(/_alt0_part_(\d+\.dxf)$/, '_alt' + index + '_part_$1') }))
-    return { sheets: plan.sheets, alt: { ...alt, dxfs, altId: index, fileNames, strategy: null, seed: null } }
+    const additions = (plan.additions || []).map(({ key, id }) => ({ key, id, slug: plan.parts[id].slug }))
+    return { sheets: plan.sheets, additions, alt: { ...alt, dxfs, altId: index, fileNames, strategy: null, seed: null } }
 }

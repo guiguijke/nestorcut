@@ -8,6 +8,10 @@
         <template v-else>
             <div class="workspace">
                 <div class="canvas">
+                    <div class="summary" data-testid="manual-summary">
+                        <strong>{{ l.used }} {{ occupied }} / {{ plan.sheets.length }}</strong>
+                        <span>{{ l.pieces }} {{ total }} · {{ l.locked }} {{ locks }}</span>
+                    </div>
                     <svg ref="canvas" tabindex="0" role="group" :aria-label="l.help"
                          :viewBox="viewBox" @pointermove="move" @pointerup="end"
                          @pointercancel="cancelDrag" @keydown="nudge">
@@ -28,10 +32,12 @@
                 </div>
                 <aside>
                     <label v-if="plan.sheets.length > 1">{{ l.sheet }}
-                        <select :value="page" :disabled="busy || !!drag" @change="changePage(Number($event.target.value))">
-                            <option v-for="(_,i) in plan.sheets" :key="i" :value="i">{{ i+1 }}</option>
+                        <select data-testid="manual-sheet" :value="page" :disabled="busy || !!drag" @change="changePage(Number($event.target.value))">
+                            <option v-for="(s,i) in plan.sheets" :key="i" :value="i">{{ sheetLabel(s, i) }}</option>
                         </select>
                     </label>
+                    <p v-if="!item">{{ l.empty }}</p>
+                    <template v-else>
                     <label>{{ l.part }}
                         <select v-model.number="selection" :disabled="busy || !!drag" data-testid="manual-part">
                             <option v-for="(p,i) in sheet.items" :key="p.key" :value="i">
@@ -47,26 +53,50 @@
                                    @change="coordinate(a, $event.target)" />
                         </label>
                         <label>°
-                            <select :disabled="frozen || part.angles.length < 2" :value="angle" data-testid="manual-angle"
+                            <select :disabled="frozen || angles.length < 2" :value="angle" data-testid="manual-angle"
                                     @change="replace(turned(part, item, Number($event.target.value)))">
-                                <option v-for="a in part.angles" :key="a" :value="a">{{ a }}°</option>
+                                <option v-for="a in angles" :key="a" :value="a">{{ a }}°</option>
                             </select>
                         </label>
                     </div>
-                    <button type="button" :disabled="busy || !!drag" :aria-pressed="item.locked" data-testid="manual-lock"
-                            @click="replace({ ...item, locked: !item.locked })">
-                        {{ item.locked ? l.unlock : l.lock }} · {{ l.locked }} {{ locks }}
-                    </button>
+                    <div class="history">
+                        <button type="button" :disabled="busy || !!drag" :aria-pressed="item.locked" data-testid="manual-lock"
+                                @click="replace({ ...item, locked: !item.locked })">
+                            {{ item.locked ? l.unlock : l.lock }}
+                        </button>
+                        <button type="button" :disabled="frozen" data-testid="manual-snap" @click="act('snap')">{{ l.snap }}</button>
+                    </div>
+                    <div class="transfer">
+                        <label v-if="plan.sheets.length > 1">{{ l.target }}
+                            <select data-testid="manual-target" v-model.number="target" :disabled="busy || !!drag">
+                                <option v-for="(s,i) in plan.sheets" :key="i" :value="i">{{ sheetLabel(s, i) }}</option>
+                            </select>
+                        </label>
+                        <button v-if="plan.sheets.length > 1" type="button" data-testid="manual-transfer"
+                                :disabled="frozen || target === page" @click="act('transfer')">{{ l.transfer }}</button>
+                        <button type="button" data-testid="manual-add" :disabled="busy || !!drag || !canAdd"
+                                @click="confirming = true">{{ l.add }}</button>
+                        <div v-if="confirming" class="confirm" role="group" :aria-label="l.add">
+                            <strong>{{ part.name }} · {{ quantity }} → {{ quantity + 1 }}</strong>
+                            <p>{{ l.copyOnly }} · {{ l.sheet }} {{ target+1 }}</p>
+                            <div class="history">
+                                <button type="button" data-testid="manual-confirm-add" :disabled="busy || !!drag" @click="act('add')">{{ l.confirm }}</button>
+                                <button type="button" @click="confirming = false">{{ l.undo }}</button>
+                            </div>
+                        </div>
+                    </div>
+                    </template>
                     <div class="history">
                         <button type="button" :disabled="busy || !!drag || !past.length" data-testid="manual-undo"
                                 @click="step(past, future)">↶ {{ l.undo }}</button>
                         <button type="button" :disabled="busy || !!drag || !future.length" @click="step(future, past)">↷ {{ l.redo }}</button>
                     </div>
-                    <button type="button" :disabled="busy || !!drag" @click="change(original)">{{ l.reset }}</button>
+                    <button type="button" data-testid="manual-reset" :disabled="busy || !!drag" @click="change(original)">{{ l.reset }}</button>
                     <p>{{ l.help }}</p>
                     <button type="button" :disabled="busy || !!drag || !free" data-testid="manual-optimize" @click="check(true)">
                         {{ l.opt }}
                     </button>
+                    <button v-if="locks" type="button" :disabled="busy || !!drag" data-testid="manual-free" @click="optimizeFree">{{ l.free }}</button>
                     <div role="status" data-testid="manual-status" :class="{ danger: error || issues.length }">
                         {{ l[error || (busy || drag ? 'busy' : issues[0]?.reason || info || 'valid')] }}
                         <button v-if="firstProblem" type="button" :disabled="busy || !!drag" @click="locate">
@@ -86,7 +116,8 @@
 <script setup>
 import { toRaw } from 'vue'
 import { manualLabels } from '~/utils/manualLabels'
-import { applyEdits, centre, degrees, manualLayout, manualSolution, turned, verifiedCopy } from '~/utils/manualLayout'
+import { applyEdits, applyManualAction, centre, copyPayload, degrees, locateItem, manualLayout,
+    manualSolution, occupiedSlots, turned, verifiedCopy } from '~/utils/manualLayout'
 import { realSheetDims } from '~/composables/localBridge'
 import { saveManualCopy } from '~/composables/localResultsStore'
 import { assembleBrowserArtifactsOffThread } from '~/composables/finalizeClient'
@@ -101,20 +132,39 @@ const l = computed(() => manualLabels[locale.value] || manualLabels.en)
 const { unitLabel, mmToDisplay, displayToMm } = useUnit()
 const record = toRaw(props.record), index = props.index
 const option = record.manual.options[index]
-const page = ref(Math.max(0, Math.min(props.initialSheet, option.length - 1)))
+const sourceSlots = record.copies?.[index]?.sheets
+const startSlot = sourceSlots && occupiedSlots(sourceSlots)[props.initialSheet]
+const page = ref(startSlot ?? Math.max(0, Math.min(props.initialSheet, option.length - 1)))
+const target = ref(page.value === 0 && option.length > 1 ? 1 : 0)
+const confirming = ref(false)
 const selection = ref(0), canvas = ref(null), plan = shallowRef(null)
 const past = shallowReactive([]), future = shallowReactive([])
 const sheet = computed(() => plan.value.sheets[page.value])
 const item = computed(() => sheet.value.items[selection.value])
 const part = computed(() => plan.value.parts[item.value.id])
 const position = computed(() => centre(part.value, item.value))
-const angle = computed(() => part.value.angles.find(a => Math.abs(Math.sin((a - degrees(item.value.angle))*Math.PI/360)) < 1e-6))
+const angles = computed(() => part.value.angles ?? [0, 90, 180, 270])
+const angle = computed(() => angles.value.find(a => Math.abs(Math.sin((a - degrees(item.value.angle))*Math.PI/360)) < 1e-6))
 const paths = shallowRef({})
 const busy = ref(true), saving = ref(false), valid = ref(false), drag = shallowRef(null)
-const frozen = computed(() => busy.value || !!drag.value || item.value.locked)
+const frozen = computed(() => busy.value || !!drag.value || !item.value || item.value.locked)
 const issues = shallowRef([]), info = ref(''), error = ref('')
 const conflicts = computed(() => new Set(issues.value.flatMap(i => i.keys)))
-const firstProblem = computed(() => issues.value[0]?.keys[0]?.split('-').map(Number))
+const firstProblem = computed(() => issues.value.length ? locateItem(plan.value, issues.value[0]?.keys[0]) : null)
+const occupied = computed(() => occupiedSlots(plan.value.sheets).length)
+const total = computed(() => plan.value.sheets.reduce((n, s) => n + s.items.length, 0))
+const quantity = computed(() => plan.value.sheets.reduce((n, s) => n + s.items.filter(p => p.id === item.value.id).length, 0))
+const canAdd = computed(() => {
+    const slug = part.value.slug
+    const request = record.orderSnapshot.files.find(f => f.slug === slug)
+    if (!request || request.mode !== 'fixed' || Object.values(plan.value.parts).filter(p => p.slug === slug).length !== 1) return false
+    return request.requested + (plan.value.additions || []).filter(a => a.id === item.value.id).length === quantity.value
+})
+function sheetLabel(s, i) {
+    const size = v => Number(mmToDisplay(v).toFixed(4))
+    return (i+1) + ' · ' + size(s.width) + ' × ' + size(s.height) + ' ' + unitLabel.value + ' · ' + s.items.length
+}
+watch([page, selection, target, plan], () => { confirming.value = false }, { flush: 'sync' })
 const locks = computed(() => plan.value.sheets.reduce((n, s) => n + s.items.filter(p => p.locked).length, 0))
 const free = computed(() => plan.value.sheets.some(s => s.items.some(p => !p.locked)))
 const viewBox = computed(() => {
@@ -122,7 +172,7 @@ const viewBox = computed(() => {
     return [-m, -m, width + 2*m, height + 2*m].join(' ')
 })
 
-let original, built, worker, seq = 0, closed = false
+let original, built, worker, seq = 0, closed = false, pending = null
 function current() { return !closed && props.index === index && props.allowed(record) }
 function close() { if (!saving.value) emit('cancel') }
 function escape(event) {
@@ -148,16 +198,26 @@ onMounted(async () => {
         const copy = record.copies?.[index]
         paths.value = Object.fromEntries(Object.entries(original.parts).map(([id, p]) =>
             [id, [p.coords, ...p.holes].map(ring => 'M' + ring.join('L') + 'Z').join(' ')]))
-        plan.value = copy ? applyEdits(original, copy.sheets, false) : original
+        plan.value = copy ? applyEdits(original, copy.sheets, false, { transfer: true, additions: copy.additions }) : original
         worker = new Worker(new URL('../workers/manual.worker.js', import.meta.url), { type: 'module' })
         worker.onmessage = ({ data }) => {
             if (data.id !== seq || !current()) return
             busy.value = false
+            const request = pending
+            pending = null
+            if (request && (!data.ok || !data.sheets)) {
+                error.value = 'noPlace'
+                valid.value = request.valid
+                issues.value = request.issues
+                return
+            }
             if (data.sheets && data.ok) {
                 try {
-                    const next = applyEdits(plan.value, data.sheets)
+                    const next = request?.action
+                        ? applyManualAction(plan.value, data.sheets, request.action)
+                        : applyEdits(request?.base || plan.value, data.sheets, true, { transfer: true })
                     if (JSON.stringify(plan.value.sheets) === JSON.stringify(next.sheets)) info.value = 'noGain'
-                    else remember(next)
+                    else remember(next, request?.action?.newKey)
                 } catch { error.value = 'invalid'; return }
             }
             issues.value = data.issues
@@ -176,18 +236,39 @@ function fail() {
     busy.value = valid.value = false
     error.value = 'invalid'
 }
-function check(optimize = false) {
+function check(optimize = false, action = null, base = plan.value) {
+    confirming.value = false
+    pending = action || optimize ? { action, base, valid: valid.value, issues: issues.value } : null
     valid.value = false
     error.value = info.value = ''
     issues.value = []
     busy.value = true
-    try { worker.postMessage({ id: ++seq, plan: plan.value, optimize }) } catch { fail() }
+    try { worker.postMessage({ id: ++seq, plan: base, optimize, action }) } catch { fail() }
 }
-function remember(next) {
+function act(type) {
+    if (busy.value || drag.value || !item.value) return
+    const action = { type, key: item.value.key, target: type === 'snap' ? page.value : target.value }
+    if (type === 'add') {
+        if (!confirming.value || !canAdd.value) return
+        action.newKey = 'extra-' + (plan.value.additions?.length || 0)
+    } else if (frozen.value) return
+    check(false, action)
+}
+function optimizeFree() {
+    const sheets = plan.value.sheets.map(s => ({ ...s, items: s.items.map(p => ({ ...p, locked: false })) }))
+    check(true, null, { ...plan.value, sheets })
+}
+function restore(next, key = item.value?.key) {
+    plan.value = next
+    const location = locateItem(next, key) || [occupiedSlots(next.sheets)[0] ?? 0, 0]
+    if (page.value !== location[0]) changePage(location[0])
+    selection.value = location[1]
+}
+function remember(next, key) {
     past.push(plan.value)
     if (past.length > 60) past.shift()
     future.length = 0
-    plan.value = next
+    restore(next, key)
 }
 function change(next) {
     remember(next)
@@ -195,11 +276,19 @@ function change(next) {
 }
 function step(from, to) {
     to.push(plan.value)
-    plan.value = from.pop()
+    restore(from.pop())
     check()
 }
-function changePage(i) { page.value = i; selection.value = 0 }
-function locate() { [page.value, selection.value] = firstProblem.value }
+function changePage(i) {
+    target.value = page.value
+    page.value = i
+    selection.value = 0
+}
+function locate() {
+    const [i, j] = firstProblem.value
+    changePage(i)
+    selection.value = j
+}
 function replacing(p) {
     const sheets = plan.value.sheets.slice()
     const items = sheet.value.items.slice()
@@ -257,10 +346,10 @@ async function save() {
     busy.value = saving.value = true
     error.value = ''
     try {
-        const candidate = applyEdits(original, plan.value.sheets, false)
+        const candidate = applyEdits(original, plan.value.sheets, false, { transfer: true, additions: plan.value.additions })
         const out = await assembleBrowserArtifactsOffThread({
             manual: true, result: manualSolution(candidate, option), sources: built.sources,
-            payload: { ...built.payload, cutSources: built.cutSources, meta: null },
+            payload: { ...copyPayload(built.payload, candidate.additions), cutSources: built.cutSources, meta: null },
             jobSlug: record.slug + '_edit', withPositions: true,
         })
         const copy = verifiedCopy(out, candidate, index, built.fileNames)
@@ -278,7 +367,14 @@ async function save() {
 header, .history, .coordinates { display: flex; align-items: center; gap: 8px; }
 header { flex-wrap: wrap; padding-right: 36px; justify-content: space-between; font-size: 17px; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 294px; gap: 16px; flex: 1; min-height: 0; }
-.canvas { background: #e9eff6; border-radius: 10px; overflow: hidden; min-height: 0; }
+.canvas { background: #e9eff6; border-radius: 10px; overflow: hidden; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.summary { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; padding: 10px 14px; color: #33516c; }
+.transfer, .confirm { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #e9eff6; }
+.confirm { background: white; overflow-wrap: anywhere; }
+.transfer button { color: #075484; }
+.confirm button:first-child { background: #126858; color: white; }
+.transfer select { text-overflow: ellipsis; }
+.coordinates input, select { box-sizing: border-box; }
 svg { width: 100%; height: 100%; touch-action: none; user-select: none; }
 path { cursor: grab; stroke: #236494; fill: #b6dcea; stroke-width: 1; }
 path.locked { cursor: pointer; fill: #71819e; stroke: #273955; }
@@ -301,7 +397,7 @@ p, small { margin: 0; font-size: 13px; line-height: 1.4; }
 .danger[role=status] { color: #ae2418; }
 @media (max-width: 760px) {
     .workspace { display: flex; flex-direction: column; overflow: auto; }
-    .canvas { min-height: 32vh; }
+    .canvas { min-height: 32vh; flex-shrink: 0; height: 36vh; }
     aside { overflow: visible; }
 }
 </style>

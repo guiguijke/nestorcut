@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { validateManualPlan, optimizeManualPlan } from '../utils/manualPacking.js'
+import { describe, it, expect, vi } from 'vitest'
+import { validateManualPlan, optimizeManualPlan, editManualPlan } from '../utils/manualPacking.js'
 
 const box = (w, h, x = 0, y = 0) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
 const square = { coords: box(10, 10), holes: [], angles: [0] }
@@ -11,6 +11,133 @@ const plan = (items, opts) => ({
 const locked = item('fixed', 0, 0, { locked: true })
 const host = { ...locked, id: 'frame' }
 const issues = p => validateManualPlan(p).issues.map(i => i.reason)
+
+describe('Retouche entre tôles', () => {
+    const sheet = (items, width = 24, height = 12) => ({ width, height, items })
+    const pair = () => plan([], { edge: 1, space: 2, sheets: [
+        sheet([item('a', 1, 1, { locked: true })]), sheet([item('b', 1, 1)]),
+    ] })
+    it('déplace un exemplaire sans changer les autres poses ni supprimer la tôle vide', () => {
+        const p = pair(), before = structuredClone(p)
+        const out = editManualPlan(p, { type: 'transfer', key: 'b', target: 0 })
+        expect(out.sheets[0].items).toEqual([p.sheets[0].items[0], item('b', 13, 1)])
+        expect(out.sheets[1].items).toEqual([])
+        expect(p).toEqual(before)
+        expect(issues(out)).toEqual([])
+    })
+    it('duplique un modèle verrouillé avec une clé neuve et une pose libre', () => {
+        const p = pair()
+        const out = editManualPlan(p, { type: 'add', key: 'a', target: 1, newKey: 'extra' })
+        expect(out.sheets[1].items).toEqual([item('b', 1, 1), item('extra', 13, 1)])
+        expect(out.sheets[0]).toEqual(p.sheets[0])
+        expect(issues(out)).toEqual([])
+    })
+    it('refuse les clés incohérentes, la tôle inconnue et la manipulation d’un verrou', () => {
+        const p = pair()
+        for (const action of [
+            { type: 'add', key: 'a', target: 1, newKey: 'b' },
+            { type: 'add', key: 'a', target: 1 },
+            { type: 'transfer', key: 'a', target: 1 },
+            { type: 'snap', key: 'a', target: 0 },
+            { type: 'transfer', key: 'b', target: -1 },
+            { type: 'transfer', key: 'unknown', target: 1 },
+            { type: 'transfer', key: 'b', target: 1 },
+        ]) expect(editManualPlan(p, action)).toBeNull()
+    })
+    it('transfère avec un quart de tour autorisé vers une feuille étroite', () => {
+        const p = pair()
+        p.sheets[1] = sheet([], 12, 24)
+        p.sheets[0].items = [item('b', 1, 1)]
+        p.parts = { square: { coords: box(20, 10), angles: [0, 90] } }
+        const action = { type: 'transfer', key: 'b', target: 1 }
+        expect(editManualPlan(p, action).sheets[1].items[0].angle).toBe(Math.PI / 2)
+        p.parts.square.angles = [0]
+        expect(editManualPlan(p, action)).toBeNull()
+    })
+    it('aimante le centre libre au bord ou au jeu exact sans modifier l’autre axe', () => {
+        const snap = { type: 'snap', key: 'b', target: 0 }
+        const run = (x, y) => editManualPlan(plan([item('a', 20, 20), item('b', x, y)], { space: 2, edge: 3 }), snap)
+        expect(run(34, 24).sheets[0].items[1]).toEqual(item('b', 32, 24))
+        expect(run(52, 86).sheets[0].items[1]).toEqual(item('b', 52, 87))
+        expect(run(29, 24).sheets[0].items[1]).toEqual(item('b', 32, 24))
+    })
+    it('aimante au jeu réel d’un côté oblique, y compris à jeu nul', () => {
+        const slope = { coords: [[0, 0], [30, 0], [0, 30]], angles: [0] }
+        for (const space of [0, 2]) {
+            const p = plan([item('a', 20, 20, { id: 'slope' }), item('b', 37, 39)],
+                { parts: { slope, square }, space })
+            const out = editManualPlan(p, { type: 'snap', key: 'b', target: 0 })
+            const b = out.sheets[0].items[1]
+            expect(b.x + b.y).toBeCloseTo(70 + space * Math.SQRT2, 8)
+            expect(issues(out)).toEqual([])
+        }
+    })
+    it('vide aussi une tôle antérieure sans déplacer les verrous des autres tôles', () => {
+        const p = pair()
+        p.sheets.unshift(sheet([item('c', 1, 1), item('d', 13, 1)]))
+        p.sheets[2].items[0].locked = true
+        const out = optimizeManualPlan(p)
+        expect(out.sheets.map(s => s.items.length)).toEqual([0, 2, 2])
+        expect(out.sheets.slice(1).map(s => s.items[0])).toEqual(p.sheets.slice(1).map(s => s.items[0]))
+        expect(out.sheets.flatMap(s => s.items.map(i => i.key)).sort()).toEqual(['a', 'b', 'c', 'd'])
+        expect(issues(out)).toEqual([])
+    })
+    it('ne laisse pas un transfert partiel si tous les exemplaires ne tiennent pas', () => {
+        const p = pair()
+        p.sheets[1].items.push(item('c', 13, 1))
+        expect(optimizeManualPlan(p)).toEqual(p)
+    })
+    it('répare une collision impossible à résoudre sans changer de tôle', () => {
+        const p = pair()
+        p.sheets[1].items.push(item('c', 13, 1), item('d', 13, 1))
+        expect(issues(p)).toEqual(['overlap'])
+        const out = optimizeManualPlan(p)
+        expect(issues(out)).toEqual([])
+        expect(out.sheets.map(s => s.items.length)).toEqual([2, 2])
+        expect(out.sheets[0].items[0]).toEqual(p.sheets[0].items[0])
+    })
+    it('recompose 1 200 poses sur 120 des 150 tôles et conserve le dernier verrou', () => {
+        const sheets = Array.from({ length: 150 }, (_, i) =>
+            sheet(Array.from({ length: 8 }, (_, j) =>
+                item(i + '-' + j, 10 * j, 0, { locked: i === 149 && j === 0 })), 100, 10))
+        const p = plan([], { sheets })
+        const out = optimizeManualPlan(p)
+        const keys = rows => rows.flatMap(s => s.items.map(i => i.key)).sort()
+        expect(keys(out.sheets)).toEqual(keys(sheets))
+        expect(out.sheets.filter(s => s.items.length)).toHaveLength(120)
+        expect(out.sheets[149].items[0]).toEqual(sheets[149].items[0])
+        expect(issues(out)).toEqual([])
+    })
+    it('respecte l’autorisation des perçages sur la tôle cible et réserve la marge de courbe', () => {
+        const p = plan([], { sheets: [sheet([host], 20, 20), sheet([item('b', 0, 0)])], space: 2 })
+        const action = { type: 'transfer', key: 'b', target: 0 }
+        expect(editManualPlan(p, action).sheets[0].items[1]).toEqual(item('b', 5, 5))
+        expect(editManualPlan({ ...p, fillHoles: false }, action)).toBeNull()
+        expect(editManualPlan({ ...p, margin: 0.1 }, action)).toBeNull()
+    })
+    it('retourne au navigateur une réponse atomique et conserve les messages historiques', async () => {
+        const worker = { postMessage: vi.fn() }
+        vi.stubGlobal('self', worker)
+        try {
+            await import('../workers/manual.worker.js')
+            const p = pair()
+            const request = extra => {
+                worker.onmessage({ data: { id: 21, plan: p, ...extra } })
+                return worker.postMessage.mock.lastCall[0]
+            }
+            const failed = request({ action: { type: 'transfer', key: 'a', target: 1 } })
+            expect(failed).toMatchObject({ id: 21, ok: false })
+            expect(failed).not.toHaveProperty('sheets')
+            const success = request({ action: { type: 'transfer', key: 'b', target: 0 } })
+            expect(success).toMatchObject({ id: 21, ok: true, issues: [] })
+            expect(success.sheets.map(s => s.items.length)).toEqual([2, 0])
+            expect(request({ optimize: true })).toEqual(success)
+            expect(request({ optimize: false })).toEqual({ id: 21, ok: true, issues: [], sheets: null })
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+})
 
 describe('Retouche manuelle — validité physique', () => {
     it('autorise un contact à jeu nul, détecte les doublons et les chevauchements fins', () => {

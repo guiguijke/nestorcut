@@ -21,7 +21,7 @@ vi.mock('../composables/geometryClient', () => ({
 
 import { alternativePositions, assembleBrowserArtifacts, dropPositionsUnlessBrowserBuilt } from '../composables/finalizeLocal'
 import { parseSheetSvg } from '../utils/sheetSvgReport'
-import { manualLayout, manualSolution, verifiedCopy } from '../utils/manualLayout'
+import { applyEdits, applyManualAction, copyPayload, copyRecord, manualLayout, manualSolution, verifiedCopy } from '../utils/manualLayout'
 import { realSheetDims } from '../composables/localBridge'
 import { hydrateLocalItem } from '../composables/localHydrate'
 import { entityIndexOf, readDxfEntities } from '../utils/dxfEntities'
@@ -77,6 +77,42 @@ const payloadOf = (opts = {}) => ({
     ...opts,
 })
 const resultOf = () => ({ problem: 'bpp', alternatives: [{ rank: 0, seed: 1, solution: { layouts: [structuredClone(LAYOUT)] } }] })
+
+it('retouche avec ajout et première tôle vidée : une seule tôle livrée, demande originale intacte', async () => {
+    const outer = [[0, 0], [200, 0], [200, 120], [0, 120], [0, 0]]
+    const payload = payloadOf({
+        shapedSheets: undefined, parts: [{ ...parts[3], id: 0, count: 2, rotations: [0, 90] }],
+        instance: { name: 'two', items: [{ id: 0, demand: 2 }],
+            bins: [{ id: 0, cost: 1, stock: 2, shape: { type: 'polygon', data: { outer } } }] },
+        requestedSpace: 2, engineConfig: { min_item_separation: 2 },
+    })
+    const option = [{ format: 0, poses: [[0, 0, 23, 19]] }, { format: 0, poses: [[0, 90, 75, 35]] }]
+    const original = manualLayout({ payload, fileNames: names }, option, realSheetDims)
+    original.sheets[1].items[0].locked = true
+    const sheets = structuredClone(original.sheets)
+    sheets[1].items.push({ ...sheets[0].items.pop(), x: 110, y: 20 })
+    const moved = applyManualAction(original, sheets, { type: 'transfer', key: '0-0', target: 1 })
+    sheets[1].items.push({ ...sheets[1].items[1], key: 'extra-0', x: 150 })
+    const plan = applyManualAction(moved, sheets, { type: 'add', key: '0-0', target: 1, newKey: 'extra-0' })
+    const out = await assembleBrowserArtifacts({
+        result: manualSolution(plan, option), manual: true, payload: copyPayload(payload, plan.additions), sources, jobSlug: 'copy',
+    })
+    const copy = verifiedCopy(out, plan, 0, names)
+    expect(copy.alt.layoutCount).toBe(1)
+    expect(copy.alt.report.unplaced).toBe(0)
+    expect(copy.alt.dxfs).toHaveLength(1)
+    expect(copy.alt.svgs).toHaveLength(1)
+    expect(copy.alt.positions.map(s => s.rows.map(r => [r.x, r.y]))).toEqual([[[65, 50], [125, 30], [165, 30]]])
+    const restored = applyEdits(original, copy.sheets, false, { transfer: true, additions: copy.additions })
+    expect(restored.sheets).toEqual(plan.sheets)
+    const record = { alternatives: [{}], placed: 2, requested: 2, orderSnapshot: { files: [{ slug: 'rect', requested: 2 }] } }
+    expect(copyRecord(record, copy, 0)).toMatchObject({
+        placed: 3, requested: 3, orderSnapshot: { files: [{ slug: 'rect', requested: 3 }] },
+    })
+    expect(record.orderSnapshot.files[0].requested).toBe(2)
+    expect(payload.parts[0].count).toBe(2)
+    expect(original.sheets.map(s => s.items.length)).toEqual([1, 1])
+})
 
 it('retouche sur deux tôles : le DXF, le SVG et le CSV suivent chaque exemplaire, sans nouveau rangement', async () => {
     const outer = [[0, 0], [200, 0], [200, 120], [0, 120], [0, 0]]

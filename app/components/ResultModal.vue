@@ -84,6 +84,7 @@
 import { composeThinPartsLine } from '~/composables/importFindings'
 import { toRaw } from 'vue'
 import { manualLabels } from '~/utils/manualLabels'
+import { copyRecord } from '~/utils/manualLayout'
 import { currentOrderOwner } from '~/composables/orderComparison'
 import { getLocalResult } from '~/composables/localResultsStore'
 import { hydrateLocalItem, invalidateLocalRecords } from '~/composables/localHydrate'
@@ -152,9 +153,10 @@ const resultModalData = computed(() => {
     const original = getters.resultModalData
     const r = sourceRecord.value
     if (!viewCopy.value || !savedCopy.value || !ownResult.value) return original
-    const alternatives = r.alternatives.map((a, i) => i === activeAlt.value ? savedCopy.value.alt : a)
-    const data = hydrateLocalItem(original, { ...r, alternatives })
-    return { ...data, isMultiSheet: savedCopy.value.alt.layoutCount > 1 }
+    const copy = copyRecord(r, savedCopy.value, activeAlt.value)
+    const data = hydrateLocalItem(original, copy)
+    return { ...data, requested: copy.requested, placed: copy.placed,
+        isMultiSheet: savedCopy.value.alt.layoutCount > 1 }
 })
 const { t, tp, locale, fmtPercent, fmtNumber } = useLocale()
 const labels = computed(() => manualLabels[locale.value] || manualLabels.en)
@@ -1228,8 +1230,16 @@ const currentSheetLocked = computed(() => Boolean(unref(viewGate).locked[unref(a
 // vendrait un téléchargement qui n'existe plus (C2-9).
 const usable = computed(() =>
     !unref(isHaveError) && !unref(isUnfit) && !unsafeCut.value && !unref(resultModalData)?.purgedAt)
+// Une copie compactée peut avoir moins de tôles que le plan à rééditer.
+const sourceGate = computed(() => sheetGateModel(
+    altSheetNames(getters.resultModalData, activeAlt.value),
+    downloadState.value,
+    altLayoutCount(getters.resultModalData, activeAlt.value),
+    { importedSheet: resultHasImportedSheet(getters.resultModalData) },
+))
 const editable = computed(() => Boolean(resultDialog.value && ownResult.value && usable.value
     && isLocal.value && sourceRecord.value?.manual?.options?.[activeAlt.value]?.length
+    && !sourceGate.value.anyLocked && sourceGate.value.total === sourceGate.value.locked.length
     && !viewGate.value.anyLocked && viewGate.value.total === viewGate.value.locked.length))
 function allowedCopy(current) {
     return editable.value && editing.value && current.slug === sourceRecord.value.slug
@@ -1238,6 +1248,7 @@ function allowedCopy(current) {
 function showSaved(record) {
     invalidateLocalRecords()
     if (!allowedCopy(record)) return
+    resetCopyView()
     freshRecord.value = record
     editing.value = false
     viewCopy.value = true
@@ -1255,11 +1266,13 @@ watch([resultDialog, () => getters.resultModalData?.slug], async ([open, slug], 
     const latest = await getLocalResult(slug).catch(() => null)
     if (active && !editing.value && !freshRecord.value && latest?.createdAt === snapshot.createdAt) freshRecord.value = latest
 }, { immediate: true })
-watch(viewCopy, () => {
+function resetCopyView() {
+    activePart.value = 0
     pdfToken++
     pdfBusy.value = false
     pdfError.value = ''
-})
+}
+watch(viewCopy, resetCopyView)
 // Zéro des fichiers : proposé seulement pour un résultat local sans `.job`.
 const originOffered = computed(() => originChoiceOffered({
     isLocal: unref(isLocal),

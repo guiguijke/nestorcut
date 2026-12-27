@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyEdits, centre, manualLayout, manualSeed, manualSolution, turned } from '../utils/manualLayout'
+import { applyEdits, applyManualAction, centre, manualLayout, manualSeed, manualSolution, occupiedSlots, turned } from '../utils/manualLayout'
 import { manualLabels } from '../utils/manualLabels'
 import { LOCALES } from '../utils/i18n'
 
@@ -45,6 +45,39 @@ describe('copie du plan', () => {
         expect(() => applyEdits(plan, sheets)).toThrow()
         sheets[0].items[0].locked = false
         expect(() => applyEdits(plan, sheets)).toThrow()
+    })
+    it('suit la clé entre tôles et interdit de déplacer une voisine, même déverrouillée', () => {
+        const plan = make(), sheets = structuredClone(plan.sheets)
+        const action = { type: 'transfer', key: '0-0', target: 1 }
+        sheets[1].items.push({ ...sheets[0].items.pop(), x: 120 })
+        expect(occupiedSlots(applyManualAction(plan, sheets, action).sheets)).toEqual([1])
+        expect(() => applyManualAction(plan, sheets, { ...action, target: 0 })).toThrow()
+        expect(() => applyManualAction(plan, sheets, { ...action, type: 'snap' })).toThrow()
+        sheets[1].items[0].x += 1
+        expect(() => applyManualAction(plan, sheets, action)).toThrow()
+        const transfer = () => applyEdits(plan, sheets, true, { transfer: true })
+        expect(transfer().sheets[0].items).toHaveLength(0)
+        sheets[1].items[1].angle = Math.PI
+        expect(transfer).toThrow()
+        sheets[1].items[1].angle = 0
+        plan.sheets[0].items[0].locked = true
+        sheets[1].items[1] = { ...plan.sheets[0].items[0] }
+        expect(transfer).toThrow()
+    })
+    it('exige une autorisation par ajout, sans perte ni doublon au rechargement', () => {
+        const plan = make(), sheets = structuredClone(plan.sheets)
+        const action = { type: 'add', key: '0-0', target: 1, newKey: 'extra-0' }
+        sheets[1].items.push({ ...sheets[0].items[0], key: action.newKey, x: 120 })
+        const copy = applyManualAction(plan, sheets, action)
+        const restore = additions => applyEdits(plan, sheets, false, { transfer: true, additions })
+        expect(restore(copy.additions)).toEqual(copy)
+        expect(() => restore([])).toThrow()
+        expect(() => restore([...copy.additions, ...copy.additions])).toThrow()
+        expect(() => restore([{ key: 'extra-0', id: '1' }])).toThrow()
+        sheets[1].items[0].key = action.newKey
+        expect(() => restore(copy.additions)).toThrow()
+        sheets[1].items.shift()
+        expect(() => restore(copy.additions)).toThrow()
     })
     it('écarte les dossiers non gérés', () => {
         for (const extra of [{ shapedSheets: [{}] }, { requestedEdge: -1 }, { maxFill: {} },
