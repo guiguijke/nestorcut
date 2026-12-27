@@ -232,12 +232,12 @@ function scheduleEviction(jobSlug) {
  * running/queued/done n'est PAS relancé (refresh, re-navigation). Le cap de
  * parallélisme (tier) vient de l'appelant qui lit le profil serveur.
  */
-export function ensureJob(job, { projectSlug = null, maxConcurrent = 1 } = {}) {
+export function ensureJob(job, { projectSlug = null, maxConcurrent = 1, reuseTerminal = false } = {}) {
     state.maxConcurrent = Math.max(1, Math.trunc(Number(maxConcurrent)) || 1)
     const jobSlug = job?.slug
     if (!jobSlug) return null
     const existing = state.jobs[jobSlug]
-    if (existing && ['queued', 'running', 'finalizing', 'done'].includes(existing.phase)) {
+    if (existing && (reuseTerminal || ['queued', 'running', 'finalizing', 'done'].includes(existing.phase))) {
         return readonly(existing)
     }
     // Re-file d'un job terminé en ERREUR (R-5, audit 2026-08-31 §R-5) : sans

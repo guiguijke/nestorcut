@@ -468,7 +468,8 @@ function resetResultView(isOpen, option = 0) {
 const orderReturn = ref(null)
 watch(resultDialog, (isOpen) => {
     orderReturn.value = null
-    resetResultView(isOpen)
+    const option = getters.resultModalData?.comparisonOption
+    resetResultView(isOpen, Number.isInteger(option) && alternatives.value[option] ? option : 0)
 })
 
 // Alternative layouts (best density first). When empty (legacy jobs), the

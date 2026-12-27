@@ -265,6 +265,12 @@
         <div v-if="nestSubmitError" ref="nestRefusalEl" class="content__error" data-testid="nest-refusal">
             {{ t(nestSubmitError, { n: fmtNumber(MAX_SHEETS_PER_JOB, 0), max: MAX_SHEET_FORMATS }) }}
         </div>
+        <SheetComparison v-if="isLocalProject && !serverArchive && projectFilesCount" class="format-comparison"
+            :key="pageSlug + ':' + unit + ':' + user.id"
+            :sheets="projectSheets" :unit="unit" :busy="trialBusy" :blocked="trialBlock"
+            :running="trialRunning" :progress="trialProgress" :results="trialResults"
+            @start="startTrials" @stop="stopTrials" @open="openTrial" />
+        <p v-if="missingTrial" role="status" class="content__error">{{ t('formatTrial.missing') }}</p>
         <div v-if="!serverArchive" class="atelier__cta">
             <MainButton
                 :theme="themeType.primary"
@@ -322,7 +328,7 @@ import { overhangMarginMm, minSheetCase } from "~/utils/overhangView";
 import { capacityPanelModel } from "~/utils/capacityPanel";
 import { firstPartFittingNoSheet, maxEdgeForPartMm, maxOverhangMm } from "~/utils/partSheetFit";
 import { buildRotationAngles, effectiveRotationCount, readPieceRotation } from '~/utils/rotationChoice'
-import { hasPaidAccess } from "~/utils/entitlementUi";
+import { hasPaidAccess, maxParallelLocalNests } from "~/utils/entitlementUi";
 import { freeDownloadNoteVisible, importedSheetLockVisible, sheetDownloadState } from "~/utils/sheetDownloadState";
 import { FREE_DOWNLOAD_SHEET_CAP, MAX_SHEETS_PER_JOB, MAX_SHEET_FORMATS } from "~~/shared/constants/payment.constants";
 import { capacityReport, stockFirstEstimate, REFERENCE_PACKING } from "~/composables/capacityClient";
@@ -338,6 +344,7 @@ import { isLocalComputeEnabled } from "~/composables/localCompute";
 import { finishJob, hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
 import { invalidateLocalRecords } from "~/composables/localHydrate";
 import { latestOrderJob, quantityChanged } from '~/composables/orderComparison'
+import { useFormatTrials } from '~/composables/useFormatTrials'
 import { useLocalMode } from "~/composables/useLocalMode";
 import { itemGeometryParams } from "~/composables/localGeomError";
 import { belongsToProject, pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
@@ -595,6 +602,7 @@ const jobErrorText = computed(() => {
 // leviers du pré-contrôle) — le registre le porte sur la phase error.
 const localUnfit = ref(null);
 const attemptedLocalJobs = new Set();
+const trialSlugs = new Set()
 const localZonePhase = ref(null);
 // Job local en file (cap tier atteint) : affiché dans la ligne d'état.
 const localQueued = computed(() => {
@@ -609,7 +617,7 @@ const activeLocalSlug = ref(null);
 watch(
     () => pickAwaitingLocal(unref(resultsList), unref(pageSlug)),
     async (job) => {
-        if (!job || !isLocalComputeEnabled() || attemptedLocalJobs.has(job.slug)) return;
+        if (!job || !isLocalComputeEnabled() || attemptedLocalJobs.has(job.slug) || trialSlugs.has(job.slug)) return;
         attemptedLocalJobs.add(job.slug);
         // Garde anti-rejoue : un résultat déjà livré dans CE navigateur
         // (refresh après complétion, quota posté en retard) ne repart pas.
@@ -623,6 +631,7 @@ watch(
         activeLocalSlug.value = job.slug;
         ensureJob(job, {
             projectSlug: job.projectSlug || unref(pageSlug),
+            reuseTerminal: trialSlugs.has(job.slug),
             maxConcurrent: maxParallelLocalNests(user),
         });
     },
@@ -857,7 +866,7 @@ const nestRequestError = computed(() => filesGetters.nestRequestError);
 const nestSubmitError = computed(() => filesGetters.nestError);
 const nestBusy = computed(() => filesGetters.nestBusy);
 watch(nestBusy, (busy) => {
-    if (busy) jobScroll.expectJob();
+    if (busy && !trialRunning.value) jobScroll.expectJob();
 });
 const localImportError = computed(() => filesGetters.localImportError);
 
@@ -1485,7 +1494,38 @@ const sheetCountTooHigh = computed(() => filesGetters.sheetCountTooHigh)
 // Plus de formats que le serveur n'en prend (MAX_SHEET_FORMATS) : refusé avant
 // le POST, jamais tronqué en silence.
 const sheetFormatsTooMany = computed(() => filesGetters.sheetFormatsTooMany)
+const trialBusy = computed(() => Boolean(nestBusy.value || runningJob.value || awaitingLocalJob.value || localComputeRunning.value))
+const trialBlock = computed(() => {
+    if (maxFillOn.value) return t('formatTrial.fixed')
+    if (projectSheets.value.some(sheet => sheet.shapeId)) return t('formatTrial.rectangle')
+    if (!filesCount.value) return t('project.needFiles')
+    return nestRequestError.value ? t(nestRequestError.value) : ''
+})
+const missingTrial = ref(false)
+const { results: trialResults, progress: trialProgress, running: trialRunning, start: startTrials, stop: stopTrials } = useFormatTrials({
+    project: pageSlug, unit, request: () => filesGetters.requestBody,
+    geometry: () => projectFiles.value.map(f => f.parts),
+    disabled: () => trialBusy.value || trialBlock.value || !isLocalProject.value,
+    submit: nest, attempted: trialSlugs,
+    concurrency: () => maxParallelLocalNests(downloadUser.value),
+    errorText: code => code === 'submission' ? t(nestSubmitError.value || 'nest.error.generic')
+        : code === 'unverified' ? t('report.notVerified')
+        : !code ? t('formatTrial.missing') : localModeCtl.mapError(code, { localOnly: true }),
+})
+watch(trialResults, () => { missingTrial.value = false })
+const openTrial = slug => {
+    const job = resultsList.value.find(item => item.slug === slug && belongsToProject(item, pageSlug.value))
+    const trial = trialResults.value.find(row => row.slug === slug)
+    if (!trial || !latestOrderJob([job], pageSlug.value) || !job.alternatives?.[trial.option]) {
+        missingTrial.value = true
+        return
+    }
+    missingTrial.value = false
+    globalStore.actions.setModalResultData({ ...job, comparisonOption: trial.option })
+    resultDialog.value = true
+}
 const btnIsDisable = computed(() => {
+    if (trialRunning.value) return true
     if (serverArchive.value) return true
     return Boolean(unref(nestRequestError)) || unref(filesCount) < 1 || !unref(isNewParams) || !unref(resultsList) || !unref(sizesIsAvailable) || unref(missingSheetNames).length > 0 || unref(sheetFormatsTooMany) || unref(sheetCountTooHigh) || unref(nestBusy)
 })
@@ -1753,6 +1793,12 @@ const startsNest = () => {
     // Bloc collant : dernier enfant de la page, donc collé en bas de l'écran
     // pendant tout le défilement (pièces, tôle, réglages), au repos en fin de
     // page. Sur PC il s'aligne sur la colonne des réglages.
+    // Keep the normal action below the open comparison on narrow screens.
+    .format-comparison[open] ~ &__cta {
+        position: static;
+        box-shadow: none;
+    }
+
     &__cta {
         position: sticky;
         bottom: 0;

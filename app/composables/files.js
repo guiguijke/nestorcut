@@ -20,6 +20,7 @@ import { computePolicy } from '~/utils/computePolicy'
 import { DEMO_PROJECT_SLUG } from '~~/shared/constants/demo.constants'
 import { MAX_UPLOAD_FILES } from '~~/shared/constants/upload.constants'
 import { MAX_SHEET_FORMATS } from '~~/shared/constants/payment.constants'
+import { formatRequest } from '~/utils/formatRequest'
 import { isUntouchedFactorySheet, factorySheetOf } from '~/utils/factorySheet'
 import { SNAPSHOT_VERSION, snapshotUnit } from '~/utils/projectSnapshot'
 import { buildRotationAngles, readPieceRotation } from '~/utils/rotationChoice'
@@ -1650,7 +1651,7 @@ function updateRotation(value, index) {
     scheduleSnapshotPersist()
     return true
 }
-async function nest(slug) {
+async function nest(slug, trialFormat = null) {
     const state = filesState()
     if (serverProjectLocked(state, slug, { allowDemoNest: true })) {
         state.nestError = 'privacy.reimport'
@@ -1689,7 +1690,7 @@ async function nest(slug) {
             }
             // Conserver le JSON exact du clic, y compris si l'utilisateur
             // change la rotation d'une fiche pendant la requête.
-            submittedBody = state.requestBody
+            submittedBody = trialFormat ? formatRequest(state.requestBody, trialFormat) : state.requestBody
             const data = await $fetch(API_ROUTES.NEST(slug), {
                 method: 'POST',
                 headers: {
@@ -1697,6 +1698,12 @@ async function nest(slug) {
                 },
                 body: submittedBody
             })
+            if (trialFormat) {
+                // A comparison never changes the project's sheets or last ordinary request.
+                // The job already exists. A failed quota refresh must not cause another POST.
+                await Promise.allSettled([authStore.actions.setUser(), getProjects()])
+                return data.slug
+            }
             if (stillOnSubmittedProject()) setModalNestData(data)
             // Refresh the cached user so the free-quota banner reflects the
             // operation that was just consumed.

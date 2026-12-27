@@ -101,7 +101,7 @@ export function quantityChanged(job, requestBody) {
 // Les formes d'un bloc rigide partagent le même numéro de pose sur une
 // tôle. Comme sur le PDF, on compte une seule copie par pose, même si les
 // composants ont plusieurs contours. Pas d'estimation depuis les quantités.
-function countsByFile(alt, files) {
+export function countsByFile(alt, files) {
     const counts = new Map(files.map(f => [f.slug, 0]))
     if (!alt?.layoutCount || alt.svgSlugs?.length !== alt.layoutCount) return null
     for (let i = 0; i < alt.layoutCount; i++) {
