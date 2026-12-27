@@ -71,6 +71,7 @@ const serverDb = (userDoc = user()) => fakeDb({
     users: [userDoc],
     projects: [{ slug: 'p1', ownerId: 'u1' }],
     user_dxf_files: [{
+        ownerId: 'u1', projectSlug: 'p1',
         slug: 'f-aabbccddeeff.dxf',
         name: 'p.dxf',
         polygonParts: [{ coordinates: SQUARE }],
@@ -115,8 +116,8 @@ describe('POST nest - distance au bord', () => {
         const userDoc = user()
         state.db = fakeDb({
             users: [userDoc],
-            projects: [{ slug: 'p1', isDemo: true }],
-            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', isDemo: true }],
+            projects: [{ slug: 'p1', ownerId: 'demo', isDemo: true }],
+            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true }],
         })
         await expect(nestHandler(ev('u1', 'p1', bodyEdge(3)))).rejects.toMatchObject({
             statusCode: 400,
@@ -192,7 +193,7 @@ describe('POST nest - distance au bord', () => {
         state.db = fakeDb({
             users: [userDoc],
             projects: [{ slug: 'p1', ownerId: 'u1' }],
-            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'p.dxf' }, { slug: 'f-112233445566.DWG', name: 'q.dwg' }],
+            user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f-aabbccddeeff.dxf', name: 'p.dxf' }, { ownerId: 'u1', projectSlug: 'p1', slug: 'f-112233445566.DWG', name: 'q.dwg' }],
         })
         const body = bodyEdge(3)
         body.files = [{ slug: 'f-aabbccddeeff.dxf', count: 2 }, { slug: 'f-112233445566.DWG', count: 2 }]
@@ -209,8 +210,8 @@ describe('POST nest - distance au bord', () => {
         const userDoc = user()
         state.db = fakeDb({
             users: [userDoc],
-            projects: [{ slug: 'p1', isDemo: true }],
-            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', isDemo: true }],
+            projects: [{ slug: 'p1', ownerId: 'demo', isDemo: true }],
+            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true }],
         })
         await expect(nestHandler(ev('u1', 'p1', bodyEdge(-2)))).rejects.toMatchObject({ statusMessage: 'edge_distance_local_only' })
         expect(userDoc.freeNestingUsed).toBe(0)
@@ -297,7 +298,7 @@ describe('POST nest - capacite a distance au bord (Nos serveurs)', () => {
         state.db = fakeDb({
             users: [userDoc],
             projects: [{ slug: 'p1', ownerId: 'u1' }],
-            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'p.dxf', polygonParts: [{ coordinates: BAR }] }],
+            user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f-aabbccddeeff.dxf', name: 'p.dxf', polygonParts: [{ coordinates: BAR }] }],
         })
         let err
         await nestHandler(ev('u1', 'p1', {

@@ -16,7 +16,7 @@ vi.mock('~~/server/core/project/service', () => ({
         await jobs.insertOne({
             _id: state.ours,
             slug: 'job-ours',
-            ownerId: 'u1',
+            ownerId: 'u1', projectSlug: payload.projectSlug,
             status: 'pending',
             ...payload.extraFields,
             charge: payload.charge,
@@ -52,7 +52,7 @@ function setup() {
     state.db = fakeDb({
         users: [user],
         projects: [{ slug: 'p1', ownerId: 'u1' }],
-        user_dxf_files: [{ slug: 'f1', name: 'part.dxf' }],
+        user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' }],
         subscription_plan: [{ priceId: 'price_std', tier: 'standard' }],
         nesting_jobs: [],
     })

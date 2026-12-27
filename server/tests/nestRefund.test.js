@@ -54,7 +54,7 @@ function baseDb(users, extra = {}) {
     return fakeDb({
         users,
         projects: [{ slug: 'p1', ownerId: 'u1' }],
-        user_dxf_files: [{ slug: 'f1', name: 'part.dxf' }],
+        user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' }],
         subscription_plan: [{ priceId: 'price_std', tier: 'standard' }],
         ...extra,
     })

@@ -14,6 +14,7 @@ import { assertCanNest, assertCanNestDemo, assertSheetCountWithinMax, BROWSER_CO
 import {
     DEMO_MAX_DIRECTIONS,
     DEMO_MAX_PARTS,
+    DEMO_OWNER_ID,
     DEMO_PRIORITY,
     DEMO_TIME_BUDGET_SEC,
     DEMO_VCORES,
@@ -61,8 +62,11 @@ export default defineEventHandler(async (event) => {
     // regular projects require ownership (404, never reveal existence).
     const config = useRuntimeConfig(event)
     const localDemo = projectSlug === browserDemo.slug && computePolicy(config.public).browserOnly
-    const project = localDemo ? browserDemo : await db.collection('projects').findOne({ slug: projectSlug })
-    if (!project || (!project.isDemo && project.ownerId !== userId)) {
+    const project = localDemo ? browserDemo : await db.collection('projects').findOne({
+        slug: projectSlug,
+        $or: [{ ownerId: userId, isDemo: { $ne: true } }, { ownerId: DEMO_OWNER_ID, isDemo: true }],
+    })
+    if (!project) {
         throw createError({
             statusCode: 404,
             statusMessage: 'Project not found',
@@ -108,14 +112,21 @@ export default defineEventHandler(async (event) => {
     const MAX_TOTAL_PARTS = 10_000
     const normalizeCount = (raw) => Math.max(0, Math.floor(Number(raw) || 0))
 
-    // Demo nestings may only reference the demo project's own files — the
-    // slugs are predictable by design, so scope them strictly.
-    const filesQuery = isDemo
-        ? { projectSlug, isDemo: true }
-        : { slug: { $in: filteredFiles.map((file) => file.slug) } }
-    const userDxfFilesDatabase = localDemo ? [] : await db
+    // Local file identifiers belong to IndexedDB only. For server-prepared
+    // orders every source must belong to this project and its owner.
+    const requestedSlugs = filteredFiles.map(file => file.slug)
+    if (!project.local && (requestedSlugs.some(slug => typeof slug !== 'string' || !slug)
+        || new Set(requestedSlugs).size !== requestedSlugs.length)) {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid file identifier' })
+    }
+    const userDxfFilesDatabase = project.local ? [] : await db
         .collection('user_dxf_files')
-        .find(filesQuery)
+        .find({
+            projectSlug,
+            ownerId: isDemo ? DEMO_OWNER_ID : userId,
+            ...(isDemo ? { isDemo: true } : {}),
+            slug: { $in: requestedSlugs },
+        })
         .project({
             _id: 0,
             slug: 1,
@@ -126,6 +137,14 @@ export default defineEventHandler(async (event) => {
             polygonParts: 1,
         })
         .toArray()
+
+    // Reject the whole request before revealing expiry or charging quota.
+    if (!project.local) {
+        const found = new Set(userDxfFilesDatabase.map(file => file.slug))
+        if (found.size !== userDxfFilesDatabase.length || requestedSlugs.some(slug => !found.has(slug))) {
+            throw createError({ statusCode: 404, statusMessage: 'File not found' })
+        }
+    }
 
     // Purge 24 h (D-PRV-10) : un fichier expiré (géométrie purgée) ne peut
     // plus être nesté — 409 explicite plutôt qu'un job raté opaque côté
@@ -745,6 +764,8 @@ export default defineEventHandler(async (event) => {
             if (rank >= maxParallel) {
                 const removed = await db.collection('nesting_jobs').deleteOne({
                     _id: active[rank]._id,
+                    ownerId: userId,
+                    projectSlug,
                     status: { $in: ['pending', 'awaiting_local'] },
                 })
                 // Déjà pris par un worker (cas extrême) : on le laisse vivre,

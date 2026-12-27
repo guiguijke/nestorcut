@@ -70,14 +70,14 @@ const localDb = (userDoc = user()) => fakeDb({
 const serverDb = (userDoc) => fakeDb({
     users: [userDoc],
     projects: [{ slug: 'p1', ownerId: 'u1' }],
-    user_dxf_files: [{ slug: F1, name: 'a.dxf' }, { slug: F2, name: 'b.dxf' }],
+    user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: F1, name: 'a.dxf' }, { ownerId: 'u1', projectSlug: 'p1', slug: F2, name: 'b.dxf' }],
 })
 const demoDb = (userDoc) => fakeDb({
     users: [userDoc],
-    projects: [{ slug: 'p1', isDemo: true }],
+    projects: [{ slug: 'p1', ownerId: 'demo', isDemo: true }],
     user_dxf_files: [
-        { slug: F1, name: 'a.dxf', projectSlug: 'p1', isDemo: true },
-        { slug: F2, name: 'b.dxf', projectSlug: 'p1', isDemo: true },
+        { slug: F1, name: 'a.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true },
+        { slug: F2, name: 'b.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true },
     ],
 })
 

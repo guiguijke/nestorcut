@@ -64,18 +64,19 @@ function jobBlobNames(job) {
 }
 
 /**
- * Supprime PAR NOM chaque version d'un blob (les blobs GridFS n'ont pas de
- * projectSlug — metadata.ownerId seulement — donc find({filename}) puis
- * delete(_id) pour chaque version). Un échec (blob déjà parti, erreur
- * GridFS) est journalisé et n'interrompt pas la cascade.
+ * Les blobs GridFS n'ont pas de projectSlug. On ne supprime que les
+ * versions du propriétaire pour chaque nom issu de ses documents.
+ * Un échec (blob déjà parti, erreur GridFS) est journalisé et n'interrompt
+ * pas la cascade.
  */
-async function deleteBlobsByName(bucketName, names, counters) {
+async function deleteBlobsByName(bucketName, names, userId, counters) {
     if (!names.size) return
     const bucket = await getBucket(bucketName)
     for (const filename of names) {
+        if (typeof filename !== 'string' || !filename) continue
         let docs
         try {
-            docs = await bucket.find({ filename }).toArray()
+            docs = await bucket.find({ filename, 'metadata.ownerId': userId }).toArray()
         } catch (err) {
             logger.warn(`project delete: list ${bucketName}/${filename} failed: ${err?.message || err}`)
             continue
@@ -102,8 +103,8 @@ export async function deleteProjectCascade(domain, userId, slug) {
     // 404 pour inexistant ET pour projet étranger — jamais révéler
     // l'existence. La démo partagée (ownerId technique) tombe donc en 404
     // pour tout utilisateur ; un doc isDemo possédé tombe en 403 ci-dessous.
-    const project = await db.collection(domain.projectsCollection).findOne({ slug })
-    if (!project || project.ownerId !== userId) {
+    const project = await db.collection(domain.projectsCollection).findOne({ slug, ownerId: userId })
+    if (!project) {
         throw createError({ statusCode: 404, statusMessage: `${domain.projectLabel} not found` })
     }
     if (project.isDemo) {
@@ -112,8 +113,9 @@ export async function deleteProjectCascade(domain, userId, slug) {
 
     // Un calcul en cours (worker ou navigateur) écrirait dans un projet
     // disparu — refus explicite plutôt que des écritures orphelines.
+    const scope = { [domain.projectSlugField]: slug, ownerId: userId }
     const activeJob = await db.collection(domain.jobsCollection).findOne({
-        [domain.projectSlugField]: slug,
+        ...scope,
         status: { $in: ACTIVE_JOB_STATUSES },
     })
     if (activeJob) {
@@ -125,7 +127,7 @@ export async function deleteProjectCascade(domain, userId, slug) {
     // 1. Blobs résultats de tous les jobs du projet.
     const jobs = await db
         .collection(domain.jobsCollection)
-        .find({ [domain.projectSlugField]: slug })
+        .find(scope)
         .toArray()
     const resultDxfNames = new Set()
     const resultSvgNames = new Set()
@@ -134,19 +136,19 @@ export async function deleteProjectCascade(domain, userId, slug) {
         for (const n of dxfs) resultDxfNames.add(n)
         for (const n of svgs) resultSvgNames.add(n)
     }
-    await deleteBlobsByName(resultDxfBucket, resultDxfNames, counters)
-    await deleteBlobsByName(RESULT_SVG_BUCKET, resultSvgNames, counters)
+    await deleteBlobsByName(resultDxfBucket, resultDxfNames, userId, counters)
+    await deleteBlobsByName(RESULT_SVG_BUCKET, resultSvgNames, userId, counters)
 
     // 2 + 3. Sources (upload + copie canonique mm) et previews.
     const files = await db
         .collection(domain.filesCollection)
-        .find({ [domain.projectSlugField]: slug })
+        .find(scope)
         .toArray()
     for (const file of files) {
-        await deleteBlobsByName(domain.dxfBucket, new Set([file.slug]), counters)
-        await deleteBlobsByName(VALID_DXF_BUCKET, new Set([file.slug]), counters)
+        await deleteBlobsByName(domain.dxfBucket, new Set([file.slug]), userId, counters)
+        await deleteBlobsByName(VALID_DXF_BUCKET, new Set([file.slug]), userId, counters)
         if (file.svgFileSlug) {
-            await deleteBlobsByName(PREVIEW_BUCKET, new Set([file.svgFileSlug]), counters)
+            await deleteBlobsByName(PREVIEW_BUCKET, new Set([file.svgFileSlug]), userId, counters)
         }
     }
 
@@ -154,10 +156,10 @@ export async function deleteProjectCascade(domain, userId, slug) {
     // l'amont le référence ; un retry rejoue une cascade déjà vide).
     const filesResult = await db
         .collection(domain.filesCollection)
-        .deleteMany({ [domain.projectSlugField]: slug, ownerId: userId })
+        .deleteMany(scope)
     const jobsResult = await db
         .collection(domain.jobsCollection)
-        .deleteMany({ [domain.projectSlugField]: slug, ownerId: userId })
+        .deleteMany(scope)
     await db.collection(domain.projectsCollection).deleteOne({ slug, ownerId: userId })
     counters.files = filesResult.deletedCount
     counters.jobs = jobsResult.deletedCount

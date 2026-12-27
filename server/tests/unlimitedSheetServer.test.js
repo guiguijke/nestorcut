@@ -64,12 +64,12 @@ const localDb = (userDoc = user()) => fakeDb({
 const serverDb = (userDoc, polygonParts = []) => fakeDb({
     users: [userDoc],
     projects: [{ slug: 'p1', ownerId: 'u1' }],
-    user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'p.dxf', polygonParts }],
+    user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f-aabbccddeeff.dxf', name: 'p.dxf', polygonParts }],
 })
 const demoDb = (userDoc) => fakeDb({
     users: [userDoc],
-    projects: [{ slug: 'p1', isDemo: true }],
-    user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', isDemo: true }],
+    projects: [{ slug: 'p1', ownerId: 'demo', isDemo: true }],
+    user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', name: 'm.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true }],
 })
 
 beforeEach(() => {

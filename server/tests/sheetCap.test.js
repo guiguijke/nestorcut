@@ -54,7 +54,7 @@ function baseDb(users, extra = {}) {
     return fakeDb({
         users,
         projects: [{ slug: 'p1', ownerId: 'u1' }],
-        user_dxf_files: [{ slug: 'f1', name: 'part.dxf' }],
+        user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' }],
         subscription_plan: [{ priceId: 'price_std', tier: 'standard' }],
         ...extra,
     })
@@ -78,8 +78,8 @@ beforeEach(() => {
 const demoDb = (userDoc) =>
     fakeDb({
         users: [userDoc],
-        projects: [{ slug: 'demo', isDemo: true }],
-        user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', isDemo: true }],
+        projects: [{ slug: 'demo', ownerId: 'demo', isDemo: true }],
+        user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', ownerId: 'demo', isDemo: true }],
     })
 
 const paidUser = () =>

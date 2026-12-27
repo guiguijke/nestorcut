@@ -76,7 +76,7 @@ function baseDb(users, extra = {}) {
     return fakeDb({
         users,
         projects: [{ slug: 'p1', ownerId: 'u1' }],
-        user_dxf_files: [{ slug: 'f1', name: 'part.dxf' }],
+        user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' }],
         subscription_plan: [{ priceId: 'price_std', tier: 'standard' }],
         ...extra,
     })
@@ -88,7 +88,70 @@ beforeEach(() => {
     state.config = { public: { localComputeEnabled: false } }
 })
 
+describe('Source files for a server-prepared project', () => {
+    it.each([
+        ['another owner', { ownerId: 'u2', projectSlug: 'p1' }],
+        ['another project', { ownerId: 'u1', projectSlug: 'p2' }],
+        ['no owner', { projectSlug: 'p1' }],
+    ])('refuses the whole order before quota or expiry checks for %s', async (_, scope) => {
+        const user = freeUser()
+        state.db = baseDb([user, freeUser({ id: 'u2' })], {
+            projects: [{ slug: 'p1', ownerId: 'u1' }, { slug: 'p2', ownerId: 'u1' }],
+            user_dxf_files: [
+                { ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' },
+                { ...scope, slug: 'f2', name: 'other.dxf', purgedAt: new Date() },
+            ],
+        })
+        const body = nestBody([[100, 100, 1]])
+        body.files.push({ slug: 'f2', count: 1 })
+        await expect(nestHandler(ev('u1', 'p1', body))).rejects.toMatchObject({ statusCode: 404 })
+        expect(user.freeNestingUsed).toBe(0)
+        expect(state.enqueued).toHaveLength(0)
+    })
+
+    it('only uses the matching project and owner when names collide', async () => {
+        state.db = baseDb([freeUser()], {
+            user_dxf_files: [
+                { ownerId: 'u2', projectSlug: 'p1', slug: 'f1', name: 'other.dxf', purgedAt: new Date() },
+                { ownerId: 'u1', projectSlug: 'p2', slug: 'f1', name: 'sibling.dxf' },
+                { ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' },
+            ],
+        })
+        await nestHandler(ev('u1', 'p1', nestBody([[100, 100, 1]])))
+        expect(state.enqueued[0].fileMetadata).toEqual([expect.objectContaining({ slug: 'f1', simpleName: 'part' })])
+    })
+
+    it('does not resolve malformed or duplicate identifiers, or a foreign source in a shared demo', async () => {
+        const user = freeUser({ demoNestingUsed: 0 })
+        state.db = baseDb([user], {
+            projects: [{ slug: 'demo', isDemo: true, ownerId: 'demo' }],
+            user_dxf_files: [{ slug: 'f1', name: 'part.dxf', projectSlug: 'demo', isDemo: true, ownerId: 'u2' }],
+        })
+        const body = nestBody([[100, 100, 1]])
+        for (const extra of [{ slug: 1, count: 1 }, body.files[0]]) {
+            await expect(nestHandler(ev('u1', 'demo', { ...body, files: [...body.files, extra] })))
+                .rejects.toMatchObject({ statusCode: 400 })
+        }
+        expect(state.db.collection('user_dxf_files').calls.find).toEqual([])
+        await expect(nestHandler(ev('u1', 'demo', body))).rejects.toMatchObject({ statusCode: 404 })
+        expect(user.demoNestingUsed).toBe(0)
+        expect(state.enqueued).toHaveLength(0)
+    })
+})
+
 describe('Browser-only deployment', () => {
+    it('never queries source files for a local project', async () => {
+        state.db = baseDb([freeUser()], {
+            projects: [{ slug: 'p1', ownerId: 'u1', local: true }],
+            user_dxf_files: [{ slug: 'f-aabbccddeeff.dxf', ownerId: 'u2', projectSlug: 'p2', purgedAt: new Date() }],
+        })
+        const body = nestBody([[100, 100, 1]])
+        body.files[0].slug = 'f-aabbccddeeff.dxf'
+        await nestHandler(ev('u1', 'p1', body))
+        expect(state.db.collection('user_dxf_files').calls.find).toEqual([])
+        expect(state.enqueued[0].initialStatus).toBe('awaiting_local')
+    })
+
     beforeEach(() => {
         state.config = { public: { browserOnly: 'true' } }
         vi.clearAllMocks()
@@ -275,8 +338,8 @@ describe('POST nest — computeLocation written server-side (P3)', () => {
         const userDoc = freeUser({ demoNestingUsed: 0, demoNestingPeriod: currentPeriod() })
         state.db = fakeDb({
             users: [userDoc],
-            projects: [{ slug: 'demo', isDemo: true }],
-            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', isDemo: true }],
+            projects: [{ slug: 'demo', ownerId: 'demo', isDemo: true }],
+            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', ownerId: 'demo', isDemo: true }],
         })
         await nestHandler(ev('u1', 'demo', nestBody([[3000, 1500, 2]])))
         expect(state.enqueued[0].params.computeLocation).toBe('local')
@@ -295,8 +358,8 @@ describe('POST nest — computeLocation written server-side (P3)', () => {
         body4.params.demoWalks = 4
         state.db = fakeDb({
             users: [freeUser()],
-            projects: [{ slug: 'demo', isDemo: true }],
-            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', isDemo: true }],
+            projects: [{ slug: 'demo', ownerId: 'demo', isDemo: true }],
+            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'demo', ownerId: 'demo', isDemo: true }],
         })
         await nestHandler(ev('u1', 'demo', body4))
         expect(state.enqueued[0].params.browser_walks).toBe(8)

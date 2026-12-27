@@ -104,13 +104,13 @@ describe('POST nest — shapeId d\'une tôle importée', () => {
     it.each([
         ['projet démo', (userDoc) => fakeDb({
             users: [userDoc],
-            projects: [{ slug: 'p1', isDemo: true }],
-            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'p1', isDemo: true }],
+            projects: [{ slug: 'p1', ownerId: 'demo', isDemo: true }],
+            user_dxf_files: [{ slug: 'f1', name: 'marine.dxf', projectSlug: 'p1', ownerId: 'demo', isDemo: true }],
         }), 'f1'],
         ['projet serveur ordinaire', (userDoc) => fakeDb({
             users: [userDoc],
             projects: [{ slug: 'p1', ownerId: 'u1' }],
-            user_dxf_files: [{ slug: 'f1', name: 'part.dxf' }],
+            user_dxf_files: [{ ownerId: 'u1', projectSlug: 'p1', slug: 'f1', name: 'part.dxf' }],
         }), 'f1'],
     ])('%s : refus 400 imported_sheet_not_local, rien en file, quota intact', async (_label, makeDb, fileSlug) => {
         const userDoc = user()

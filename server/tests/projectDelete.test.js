@@ -18,12 +18,12 @@ vi.mock('../../server/utils/logger', () => ({
 import { DOMAINS } from '~~/server/core/domains'
 import { deleteProjectCascade } from '~~/server/features/project/delete'
 import logger from '../../server/utils/logger'
-import { fakeDb } from './helpers/fakeMongo'
+import { fakeDb, matches } from './helpers/fakeMongo'
 
-const blob = (filename, id = `id:${filename}`) => ({ _id: id, filename })
+const blob = (filename, id = `id:${filename}`, ownerId = 'u1') => ({ _id: id, filename, metadata: { ownerId } })
 
-// Bucket GridFS minimal : find par filename (les blobs n'ont pas de
-// projectSlug — suppression PAR NOM), delete par _id avec retrait effectif
+// Bucket GridFS minimal : find par nom et propriétaire (les blobs n'ont pas
+// de projectSlug), delete par _id avec retrait effectif
 // (une seconde passe ne trouve plus rien). `failOn` simule un delete GridFS
 // en échec (le warn de la cascade ne doit pas interrompre le reste).
 function fakeBucket(name, docs = [], { failOn = [] } = {}) {
@@ -33,7 +33,7 @@ function fakeBucket(name, docs = [], { failOn = [] } = {}) {
         docs,
         deleted,
         find(filter) {
-            const matched = docs.filter((d) => d.filename === filter.filename)
+            const matched = docs.filter((d) => matches(d, filter))
             return { toArray: async () => matched }
         },
         async delete(id) {
@@ -113,6 +113,29 @@ describe('deleteProjectCascade — cascade complète (bin)', () => {
 })
 
 describe('deleteProjectCascade — garde-fous', () => {
+    it('préserve les autres projets et les versions homonymes étrangères ou sans propriétaire', async () => {
+        const ours = { projectSlug: 'proj-1', ownerId: 'u1' }
+        const others = [{ projectSlug: 'proj-1', ownerId: 'u2' }, { projectSlug: 'proj-2', ownerId: 'u1' }]
+        const files = others.map((scope, i) => ({ ...scope, slug: `other-${i}.dxf` }))
+        const jobs = others.map((scope, i) => ({ ...scope, status: 'pending', dxf_files: [`other-${i}.dxf`] }))
+        state.db = fakeDb({
+            projects: [{ slug: 'proj-1', ownerId: 'u1' }, { slug: 'proj-2', ownerId: 'u1' }],
+            user_dxf_files: [{ ...ours, slug: 'part.dxf', svgFileSlug: 'part.svg' }, ...files],
+            nesting_jobs: [{ ...ours, status: 'done', dxf_files: ['plan.dxf'], svg_files: ['plan.svg'] }, ...jobs],
+        })
+        const names = { userDxf: 'part.dxf', validDxf: 'part.dxf', userDxfFilesSvg: 'part.svg', nestDxf: 'plan.dxf', nestSvg: 'plan.svg' }
+        for (const [bucket, name] of Object.entries(names)) {
+            state.buckets[bucket] = fakeBucket(bucket, [
+                blob(name, 'mine'), blob(name, 'foreign', 'u2'), { _id: 'unknown', filename: name },
+                blob('other-0.dxf'), blob('other-1.dxf'),
+            ])
+        }
+        expect(await deleteProjectCascade(DOMAINS.bin, 'u1', 'proj-1')).toEqual({ files: 1, jobs: 1, blobs: 5 })
+        for (const bucket of Object.values(state.buckets)) expect(bucket.deleted).toEqual(['mine'])
+        expect(await remaining('user_dxf_files')).toEqual(files)
+        expect(await remaining('nesting_jobs')).toEqual(jobs)
+    })
+
     it('404 si le projet est inexistant', async () => {
         state.db = fakeDb({ projects: [] })
         await expect(deleteProjectCascade(DOMAINS.bin, 'u1', 'nope')).rejects.toMatchObject({ statusCode: 404 })
