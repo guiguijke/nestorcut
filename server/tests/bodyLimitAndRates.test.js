@@ -78,7 +78,7 @@ describe('0_body_limit (S-5)', () => {
         }
     })
 
-    it('mode observation par défaut : chunked journalisé (préfixe seul, une fois), jamais refusé', async () => {
+    it('flux admis sous plafond par défaut, préfixe seul journalisé une fois', async () => {
         const { default: logger } = await import('~~/server/utils/logger')
         logger.warn.mockClear()
         const chunked = { 'transfer-encoding': 'chunked' }

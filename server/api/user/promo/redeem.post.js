@@ -28,6 +28,9 @@ export default defineEventHandler(async (event) => {
         throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
-    const body = await readBody(event).catch(() => ({}))
+    const body = await readBody(event).catch(error => {
+        if (error.statusCode === 413) throw error
+        return {}
+    })
     return await redeemPromoCode(db, user, body?.code)
 })
