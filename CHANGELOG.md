@@ -4,6 +4,50 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.47
+
+*FR*
+
+- Comparez la même commande sur deux ou trois formats de tôles. Ajustez les prix pour voir le coût total et les achats à prévoir sans relancer le calcul.
+- Sur une copie du plan, déplacez des pièces entre les tôles et réoptimisez le placement autour des pièces verrouillées.
+- À l’import DXF, vérifiez les calques de découpe, de marquage et d’information. Les marquages suivent les pièces jusqu’à l’export. Les annotations classées comme informations restent hors du DXF livré.
+- NestorCut renforce les contrôles d’accès aux fichiers de chaque projet et limite la taille des données reçues par le serveur.
+
+*EN*
+
+- Compare the same order across two or three sheet sizes. Adjust prices to see the total cost and what to buy without rerunning the nesting calculation.
+- On a copy of the layout, move parts between sheets and optimise placement around locked parts.
+- Review cutting, marking and information layers when importing a DXF. Marks follow each part through to export. The exported DXF excludes annotations classified as information.
+- NestorCut strengthens access checks for each project’s files and limits the size of data sent to the server.
+
+*PT*
+
+- Compare a mesma encomenda em dois ou três formatos de chapa. Ajuste os preços para ver o custo total e as compras necessárias sem repetir o cálculo.
+- Numa cópia do plano, mova peças entre chapas e volte a otimizar a disposição em torno das peças bloqueadas.
+- Ao importar um DXF, verifique as camadas de corte, marcação e informação. As marcações acompanham as peças até à exportação. O DXF exportado exclui as anotações classificadas como informação.
+- O NestorCut reforça os controlos de acesso aos ficheiros de cada projeto e limita o volume de dados recebidos pelo servidor.
+
+*IT*
+
+- Confronta lo stesso ordine su due o tre formati di lamiera. Modifica i prezzi per vedere il costo totale e gli acquisti necessari senza ripetere il calcolo.
+- Su una copia del piano, sposta i pezzi tra le lamiere e ottimizza di nuovo la disposizione attorno ai pezzi bloccati.
+- Quando importi un DXF, verifica i livelli di taglio, marcatura e informazione. Le marcature seguono i pezzi fino all’esportazione. Il DXF esportato esclude le annotazioni classificate come informazioni.
+- NestorCut rafforza i controlli di accesso ai file di ciascun progetto e limita la quantità di dati ricevuti dal server.
+
+*DE*
+
+- Vergleichen Sie denselben Auftrag auf zwei oder drei Blechformaten. Passen Sie die Preise an, um die Gesamtkosten und den Einkaufsbedarf ohne erneute Verschachtelung zu sehen.
+- Verschieben Sie in einer Kopie des Plans Teile zwischen Blechen und optimieren Sie die Anordnung um gesperrte Teile herum.
+- Prüfen Sie beim DXF-Import die Ebenen für Schnitt, Markierung und Information. Markierungen bleiben bis zum Export beim jeweiligen Teil. Als Information eingestufte Anmerkungen entfallen in der exportierten DXF-Datei.
+- NestorCut prüft den Zugriff auf die Dateien jedes Projekts strenger und begrenzt die Datenmenge, die der Server empfängt.
+
+*ES*
+
+- Compara el mismo pedido en dos o tres formatos de chapa. Ajusta los precios para ver el coste total y las compras necesarias sin repetir el cálculo.
+- En una copia del plano, mueve piezas entre chapas y vuelve a optimizar la distribución alrededor de las piezas bloqueadas.
+- Al importar un DXF, revisa las capas de corte, marcado e información. Las marcas acompañan a las piezas hasta la exportación. El DXF exportado excluye las anotaciones clasificadas como información.
+- NestorCut refuerza los controles de acceso a los archivos de cada proyecto y limita el volumen de datos recibidos por el servidor.
+
 ## V0.9.46
 
 *FR*
