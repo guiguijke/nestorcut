@@ -17,7 +17,7 @@ async function setup() {
     const paywall = vi.fn()
     const props = reactive({
         sheets: [{ width: '1000', height: '2000', count: '1' }], unit: 'mm',
-        onStart: vi.fn(), onOpen: vi.fn(), onStop: vi.fn(), results: [],
+        canOpen: () => true, onStart: vi.fn(), onOpen: vi.fn(), onStop: vi.fn(), results: [],
     })
     class TestDocument { activeElement = null }
     vi.stubGlobal('Document', TestDocument)
@@ -61,6 +61,21 @@ async function setup() {
 }
 
 describe('sheet comparison in the project', () => {
+    it('waits for the selected layout and disables it again after deletion', async () => {
+        const { props, find, finish } = await setup()
+        const available = ref([])
+        props.canOpen = slug => available.value.includes(slug)
+        await finish()
+        expect(find('open-1').props.disabled).toBe(true)
+        available.value = ['layout-1']
+        await nextTick()
+        expect(find('open-1').props.disabled).toBe(false)
+        expect(find('open-0').props.disabled).toBe(true)
+        available.value = []
+        await nextTick()
+        expect(find('open-1').props.disabled).toBe(true)
+    })
+
     it('sends only dimensions, reprices in place, opens the matching result and hides stale quotes', async () => {
         const { view, props, find, change, finish } = await setup()
         await change('price-0', '34')

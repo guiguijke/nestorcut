@@ -17,26 +17,28 @@ let loadPromise = null
 
 export async function loadLocalRecords(force = false) {
     if (recordsBySlug && !force) return recordsBySlug
-    loadPromise = loadPromise || listLocalResults()
+    if (loadPromise) return loadPromise
+    const pending = listLocalResults()
+        .catch(() => []) // IndexedDB indisponible, rien à hydrater.
         .then((records) => {
+            // Une sauvegarde a pu invalider cette lecture pendant la transaction.
+            // Rejoindre la lecture actuelle sans écraser son cache ni sa promesse.
+            if (pending !== loadPromise) return loadLocalRecords()
             const map = {}
             for (const r of records || []) {
                 if (r?.slug) map[r.slug] = r
             }
             recordsBySlug = map
+            loadPromise = null
             return map
         })
-        .catch(() => {
-            // IndexedDB indisponible : rien à hydrater, jamais de crash UI.
-            recordsBySlug = {}
-            return {}
-        })
-        .finally(() => { loadPromise = null })
-    return loadPromise
+    loadPromise = pending
+    return pending
 }
 
 /** Force un rechargement au prochain appel (nouveau solve terminé). */
 export function invalidateLocalRecords() {
+    loadPromise = null
     recordsBySlug = null
 }
 

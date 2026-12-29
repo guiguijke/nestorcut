@@ -14,6 +14,7 @@
  */
 import { markRaw } from 'vue'
 import { saveLocalResult } from './localResultsStore'
+import { invalidateLocalRecords } from './localHydrate'
 import { currentOrderOwner, orderCompatibilityKey, orderResultFields, previousOrderResult } from './orderComparison'
 import { previousPlan, resumeSeedFor } from './resumeOrder'
 import { manualSeed } from '../utils/manualLayout'
@@ -1343,6 +1344,8 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             ...(localDiscarded?.length ? { discardedAlternatives: localDiscarded } : {}),
             meta: { memory: outcome.memory },
         })
+        // Le statut terminé peut arriver par SSE avant la réponse de local-quota.
+        invalidateLocalRecords()
     } catch {
         // IndexedDB indisponible (navigation privée) : le résultat reste
         // affichable pour la session ; on continue (comptabilité d'abord).

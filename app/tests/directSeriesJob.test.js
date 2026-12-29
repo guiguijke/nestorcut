@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hydrateLocalItems, invalidateLocalRecords, loadLocalRecords } from '../composables/localHydrate'
 import { assembleBrowserArtifacts } from '../composables/finalizeLocal'
 import { buildClientPayload, runLocalJobPrivate } from '../composables/localJobPrivate'
 import { geoExportDxfSheet } from '../composables/geometryClient'
@@ -11,6 +12,7 @@ vi.mock('../composables/localFilesStore', () => ({ getLocalFile: async slug => i
 vi.mock('../composables/localPool', async original => ({ ...await original(), runPool: io.pool }))
 vi.mock('../composables/localResultsStore', async original => ({
     ...await original(), saveLocalResult: io.save, latestLocalResult: io.history,
+    listLocalResults: async () => io.save.mock.calls.map(([record]) => record),
 }))
 vi.mock('../composables/geometryClient', async original => ({
     ...await original(),
@@ -59,6 +61,7 @@ beforeEach(() => {
     io.pool.mockResolvedValue({ ok: false, error: 'cancelled' })
 })
 afterEach(() => {
+    invalidateLocalRecords()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
     vi.restoreAllMocks()
@@ -76,6 +79,21 @@ function job(directions = ['left']) {
 }
 
 describe('Série directe dans le worker de finalisation', () => {
+    it('hydrate le résultat local si le SSE terminé précède la réponse de local-quota', async () => {
+        const { request, run, input } = job()
+        await loadLocalRecords(true)
+        let result
+        request.mockImplementation(async url => {
+            if (url.endsWith('/local-quota')) {
+                ;[result] = await hydrateLocalItems([{ slug: 'direct', localOnly: true, status: 'done' }])
+            }
+            return input
+        })
+        await run()
+        expect(result?.isLocal).toBe(true)
+        expect(result?.alternatives[0].dxfs).toHaveLength(10)
+    })
+
     it('livre 600 pièces sans walk, double export ni double décalage de la frame', async () => {
         const { request, live, run } = job()
         const result = await run()

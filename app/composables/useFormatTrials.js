@@ -1,10 +1,10 @@
 import { onScopeDispose, ref, watch } from 'vue'
-import { countsByFile, currentOrderOwner } from './orderComparison'
+import { countsByFile, currentOrderOwner, latestOrderJob } from './orderComparison'
 import { cancelJob, ensureJob } from './localSolverRegistry'
 import { getLocalResult } from './localResultsStore'
 import { altDensityPctOf } from '../utils/resultQuality'
 import { unsafeStoredCut } from '../utils/storedCutSafety'
-import { isActiveLocalPhase } from '../utils/liveJob'
+import { belongsToProject, isActiveLocalPhase } from '../utils/liveJob'
 
 // The engine can list directions before yield. Keep the original index so
 // the dialog opens the exact plan that was priced without reordering exports.
@@ -129,5 +129,15 @@ export function useFormatTrials({ project, request, geometry, unit, disabled, su
             }
         }
     }
-    return { results, progress, running, start, stop }
+    // IndexedDB peut précéder la liste SSE. Relire le même couple essai/résultat
+    // au clic pour tenir compte des suppressions et des changements de compte.
+    function resolveTrial(slug, jobs) {
+        if (!slug || running.value) return null
+        const trial = results.value.find(row => row.slug === slug)
+        const job = jobs.find(item => item.slug === slug && belongsToProject(item, project.value))
+        if (!trial || job?.wasCancelled || !latestOrderJob([job], project.value)
+            || !job.alternatives?.[trial.option]) return null
+        return { job, option: trial.option }
+    }
+    return { results, progress, running, start, stop, resolveTrial }
 }

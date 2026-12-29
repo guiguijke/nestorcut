@@ -97,6 +97,26 @@ function setup() {
     return { ...trials, submit, user, project, request, geometry }
 }
 describe('sequential browser trials', () => {
+    it('requires the matching hydrated SSE result on each click, including after deletion', async () => {
+        const t = setup()
+        await t.start(formats)
+        const rec = { ...record(), createdAt: 12 }
+        const item = { slug: 'a', projectSlug: 'p', status: 'done' }
+        const done = { ...item, isLocal: true, localRecord: rec, alternatives: rec.alternatives }
+        const jobs = [item]
+        expect(t.resolveTrial('a', jobs)).toBeNull()
+        jobs.push({ ...done, slug: 'old' })
+        expect(t.resolveTrial('a', jobs)).toBeNull()
+        jobs[0] = done
+        expect(t.resolveTrial('a', jobs)).toEqual({ job: done, option: 1 })
+        expect(t.resolveTrial('a', [{ ...done, wasCancelled: true }])).toBeNull()
+        expect(t.resolveTrial('a', [{ ...done, alternatives: [rec.alternatives[0]] }])).toBeNull()
+        jobs.shift()
+        expect(t.resolveTrial('a', jobs)).toBeNull()
+        t.user.id = 'other'
+        expect(t.resolveTrial('a', [done])).toBeNull()
+    })
+
     it('does not charge twice on repeat click and discards results after rescaling', async () => {
         const t = setup()
         await Promise.all([t.start(formats), t.start(formats)])

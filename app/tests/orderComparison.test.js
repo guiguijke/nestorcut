@@ -50,6 +50,21 @@ afterEach(() => {
 })
 
 describe('saved orders', () => {
+    it.each(['late', 'failed'])('ignores a %s read completed after cache invalidation', async mode => {
+        let finish
+        listLocalResults.mockImplementationOnce(() => new Promise((resolve, reject) => {
+            finish = () => mode === 'late' ? resolve([{ slug: 'stale' }]) : reject(new Error('late'))
+        }))
+        const stale = loadLocalRecords()
+        invalidateLocalRecords()
+        listLocalResults.mockResolvedValueOnce([{ slug: 'new' }])
+        const fresh = await loadLocalRecords()
+        finish()
+        expect(await stale).toBe(fresh)
+        expect(await loadLocalRecords()).toEqual({ new: { slug: 'new' } })
+        expect(listLocalResults).toHaveBeenCalledTimes(2)
+    })
+
     it('compares 90 → 89 after reload and keeps both when 91 is refused', async () => {
         const request = command(files(90))
         const first = record('first', request, [poses(90)])

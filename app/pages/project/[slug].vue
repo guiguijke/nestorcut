@@ -268,7 +268,7 @@
         <SheetComparison v-if="isLocalProject && !serverArchive && projectFilesCount" class="format-comparison"
             :key="pageSlug + ':' + unit + ':' + user.id"
             :sheets="projectSheets" :unit="unit" :busy="trialBusy" :blocked="trialBlock"
-            :running="trialRunning" :progress="trialProgress" :results="trialResults"
+            :running="trialRunning" :progress="trialProgress" :results="trialResults" :can-open="canOpenTrial"
             @start="startTrials" @stop="stopTrials" @open="openTrial" />
         <p v-if="missingTrial" role="status" class="content__error">{{ t('formatTrial.missing') }}</p>
         <div v-if="!serverArchive" class="atelier__cta">
@@ -342,7 +342,6 @@ import {
 } from "~/utils/preflightModel";
 import { isLocalComputeEnabled } from "~/composables/localCompute";
 import { finishJob, hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
-import { invalidateLocalRecords } from "~/composables/localHydrate";
 import { latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useFormatTrials } from '~/composables/useFormatTrials'
 import { useLocalMode } from "~/composables/useLocalMode";
@@ -698,7 +697,6 @@ watch(
             }
             : localLiveFrame.value;
         if (p.phase === 'done' && p.result?.liveLayout) {
-            invalidateLocalRecords();
             localReveal.value = {
                 slug: p.slug,
                 itemMap: p.result.itemMap || p.itemMap || [],
@@ -1502,7 +1500,7 @@ const trialBlock = computed(() => {
     return nestRequestError.value ? t(nestRequestError.value) : ''
 })
 const missingTrial = ref(false)
-const { results: trialResults, progress: trialProgress, running: trialRunning, start: startTrials, stop: stopTrials } = useFormatTrials({
+const { results: trialResults, progress: trialProgress, running: trialRunning, start: startTrials, stop: stopTrials, resolveTrial } = useFormatTrials({
     project: pageSlug, unit, request: () => filesGetters.requestBody,
     geometry: () => projectFiles.value.map(f => f.parts),
     disabled: () => trialBusy.value || trialBlock.value || !isLocalProject.value,
@@ -1513,15 +1511,15 @@ const { results: trialResults, progress: trialProgress, running: trialRunning, s
         : !code ? t('formatTrial.missing') : localModeCtl.mapError(code, { localOnly: true }),
 })
 watch(trialResults, () => { missingTrial.value = false })
+const canOpenTrial = slug => Boolean(resolveTrial(slug, resultsList.value))
 const openTrial = slug => {
-    const job = resultsList.value.find(item => item.slug === slug && belongsToProject(item, pageSlug.value))
-    const trial = trialResults.value.find(row => row.slug === slug)
-    if (!trial || !latestOrderJob([job], pageSlug.value) || !job.alternatives?.[trial.option]) {
+    const trial = resolveTrial(slug, resultsList.value)
+    if (!trial) {
         missingTrial.value = true
         return
     }
     missingTrial.value = false
-    globalStore.actions.setModalResultData({ ...job, comparisonOption: trial.option })
+    globalStore.actions.setModalResultData({ ...trial.job, comparisonOption: trial.option })
     resultDialog.value = true
 }
 const btnIsDisable = computed(() => {

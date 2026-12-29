@@ -59,7 +59,7 @@
                                 <dt>{{ key }}</dt><dd>{{ value }}</dd>
                             </template>
                         </dl>
-                        <button v-if="card.slug" type="button" :disabled="running"
+                        <button v-if="card.slug" type="button" :disabled="running || !canOpen(card.slug)"
                                 :data-testid="'sheet-comparison-open-' + card.index" @click="emit('open', card.slug)">
                             {{ t('sheetCompare.open') }}
                         </button>
@@ -113,6 +113,7 @@ const props = defineProps({
     busy: Boolean,
     blocked: String,
     running: Boolean,
+    canOpen: { type: Function, required: true },
     progress: Number,
     results: { type: Array, default: () => [] },
 })
