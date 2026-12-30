@@ -63,7 +63,7 @@ export default defineEventHandler(async (event) => {
     let doc = null
     for (const name of JOB_COLLECTIONS) {
         doc = await db.collection(name).findOne(
-            { slug: jobSlug },
+            name === 'nesting_jobs' ? { slug: jobSlug, status: { $ne: 'reserving_local' } } : { slug: jobSlug },
             { projection: { ownerId: 1, workerKeyPub: 1 } }
         )
         if (doc) break

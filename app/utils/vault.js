@@ -97,6 +97,7 @@ export async function rememberKeyInBrowser(keyBase64) {
         tx.objectStore(IDB_STORE).put(keyBase64, IDB_KEY)
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error ?? new Error('Vault key storage aborted'))
     })
 }
 

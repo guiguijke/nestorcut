@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import './helpers/h3Shims'
+import authenticate from '~~/server/middleware/3_auth'
+import { hashSessionId } from '../utils/sessionCore'
+import { resultsScope } from '../utils/resultsScope'
+import { expireOrphanAwaitingLocalForEvent } from '~~/server/utils/expireOrphanAwaitingLocal'
 
 // N-4 / M-3 : la boucle de sync d'abonnements survit à une erreur Mongo.
 // N-11 / N-11b / M-2 : les flux SSE ne poussent plus après fermeture et
@@ -9,6 +13,7 @@ const state = vi.hoisted(() => ({ db: null, results: null, streams: [], backpres
 
 vi.mock('~~/server/db/mongo', () => ({ connectDB: async () => state.db }))
 vi.mock('../db/mongo', () => ({ connectDB: async () => state.db }))
+vi.mock('~~/server/utils/user', () => ({ setSessionCookie: vi.fn() }))
 vi.mock('../features/payment/stripe', () => ({
     getCheckoutSession: vi.fn(),
     getSubscription: vi.fn(),
@@ -120,7 +125,94 @@ describe('SSE - pas de push après fermeture, timers nettoyés', () => {
 
     const itemsOf = (n) => ({ items: [{ slug: 'a', isInProgress: n }] })
 
+    // Vrai middleware et recherche de session. Seule la collection est simulée.
+    async function authenticated(cookie, id = 'u1', _id = 'internal') {
+        const sessionHash = hashSessionId(cookie)
+        const users = {
+            findOne: vi.fn(async filter => filter.sessions.$elemMatch.sessionHash === sessionHash
+                ? { id, _id, sessions: [{ sessionHash, expiresAt: new Date(Date.now() + 85 * 86400000) }] } : null),
+            updateOne: vi.fn(async () => ({ matchedCount: 1 })),
+        }
+        state.db = { collection: () => users }
+        const req = { ...evt, context: {}, node: { req: { headers: { cookie: 'sessionId=' + cookie } } } }
+        await authenticate(req)
+        expect(users.findOne).toHaveBeenCalledOnce()
+        expect(users.updateOne).toHaveBeenCalledOnce()
+        expect(JSON.stringify(req.context.auth)).toBe(JSON.stringify({ userId: id }))
+        return req
+    }
+
     for (const [label, handler] of [['results', resultsHandler], ['project results', projectResultsHandler]]) {
+        const session = 'synthetic-cookie'
+        const scoped = (req, value) => ({
+            ...req, path: '/api/results?scope=' + value,
+        })
+
+        it.each([session, 'second-cookie'])(label + ' accepte le même compte après reconnexion (%s)', async cookie => {
+            const scope = resultsScope(await authenticated(session), 'u1')
+            state.results = vi.fn(async () => itemsOf(false))
+            await handler(scoped(await authenticated(cookie), scope))
+            expect(state.results).toHaveBeenCalledOnce()
+            const stream = state.streams[0]
+            expect(JSON.parse(stream.pushed[0])).toMatchObject({ type: 'initial', ownerId: 'u1' })
+            expect(stream.pushed[0]).not.toContain(scope)
+            expect(stream.pushed[0]).not.toContain('internal')
+            await stream.fireClosed()
+        })
+
+        it(label + ' refuse avant lecture et expiration, sans aucun détail de session', async () => {
+            const headers = vi.spyOn(globalThis, 'setHeader')
+            try {
+                state.results = vi.fn(async () => itemsOf(false))
+                expireOrphanAwaitingLocalForEvent.mockClear()
+                const account = await authenticated(session)
+                const scope = resultsScope(account, 'u1')
+                const other = await authenticated('second-cookie', 'u2')
+                const recreated = await authenticated('third-cookie', 'u1', 'new')
+                const wrongNonce = resultsScope(await authenticated('new-cookie'), 'u1').slice(0, 32) + scope.slice(32)
+                for (const req of [scoped(other, scope), scoped(recreated, scope), scoped(evt, scope),
+                    scoped(account, wrongNonce), scoped(account, ''), scoped(account, 'bad'),
+                    scoped(account, 'a'.repeat(32)), scoped(account, hashSessionId(session)),
+                    scoped(account, scope.replace('.', '-')), scoped(account, scope + '&scope=' + scope)]) {
+                    expect(await handler(req)).toBe('data: {"type":"sessionChanged"}\n\n')
+                    expect(headers).toHaveBeenCalledWith(req, 'Content-Type', 'text/event-stream')
+                    expect(headers).toHaveBeenCalledWith(req, 'Cache-Control', 'no-store')
+                }
+                expect(state.streams).toHaveLength(0)
+                expect(state.results).not.toHaveBeenCalled()
+                expect(expireOrphanAwaitingLocalForEvent).not.toHaveBeenCalled()
+                expect(vi.getTimerCount()).toBe(0)
+            } finally { headers.mockRestore() }
+        })
+
+        it(label + ' exige toujours la session avant le contrôle optionnel', async () => {
+            const status = vi.spyOn(globalThis, 'setResponseStatus')
+            try {
+                state.results = vi.fn()
+                const scope = resultsScope(await authenticated(session), 'u1')
+                expect(await handler(scoped({ ...evt, context: {} }, scope))).toBeUndefined()
+                expect(status.mock.calls.at(-1)).toContain(401)
+                expect(state.results).not.toHaveBeenCalled()
+            } finally { status.mockRestore() }
+        })
+
+        it(`${label} : identifie le compte du flux sans modifier les résultats`, async () => {
+            const auth = { userId: 'account-a' }
+            state.results = vi.fn(async () => itemsOf(false))
+                .mockResolvedValueOnce(itemsOf(true))
+            await handler({ ...evt, context: { auth } })
+            const stream = state.streams[0]
+            auth.userId = 'account-b'
+            await vi.advanceTimersByTimeAsync(30_000)
+            await stream.fireClosed()
+            expect(state.results.mock.calls.every(([id]) => id === 'account-a')).toBe(true)
+            expect(stream.pushed.map(msg => JSON.parse(msg))).toStrictEqual([
+                { type: 'initial', ownerId: 'account-a', data: { ...itemsOf(true), needNotification: false } },
+                { type: 'update', ownerId: 'account-a', data: { ...itemsOf(false), needNotification: true } },
+                { type: 'heartbeat', ts: expect.any(Number) },
+            ])
+        })
+
         it(`${label} : plus aucun push ni lecture après onClosed`, async () => {
             const getResults = vi.fn(async () => itemsOf(false))
             state.results = getResults

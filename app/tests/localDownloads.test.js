@@ -75,6 +75,55 @@ const makeRecord = () => ({
     ],
 })
 
+describe('ZIP de l’option affichée', () => {
+    it.each([[3, Infinity], [4, Infinity], [4, 2]])('livre les poses et les calques exacts sur %i tôles, plafond %s', async (count, maxSheet) => {
+        const rec = makeRecord()
+        const selected = rec.alternatives[1]
+        selected.layoutCount = count
+        selected.dxfs = Array.from({ length: count }, (_, i) => ({
+            ...dxf(i + 1, 1),
+            content: [0, 'SECTION', 2, 'ENTITIES', 0, 'CIRCLE', 8, 'MARK', 10, 30 + i, 20, 50, 40, 4, 0, 'ENDSEC', 0, 'EOF', ''].join('\n'),
+        }))
+        downloadLocalZip(rec, null, { maxSheet, altId: 1 })
+        const files = unzipSync(new Uint8Array(await downloads[0].blob.arrayBuffer()))
+        const expected = selected.dxfs.slice(0, maxSheet)
+        expect(Object.keys(files)).toEqual(expected.map(d => d.fileName))
+        for (const d of expected) expect(strFromU8(files[d.fileName])).toBe(d.content)
+        downloadLocalDxf(rec, 1, 0, { maxSheet })
+        expect(await downloads[1].blob.text()).toBe(strFromU8(files[expected[0].fileName]))
+    })
+
+    it('reconnaît la boîte de chaque tôle de l’option sélectionnée sans toucher au .job', async () => {
+        const rec = makeRecord()
+        const selected = rec.alternatives[1]
+        selected.report = { sheets: selected.dxfs.map((_, index) => ({ index, widthMm: 200 + index * 2, heightMm: 100 })) }
+        selected.jobs = [{ ...job(1), bytes: new Uint8Array([99, 0, 255]) }]
+        for (const d of selected.dxfs) {
+            d.content = [0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
+                0, 'SECTION', 2, 'ENTITIES', 0, 'CIRCLE', 8, 'CUT', 10, 105, 20, 53, 40, 3, 0, 'ENDSEC', 0, 'EOF', ''].join('\n')
+        }
+        downloadLocalResult(rec, 1, { maxSheet: 2, origin: 'center' })
+        const files = unzipSync(new Uint8Array(await downloads[0].blob.arrayBuffer()))
+        for (const n of [1, 2]) {
+            const lines = strFromU8(files['rec_alt1_part_' + n + '_center.dxf']).split('\n')
+            expect(Number(lines[lines.indexOf('10') + 1])).toBe(6 - n)
+            expect(Number(lines[lines.indexOf('20') + 1])).toBe(3)
+        }
+        downloadLocalJob(rec, 1, 0, { maxSheet: 2 })
+        expect(new Uint8Array(await downloads[1].blob.arrayBuffer())).toEqual(selected.jobs[0].bytes)
+    })
+
+    it('ne remplace jamais une option absente ou incomplète et conserve le verrou de la commande entière', () => {
+        const rec = makeRecord()
+        expect(() => downloadLocalZip(rec, null, { altId: 2 })).toThrow('cut_geometry_unverified')
+        rec.alternatives[1].dxfs.pop()
+        expect(() => downloadLocalZip(rec, null, { altId: 1 })).toThrow('cut_geometry_unverified')
+        rec.alternatives[0].report = { totals: { shapedSheetCount: 1 } }
+        expect(() => downloadLocalZip(rec, null, { altId: 1, maxSheet: 2 })).toThrow('sheet_locked')
+        expect(downloads).toEqual([])
+    })
+})
+
 describe('protection des anciens résultats dont une corde est livrée en arc', () => {
     const entities = (...data) => [0, 'SECTION', 2, 'ENTITIES', ...data, 0, 'ENDSEC', 0, 'EOF', ''].join('\r\n')
     const lw = (b, closed = 1, layer = 'CUT') => [0, 'LWPOLYLINE', 5, 'AA', 8, layer, 90, 3, 70, closed,
@@ -88,6 +137,15 @@ describe('protection des anciens résultats dont une corde est livrée en arc', 
         rec.alternatives[0].report = { overlapFree: true, spacingOk: true }
         return rec
     }
+
+    it('ne contrôle et ne livre que la géométrie de l’option demandée', async () => {
+        const rec = unsafe()
+        downloadLocalZip(rec, null, { altId: 1 })
+        expect(await entriesOf(downloads[0].blob)).toEqual(rec.alternatives[1].dxfs.map(d => d.fileName))
+        rec.alternatives.reverse()
+        expect(() => downloadLocalZip(rec, null, { altId: 1 })).toThrow('cut_geometry_unverified')
+        expect(downloads).toHaveLength(1)
+    })
 
     it('refuse tous les formats de cette option avant tout envoi et garde les autres options', () => {
         const rec = unsafe()

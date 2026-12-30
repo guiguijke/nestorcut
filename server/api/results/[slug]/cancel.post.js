@@ -1,5 +1,6 @@
 import { defineEventHandler } from 'h3'
 import { connectDB } from '~~/server/db/mongo'
+import { closeLocalJob } from '~~/server/utils/localQuotaRefund'
 
 /**
  * Cancel a nesting job owned by the caller.
@@ -16,7 +17,9 @@ export default defineEventHandler(async (event) => {
 
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
-    const job = await db.collection('nesting_jobs').findOne({ slug, ownerId: userId })
+    const job = await db.collection('nesting_jobs').findOne({
+        slug, ownerId: userId, status: { $ne: 'reserving_local' },
+    })
     if (!job) {
         throw createError({ statusCode: 404, statusMessage: 'Job not found' })
     }
@@ -33,37 +36,22 @@ export default defineEventHandler(async (event) => {
         // concurrent a déjà finalisé le job → pas de match, aucun
         // remboursement (pas de double), aucun écrasement d'un `done`/`error`.
         // Le quota n'est remboursé que si CETTE transition a matché.
-        const chargeType = job.charge?.type
-        const alreadyRefunded = Boolean(job.charge?.refunded)
-        const res = await db.collection('nesting_jobs').updateOne(
-            { _id: job._id, status: 'awaiting_local' },
-            {
-                $set: {
-                    status: 'cancelled',
-                    cancelRequested: true,
-                    information: 'Nesting cancelled by user.',
-                    finishedAt: new Date(),
-                    update_ts: new Date(),
-                    ...(alreadyRefunded ? {} : { 'charge.refunded': true }),
-                },
-                $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
-            }
-        )
-        if (res?.matchedCount !== 1) {
+        const closed = await closeLocalJob(db, job, {
+            $set: {
+                status: 'cancelled',
+                cancelRequested: true,
+                information: 'Nesting cancelled by user.',
+                finishedAt: new Date(),
+                update_ts: new Date(),
+            },
+            $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
+        })
+        if (!closed) {
             // Même réponse que pour un job déjà terminé (le client l'ignore).
-            const current = await db.collection('nesting_jobs').findOne({ _id: job._id })
+            const current = await db.collection('nesting_jobs').findOne({
+                _id: job._id, ownerId: userId, slug, status: { $ne: 'reserving_local' },
+            })
             return { ok: false, status: current?.status ?? job.status }
-        }
-        if (!alreadyRefunded && chargeType === 'free') {
-            await db.collection('users').updateOne(
-                { id: job.ownerId, freeNestingUsed: { $gt: 0 } },
-                { $inc: { freeNestingUsed: -1 } }
-            )
-        } else if (!alreadyRefunded && chargeType === 'demo' && !job.charge?.skippedQuota) {
-            await db.collection('users').updateOne(
-                { id: job.ownerId, demoNestingUsed: { $gt: 0 } },
-                { $inc: { demoNestingUsed: -1 } }
-            )
         }
         return { ok: true, status: 'cancelled' }
     }

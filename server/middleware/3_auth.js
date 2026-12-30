@@ -10,6 +10,8 @@ export default defineEventHandler(async (event) => {
     event.context.auth = {
       userId: user.id,
     };
+    // Interne à la requête, exclu des copies et sérialisations du contexte.
+    Object.defineProperty(event.context.auth, 'resultsAccountId', { value: user._id });
     // Session prolongée : ré-émettre le cookie avec la nouvelle échéance.
     if (user.sessionRenewedUntil) {
       setSessionCookie(event, { sessionId, expiresAt: user.sessionRenewedUntil });

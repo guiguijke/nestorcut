@@ -15,9 +15,10 @@
  *
  * Et les TEXTES FIGÉS du lot J8-e (point 30) — parité EN/FR exacte.
  */
+import { resolveObjectURL } from 'node:buffer'
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
     LEAD_ARC, LEAD_NONE, LEAD_PERPENDICULAR, LEAD_TANGENT,
@@ -299,38 +300,24 @@ describe('J8-e — légendes et messages : textes figés, EN et FR', () => {
 
 // --- J8-a : le « tout télécharger les .job » (downloadLocalJobs) -------------
 //
-// Le DOM n'existe pas en node : on stubbe le strict minimum (createElement,
-// click, URL.createObjectURL) pour compter les TÉLÉCHARGEMENTS déclenchés —
-// un par tôle, chacun avec SON nom, étalés de 300 ms (garde anti-rafale).
+// Seul le DOM est simulé. Le chargeur de modules de Vitest utilise le
+// constructeur URL natif, qui permet aussi de vérifier la révocation des blobs.
 
 describe('J8-a — downloadLocalJobs : un .job par tôle, en un clic', () => {
     it('déclenche autant de téléchargements que de tôles, chacun nommé', async () => {
+        const { downloadLocalJobs } = await import('../composables/localDownloads')
         const clicks = []
         const created = []
-        const realCreate = globalThis.document?.createElement
-        globalThis.document = globalThis.document || {}
-        globalThis.document.createElement = (tag) => {
-            const el = {
-                tag, style: {},
-                set href(v) { created.push(v) },
-                click: () => clicks.push(el),
-                // §9.75 point 3 : le VRAI élément du navigateur a un
-                // remove() — le faux doit l'avoir aussi, sinon les
-                // setTimeout du lot lèvent une exception non rattrapée et
-                // la suite sort en code 1 même avec tous ses tests verts.
-                remove: () => {},
-            }
-            return el
-        }
-        globalThis.document.body = globalThis.document.body || { appendChild: () => {} }
-        const realUrl = globalThis.URL
-        class FakeURL {
-            static createObjectURL(blob) { return 'blob:' + blob.size }
-            static revokeObjectURL() {}
-        }
-        globalThis.URL = FakeURL
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         try {
-            const { downloadLocalJobs } = await import('../composables/localDownloads')
+            vi.stubGlobal('document', {
+                body: { appendChild() {} },
+                createElement: () => ({
+                    set href(url) { created.push(url) },
+                    click() { clicks.push(this) },
+                    remove() {},
+                }),
+            })
             const bytes = new Uint8Array([1, 2, 3])
             const record = {
                 slug: 'rec-a',
@@ -343,22 +330,31 @@ describe('J8-a — downloadLocalJobs : un .job par tôle, en un clic', () => {
                 }],
             }
             downloadLocalJobs(record)
-            // Les téléchargements sont ÉTALÉS (0/300/600 ms) : à +900 ms les
-            // trois sont partis, ni avant ni plus.
-            await new Promise((r) => setTimeout(r, 150))
+            // Un clic à 0, 300 puis 600 ms, sans dépendre de la charge de la CI.
+            vi.advanceTimersByTime(0)
             expect(clicks).toHaveLength(1)
-            await new Promise((r) => setTimeout(r, 900))
+            vi.advanceTimersByTime(299)
+            expect(clicks).toHaveLength(1)
+            vi.advanceTimersByTime(1)
+            expect(clicks).toHaveLength(2)
+            vi.advanceTimersByTime(299)
+            expect(clicks).toHaveLength(2)
+            vi.advanceTimersByTime(1)
             expect(clicks).toHaveLength(3)
             // Chacun porte SON nom (l'ordre du bloc binaire, un par tôle) et
             // PAS d'archive : un `.job` s'ouvre tel quel dans SheetCam.
             expect(clicks.map((c) => c.download)).toEqual(['a_tole1.job', 'a_tole2.job', 'a_tole3.job'])
+            expect(created.map(url => resolveObjectURL(url)?.size)).toEqual([3, 3, 3])
+            vi.advanceTimersByTime(1000)
+            expect(clicks).toHaveLength(3)
+            for (const url of created) expect(resolveObjectURL(url)).toBeUndefined()
             // Contrôle négatif : sans job, la fonction REFUSE (elle ne rend
             // pas un téléchargement vide).
             expect(() => downloadLocalJobs({ alternatives: [{}] })).toThrow(/job_unavailable/)
         } finally {
-            if (realCreate) globalThis.document.createElement = realCreate
-            else delete globalThis.document
-            globalThis.URL = realUrl
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+            for (const url of created) URL.revokeObjectURL(url)
         }
     })
 })

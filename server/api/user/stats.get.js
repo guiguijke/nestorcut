@@ -24,7 +24,7 @@ export default defineEventHandler(async (event) => {
 
     // One aggregation over nesting_jobs for nesting-related counts + parts.
     const [nestingAgg = {}] = await db.collection('nesting_jobs').aggregate([
-        { $match: { ownerId: userId } },
+        { $match: { ownerId: userId, status: { $ne: 'reserving_local' } } },
         {
             $facet: {
                 total: [{ $count: 'n' }],

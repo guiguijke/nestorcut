@@ -53,6 +53,7 @@ import {
 import { trackEvent } from '~/utils/track'
 
 const { t } = useLocale()
+const { show: showToast } = useToast()
 
 const isOpen = useVaultUnlockDialog()
 const unlockRevision = useVaultUnlockRevision()
@@ -79,16 +80,24 @@ const onPick = (e) => e.target.files?.[0] && onFile(e.target.files[0])
 const onDrop = (e) => e.dataTransfer.files?.[0] && onFile(e.dataTransfer.files[0])
 
 async function unlockWithKey(base64Key, { silent = false } = {}) {
+    if (loading.value) return
     error.value = ''
     loading.value = true
     try {
-        await $fetch('/api/security/vault/unlock', {
+        const receipt = await $fetch('/api/security/vault/unlock', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ key: base64Key }),
         })
+        if (receipt?.ok !== true) {
+            error.value = t('vault.unlockFailed')
+            return
+        }
+        // Le coffre est ouvert, même si IndexedDB ne répond jamais.
         if (remember.value) {
-            await rememberKeyInBrowser(base64Key)
+            void rememberKeyInBrowser(base64Key).catch(() => {
+                showToast(t('vault.rememberFailed'), 'alert')
+            })
         }
         trackEvent('vault_unlocked', { silent })
         isOpen.value = false

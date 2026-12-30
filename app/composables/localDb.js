@@ -15,31 +15,11 @@
  * Jamais appelé côté serveur (SSR) : aucun accès IndexedDB au top level.
  */
 
+import { projectDb } from '../utils/projectDb.js'
+
 export const DB_NAME = 'nestorcut-local'
 export const DB_VERSION = 3
 
 const STORES = ['results', 'files']
 
-let dbPromise = null
-
-export function openDb() {
-    if (typeof indexedDB === 'undefined') return Promise.reject(new Error('indexeddb_unavailable'))
-    dbPromise = dbPromise || new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, DB_VERSION)
-        req.onupgradeneeded = () => {
-            const db = req.result
-            for (const name of STORES) {
-                if (!db.objectStoreNames.contains(name)) {
-                    db.createObjectStore(name, { keyPath: 'slug' })
-                        .createIndex('projectSlug', 'projectSlug', { unique: false })
-                }
-            }
-        }
-        req.onsuccess = () => resolve(req.result)
-        req.onerror = () => reject(req.error)
-    })
-    // Un échec (navigation privée, quota) ne doit pas être caché pour
-    // toujours : remettre à null permet de retenter au prochain appel.
-    dbPromise.catch(() => { dbPromise = null })
-    return dbPromise
-}
+export const openDb = projectDb(DB_NAME, DB_VERSION, STORES)

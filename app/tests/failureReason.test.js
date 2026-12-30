@@ -44,10 +44,24 @@ describe('refus « distance au bord » d’un job « Nos serveurs » : le chiffr
 const CODES = [
     'memory_cap', 'entity_limit', 'geometry_missing', 'sheet_shape_missing', 'sheet_shape_unreadable', 'all_alternatives_invalid', 'cut_geometry_unverified',
     'capacity_exceeded', 'item_geometry', 'item_unplaceable', 'part_too_large', 'spacing_too_large',
-    'strip_height', 'crash', 'local_interrupted', 'payload_build', 'pool_failed', 'merge_failed', 'merge_parse', 'local_unknown',
+    'strip_height', 'crash', 'local_interrupted', 'local_storage_failed', 'payload_build', 'pool_failed', 'merge_failed', 'merge_parse', 'local_unknown',
 ]
 
 describe('failureReasonKey', () => {
+    it('distingue un échec de sauvegarde après calcul du manque de mémoire et du plantage', () => {
+        const code = 'local_storage_failed'
+        const key = 'localMode.storageFailed'
+        expect(failureReasonKey(code, { localOnly: true })).toBe(key)
+        const job = { information: code, isLocal: true }
+        const t = k => fr[k]
+        expect(failureBannerText(job, t)).toBe(fr[key])
+        expect(failureDetailText(job, t)).toBe(fr[key])
+        expect(fr[key]).toContain('.nestorcut')
+        for (const dict of [en, fr, de, es, it_, pt]) {
+            expect(dict[key]).not.toBe(dict['localMode.crashLocal'])
+            expect(dict[key]).not.toBe(dict['localMode.memoryLocal'])
+        }
+    })
     it('chaque code stable a une explication traduite dans les 6 langues', () => {
         for (const [name, dict] of Object.entries({ en, fr, de, es, it: it_, pt })) {
             for (const code of CODES) {

@@ -1,7 +1,9 @@
 import { connectDB } from '~~/server/db/mongo'
 import { buildPlanFields } from '~~/server/utils/planFields'
+import { refreshLocalQuotaForPlan } from '~~/server/utils/expireOrphanAwaitingLocal'
 import { computePolicy } from '~~/app/utils/computePolicy'
 import { getVaultStatus } from '~~/server/utils/vault'
+import { resultsScope } from '~~/server/utils/resultsScope'
 
 export default defineEventHandler(async (event) => {
     const userId = event.context?.auth?.userId
@@ -12,9 +14,17 @@ export default defineEventHandler(async (event) => {
 
     const db = await connectDB()
     const user = await db.collection('users').findOne({ id: userId })
+    const accountId = event.context.auth.resultsAccountId
+    // Suppression puis recréation du même identifiant entre les deux lectures.
+    if (!user || (accountId != null && String(user._id) !== String(accountId))) {
+        setResponseStatus(event, 401)
+        return {}
+    }
 
     const config = useRuntimeConfig(event)
-    const plan = await buildPlanFields(userId, user, computePolicy(config.public).compute)
+    const local = computePolicy(config.public).compute
+    if (local) await refreshLocalQuotaForPlan(db, user, config)
+    const plan = await buildPlanFields(userId, user, local)
 
     const vault = await getVaultStatus(userId)
 
@@ -23,8 +33,11 @@ export default defineEventHandler(async (event) => {
     const unitsEnabled =
         config.public.unitSwitchEnabled === true || config.public.unitSwitchEnabled === 'true'
 
+    const scope = resultsScope(event, userId)
+    if (scope !== undefined) setHeader(event, 'Cache-Control', 'private, no-store')
     return {
         id: user.id,
+        ...(scope !== undefined ? { resultsScope: scope } : {}),
         name: user.name,
         email: user.email,
         provider: user.provider,

@@ -5,6 +5,8 @@ import { createError } from 'h3'
 import { connectDB, getBucket } from '../../db/mongo'
 import logger from '../../utils/logger'
 import { logRef } from '../../utils/logRef'
+import { resumeLocalRefunds } from '../../utils/localQuotaRefund'
+import { resumeLocalReservations } from '../../utils/localQuotaReservation'
 
 /**
  * Suppression d'un projet et de toutes ses données (cascade), déclenchée
@@ -15,9 +17,8 @@ import { logRef } from '../../utils/logRef'
  *   l'existence d'un projet étranger n'est jamais révélée ;
  * - 403 si le projet est un démo (isDemo) — vitrine en lecture seule,
  *   jamais supprimable ;
- * - 409 `jobs_in_progress` si un job du projet est pending / processing /
- *   awaiting_local — supprimer sous un calcul en cours laisserait des
- *   écritures orphelines (worker ou navigateur).
+ * - 409 `jobs_in_progress` si une réservation ou un calcul est encore actif,
+ *   ou si une restitution reste à confirmer après reprise.
  *
  * Cascade (chaque volume compté et journalisé) :
  * 1. blobs résultats de tous les jobs (dxf_files + svg_files, canonical et
@@ -44,7 +45,7 @@ import { logRef } from '../../utils/logRef'
  * @returns {Promise<{files: number, jobs: number, blobs: number}>}
  */
 
-const ACTIVE_JOB_STATUSES = ['pending', 'processing', 'awaiting_local']
+const ACTIVE_JOB_STATUSES = ['pending', 'processing', 'awaiting_local', 'reserving_local']
 
 // Buckets résultats (hors registry domains.js) : le bucket DXF est par
 // domaine, le bucket SVG est partagé — miroir de features/purge/sweep.js.
@@ -111,24 +112,26 @@ export async function deleteProjectCascade(domain, userId, slug) {
         throw createError({ statusCode: 403, statusMessage: 'Demo project cannot be deleted' })
     }
 
-    // Un calcul en cours (worker ou navigateur) écrirait dans un projet
-    // disparu — refus explicite plutôt que des écritures orphelines.
     const scope = { [domain.projectSlugField]: slug, ownerId: userId }
-    const activeJob = await db.collection(domain.jobsCollection).findOne({
-        ...scope,
-        status: { $in: ACTIVE_JOB_STATUSES },
-    })
-    if (activeJob) {
-        throw createError({ statusCode: 409, statusMessage: 'jobs_in_progress' })
+    const jobCollection = db.collection(domain.jobsCollection)
+    // Une réservation orpheline ou un job terminal peut porter la seule preuve
+    // d'un crédit dû. Après les reprises bornées, tester les états ensemble :
+    // un calcul actif peut devenir remboursable pendant la vérification.
+    const pending = { 'charge.refundPending': true }
+    if (await jobCollection.findOne({ ...scope, ...pending })) {
+        await resumeLocalReservations(db, userId)
+        await resumeLocalRefunds(db, userId)
     }
+    const blocked = () => createError({ statusCode: 409, statusMessage: 'jobs_in_progress' })
+    if (await jobCollection.findOne({
+        ...scope,
+        $or: [{ status: { $in: ACTIVE_JOB_STATUSES } }, pending],
+    })) throw blocked()
 
     const counters = { files: 0, jobs: 0, blobs: 0 }
 
     // 1. Blobs résultats de tous les jobs du projet.
-    const jobs = await db
-        .collection(domain.jobsCollection)
-        .find(scope)
-        .toArray()
+    const jobs = await jobCollection.find(scope).toArray()
     const resultDxfNames = new Set()
     const resultSvgNames = new Set()
     for (const job of jobs) {
@@ -157,9 +160,14 @@ export async function deleteProjectCascade(domain, userId, slug) {
     const filesResult = await db
         .collection(domain.filesCollection)
         .deleteMany(scope)
-    const jobsResult = await db
-        .collection(domain.jobsCollection)
-        .deleteMany(scope)
+    // La cascade n'est pas transactionnelle. Même un job apparu pendant
+    // l'effacement des blobs garde sa preuve et son projet pour la reprise.
+    const jobsResult = await jobCollection.deleteMany({
+        ...scope,
+        'charge.refundPending': { $ne: true },
+        $and: ACTIVE_JOB_STATUSES.map(status => ({ status: { $ne: status } })),
+    })
+    if (await jobCollection.findOne(scope)) throw blocked()
     await db.collection(domain.projectsCollection).deleteOne({ slug, ownerId: userId })
     counters.files = filesResult.deletedCount
     counters.jobs = jobsResult.deletedCount

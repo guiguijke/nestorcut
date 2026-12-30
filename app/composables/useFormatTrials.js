@@ -56,6 +56,24 @@ function settled(job) {
     })
 }
 
+// A search can fail even if another placement would fit. Only a dimensional
+// refusal establishes that the current settings rule out this format.
+function failureReason(code) {
+    if (['part_too_large', 'edge_too_large'].includes(code)) return 'geometry'
+    if (['capacity_exceeded', 'item_unplaceable', 'spacing_too_large', 'strip_height'].includes(code)) return 'search'
+    return 'interrupted'
+}
+
+function trialTime(job, record) {
+    const { startedAt, finishedAt } = job
+    const budget = record?.meta?.searchBudgetSec
+    return {
+        ...(Number.isFinite(startedAt) && Number.isFinite(finishedAt) && finishedAt >= startedAt
+            ? { elapsedMs: finishedAt - startedAt } : {}),
+        ...(Number.isFinite(budget) && budget > 0 ? { budgetSec: budget } : {}),
+    }
+}
+
 export function useFormatTrials({ project, request, geometry, unit, disabled, submit, concurrency, errorText, attempted }) {
     const results = ref([])
     const running = ref(false)
@@ -69,7 +87,10 @@ export function useFormatTrials({ project, request, geometry, unit, disabled, su
         progress.value = 0
         results.value = []
     }
-    watch([project, request, geometry, unit, currentOrderOwner], invalidate, { flush: 'sync' })
+    // La page construit un nouveau tableau de géométries à chaque lecture.
+    // Le remplacement du profil pour un même compte ne doit pas le relire.
+    watch([project, request, unit, currentOrderOwner], invalidate, { flush: 'sync' })
+    watch(geometry, invalidate, { flush: 'sync' })
     onScopeDispose(invalidate)
 
     async function stop() {
@@ -93,7 +114,7 @@ export function useFormatTrials({ project, request, geometry, unit, disabled, su
                 progress.value = index + 1
                 const slug = await submit(projectSlug, format)
                 if (!slug) {
-                    if (active === batch && !batch.stopped) results.value.push({ index, error: errorText('submission') })
+                    if (active === batch && !batch.stopped) results.value.push({ index, reason: 'interrupted', error: errorText('submission') })
                     break
                 }
                 // SSE can have claimed this slug before the POST returned.
@@ -109,20 +130,30 @@ export function useFormatTrials({ project, request, geometry, unit, disabled, su
                 batch.slug = slug
                 await settled(job)
                 batch.slug = null
-                if (active !== batch || batch.stopped || job.phase === 'cancelled') break
-                const row = job.ok && assessFormat(await getLocalResult(slug), { slug, projectSlug, owner, files, format })
                 if (active !== batch || batch.stopped) break
-                results.value.push(row && !row.unverified ? { index, ...row }
-                    : { index, error: errorText(row?.unverified ? 'unverified' : job.error) })
+                if (job.phase === 'cancelled') {
+                    batch.stopped = true
+                    break
+                }
+                const record = job.ok && await getLocalResult(slug)
+                if (active !== batch || batch.stopped) break
+                const row = job.ok && assessFormat(record, { slug, projectSlug, owner, files, format })
+                const timing = trialTime(job, record)
+                if (row && !row.unverified) {
+                    results.value.push({ index, ...row, ...timing })
+                    continue
+                }
+                const reason = row?.unverified ? 'unverified' : failureReason(job.error)
+                results.value.push({ index, reason, error: errorText(row?.unverified ? 'unverified' : job.error), ...timing })
                 // A geometry refusal can be specific to the format. A storage
                 // or infrastructure failure must not consume further jobs.
-                if (!row && !['capacity_exceeded', 'part_too_large', 'item_unplaceable', 'edge_too_large',
-                    'spacing_too_large', 'strip_height'].includes(job.error)) break
+                if (reason === 'interrupted') break
             }
         } catch {
-            if (active === batch && !batch.stopped) results.value.push({ index: progress.value - 1, error: errorText(null) })
+            if (active === batch && !batch.stopped) results.value.push({ index: progress.value - 1, reason: 'interrupted', error: errorText(null) })
         } finally {
             if (active === batch) {
+                if (batch.stopped) results.value.push({ index: progress.value - 1, reason: 'interrupted' })
                 active = null
                 running.value = false
                 progress.value = 0

@@ -97,6 +97,41 @@ function setup() {
     return { ...trials, submit, user, project, request, geometry }
 }
 describe('sequential browser trials', () => {
+    it('keeps elapsed time separate from the initial search budget, including a reused job', async () => {
+        const t = setup()
+        ensureJob.mockReturnValueOnce({ phase: 'done', ok: true, startedAt: 123, finishedAt: 15243 })
+        getLocalResult.mockResolvedValueOnce({ ...record(), meta: { searchBudgetSec: 13 } })
+        await t.start(formats)
+        expect(t.results.value[0]).toMatchObject({ elapsedMs: 15120, budgetSec: 13, option: 1 })
+        expect(t.results.value[1].elapsedMs).toBeUndefined()
+        expect(t.results.value[1].budgetSec).toBeUndefined()
+    })
+    it('does not infer elapsed time after a wall clock change or invent a missing budget', async () => {
+        const t = setup()
+        ensureJob.mockReturnValueOnce({ phase: 'done', ok: true, startedAt: 12345, finishedAt: 456 })
+        getLocalResult.mockResolvedValueOnce({ ...record(), meta: { searchBudgetSec: -10 } })
+        await t.start(formats)
+        expect(t.results.value[0].elapsedMs).toBeUndefined()
+        expect(t.results.value[0].budgetSec).toBeUndefined()
+    })
+    it.each([
+        ['part_too_large', 'geometry'], ['edge_too_large', 'geometry'],
+        ['item_unplaceable', 'search'], ['capacity_exceeded', 'search'],
+        ['crash', 'interrupted'],
+    ])('distinguishes %s from other failures', async (error, reason) => {
+        const t = setup()
+        ensureJob.mockReturnValueOnce({ phase: 'error', ok: false, error })
+        await t.start(formats)
+        expect(t.results.value[0]).toMatchObject({ reason, error })
+        expect(t.submit).toHaveBeenCalledTimes(reason === 'interrupted' ? 1 : 2)
+    })
+    it('marks a cancelled calculation without submitting another format', async () => {
+        const t = setup()
+        ensureJob.mockReturnValueOnce({ phase: 'cancelled', ok: false })
+        await t.start(formats)
+        expect(t.results.value).toEqual([{ index: 0, reason: 'interrupted' }])
+        expect(t.submit).toHaveBeenCalledOnce()
+    })
     it('requires the matching hydrated SSE result on each click, including after deletion', async () => {
         const t = setup()
         await t.start(formats)
@@ -148,7 +183,7 @@ describe('sequential browser trials', () => {
         t.submit.mockResolvedValue(undefined)
         await t.start(formats)
         expect(t.submit).toHaveBeenCalledTimes(3)
-        expect(t.results.value).toEqual([{ index: 0, error: 'submission' }])
+        expect(t.results.value).toEqual([{ index: 0, error: 'submission', reason: 'interrupted' }])
     })
     it('cancels the returned job even when stopped during the POST', async () => {
         const t = setup()
@@ -156,6 +191,7 @@ describe('sequential browser trials', () => {
         await t.stop()
         await p
         expect(cancelJob).toHaveBeenCalledWith('a')
+        expect(t.results.value).toEqual([{ index: 0, reason: 'interrupted' }])
         expect(t.submit).toHaveBeenCalledOnce()
         expect(t.running.value).toBe(false)
     })

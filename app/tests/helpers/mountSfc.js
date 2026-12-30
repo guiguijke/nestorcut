@@ -15,7 +15,7 @@ const { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, unref,
 const VUE_AUTO_IMPORTS = { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, unref, useSlots, watch }
 
 function importsToConsts(code) {
-    return code.replace(/^import\s+([\s\S]+?)\s+from\s+['"]([^'"]+)['"];?[ \t]*$/gm, (_, clause, spec) => {
+    return code.replace(/^[ \t]*import\s+([\s\S]+?)\s+from\s+['"]([^'"]+)['"];?[ \t]*$/gm, (_, clause, spec) => {
         const named = clause.match(/\{[\s\S]*\}/)?.[0]
         const defaultName = clause.split(/[,{]/)[0].trim()
         const parts = []
@@ -49,7 +49,7 @@ async function loadSfc(file, env) {
 }
 
 function makeNode(kind, fields = {}) {
-    return { kind, parent: null, children: [], props: {}, text: '', calls: [], ...fields,
+    return { kind, parent: null, children: [], props: {}, style: {}, text: '', calls: [], ...fields,
         addEventListener() {},
         focus(options) { this.calls.push(['focus', options]) },
         scrollIntoView(options) { this.calls.push(['scrollIntoView', options]) } }

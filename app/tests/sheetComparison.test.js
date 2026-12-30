@@ -23,6 +23,9 @@ describe('sheet comparison — quotes in cents', () => {
     ])('%s per sheet + %s loading, stock %s, %i sheets', (unit, load, stock, sheets, material, extra, purchase, handling, total) => {
         const run = price([{ ...first, price: unit, stock }, second], load, [{ ...results[0], sheets }, results[1]])
         expect(run.rows.find(r => r.index === 0)).toMatchObject({ material, extra, purchase, handling, total })
+        const other = 7500 + handling / sheets
+        expect(run.rows.find(r => r.index === 0).difference).toBe(Math.max(0, total - other))
+        expect(run.rows.find(r => r.index === 1).difference).toBe(Math.max(0, other - total))
     })
 
     it('reverses the recommendation as handling changes and measures savings against second place', () => {
@@ -44,6 +47,25 @@ describe('sheet comparison — quotes in cents', () => {
         expect(report.rows[0]).toMatchObject({ index: 0, area: 4000000, total: null, extra: null, purchase: null })
         expect(report.money).toBe(false)
         expect(report.saving).toBeNull()
+        expect(report.rows.every(row => row.difference == null)).toBe(true)
+    })
+    it('compares each complete quote to the cheapest including ties and the third format', () => {
+        const fields = [first, { ...second, price: '68.01' }, { width: 10, height: 20, price: '68' }]
+        const report = price(fields, '0', [...results, { index: 2, complete: true, sheets: 1 }])
+        expect(report.rows.map(r => [r.index, r.difference, r.winner])).toEqual([[2, 0, true], [0, 0, true], [1, 1, false]])
+    })
+    it('withholds the recommendation if the last job is interrupted or budgets differ', () => {
+        const fields = [first, second, { width: 10, height: 20, price: '1' }]
+        const runs = results.map(row => ({ ...row, budgetSec: 13 }))
+        for (const third of [
+            { reason: 'interrupted' }, { error: 'quota', reason: 'interrupted' },
+            { sheets: 1, complete: true, budgetSec: 2 },
+        ]) {
+            const report = price(fields, '10', [...runs, { ...third, index: 2 }])
+            expect(report.ranked).toBe(false)
+            expect(report.saving).toBeNull()
+            expect(report.rows.every(row => !row.winner && row.difference == null)).toBe(true)
+        }
     })
     it('keeps only complete options in the ranking, even when the excluded one has no price', () => {
         const fields = [first, second, { width: 10, height: 20 }]

@@ -59,6 +59,13 @@ describe('POST /api/security/vault/job-dek (D-PRV-7)', () => {
         await expectErr(jobDekHandler(ev({ jobSlug: 'nope' })), 404, 'job_not_found')
     })
 
+    it('never resolves a provisional nesting job and keeps the file lookup unchanged', async () => {
+        state.db = fakeDb({ nesting_jobs: [{ slug: 'draft', status: 'reserving_local', ownerId: 'w1' }] })
+        await expectErr(jobDekHandler(ev({ jobSlug: 'draft' })), 404, 'job_not_found')
+        expect(state.db.collection('user_dxf_files').calls.findOne).toEqual([{ slug: 'draft' }])
+        expect(state.db.collection('users').calls.findOne).toEqual([])
+    })
+
     it('400 no_worker_key when the job carries no workerKeyPub', async () => {
         state.db = fakeDb({ nesting_jobs: [{ slug: 'job-1', ownerId: 'w1' }] })
         await expectErr(jobDekHandler(ev({ jobSlug: 'job-1' })), 400, 'no_worker_key')

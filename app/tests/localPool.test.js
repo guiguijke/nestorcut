@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     mergeTimeoutMs,
@@ -17,8 +18,9 @@ import {
 // comme la boucle de messages réelle — pour ne jamais régler un slot avant
 // que le pool ait fini de spawner.
 // ---------------------------------------------------------------------------
-class MockWorker {
+class MockWorker extends EventTarget {
     constructor(url, opts) {
+        super()
         this.url = url
         this.opts = opts
         this.messages = []
@@ -132,7 +134,211 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
+describe('runPool — recherches sans réponse', () => {
+    beforeEach(() => vi.useFakeTimers())
+
+    it('rejoue une seule fois les mêmes paramètres sans chevauchement ni messages tardifs', async () => {
+        let peak = 0
+        vi.stubGlobal('Worker', class extends MockWorker {
+            constructor(...args) {
+                super(...args)
+                peak = Math.max(peak, MockWorker.instances.filter(w => !w.terminated).length)
+            }
+        })
+        const onLive = vi.fn()
+        const out = runPool('silent-retry', makePayload({ seed: '9007199254740993' }), { onLive })
+        const [lost] = MockWorker.instances
+        const { onmessage, onerror } = lost
+        await vi.advanceTimersByTimeAsync(60_000)
+        lost.emit({ evals: { n: 10 } })
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(MockWorker.instances).toHaveLength(2)
+        const retry = MockWorker.instances[1]
+        expect(peak).toBe(1)
+        expect(lost.terminated).toBe(true)
+        expect(retry.messages).toEqual(lost.messages)
+        expect(vi.getTimerCount()).toBe(1)
+        onmessage({ data: { evals: { n: 900 } } })
+        onmessage({ data: { ok: true, result: engineOut(9) } })
+        onerror({ message: 'late' })
+        retry.emit({ evals: { n: 11 } })
+        expect(onLive).toHaveBeenCalledTimes(2)
+        expect(onLive).toHaveBeenLastCalledWith({ type: 'evals', evals: 21, walks: 1 })
+        retry.emit({ ok: true, result: engineOut(0) })
+        expect(await out).toMatchObject({ ok: true, result: engineOut(0) })
+        expect(retry.terminated).toBe(true)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('libère toute la file, avec une seule reprise pour plusieurs recherches muettes', async () => {
+        const done = vi.fn()
+        const out = runPool('silent-queue', makePayload({ walks: 3 }), { concurrency: 1 }).then(done)
+        expect(vi.getTimerCount()).toBe(1)
+        await vi.runAllTimersAsync()
+        expect(MockWorker.instances.map(w => w.messages[0].worker)).toEqual([0, 0, 1, 2])
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(done).toHaveBeenCalledTimes(1)
+        expect(done).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: 'pool_failed' }))
+        expect(cancelPool('silent-queue')).toBe(false)
+        await out
+    })
+
+    it('borne huit recherches de 600 s et leur unique reprise à 108 minutes en série', async () => {
+        const payload = makePayload({ walks: 8 })
+        payload.engineConfig.time_budget_sec = 600
+        payload.instance.items[0].demand = 1200
+        const done = vi.fn()
+        runPool('silent-eight', payload, { concurrency: 1 }).then(done)
+        await vi.advanceTimersByTimeAsync(108 * 60_000)
+        expect(done).toHaveBeenCalledTimes(1)
+        expect(done).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: 'pool_failed' }))
+        expect(MockWorker.instances.map(w => w.messages[0].worker)).toEqual([0, 0, 1, 2, 3, 4, 5, 6, 7])
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('respecte le budget long et conserve les autres recherches pour la fusion', async () => {
+        const payload = makePayload({ walks: 3 })
+        payload.engineConfig.time_budget_sec = 600
+        payload.instance.items[0].demand = 1200
+        const out = runPool('silent-long', payload, { concurrency: 2 })
+        const [left, lost] = MockWorker.instances
+        left.emit({ ok: true, result: engineOut(0) })
+        MockWorker.instances[2].emit({ ok: true, result: engineOut(2) })
+        await vi.advanceTimersByTimeAsync(660_000)
+        expect(lost.terminated).toBe(false)
+        expect(MockWorker.instances).toHaveLength(3)
+        await vi.advanceTimersToNextTimerAsync()
+        expect(MockWorker.instances).toHaveLength(4)
+        expect(MockWorker.instances[3].messages[0]).toEqual(lost.messages[0])
+        await vi.advanceTimersToNextTimerAsync()
+        const merge = left.messages[1]
+        expect(merge.merge.runs.map(r => r.seed)).toEqual([runSeed(0), runSeed(2)])
+        expect(vi.getTimerCount()).toBe(1)
+        respondAllOk()(left, merge)
+        expect((await out).result.alternatives).toHaveLength(2)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('annule la reprise et ne démarre plus les recherches en attente', async () => {
+        const out = runPool('silent-cancel', makePayload({ walks: 2 }), { concurrency: 1 })
+        await vi.advanceTimersToNextTimerAsync()
+        expect(MockWorker.instances).toHaveLength(2)
+        expect(cancelPool('silent-cancel')).toBe(true)
+        expect(cancelPool('silent-cancel')).toBe(false)
+        expect(await out).toEqual({ ok: false, error: 'cancelled' })
+        expect(vi.getTimerCount()).toBe(0)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+    })
+
+    it('traite messageerror immédiatement et laisse la place à la recherche suivante', async () => {
+        const out = runPool('bad-message', makePayload({ walks: 2 }), { concurrency: 1 })
+        const [lost] = MockWorker.instances
+        expect('onmessageerror' in lost).toBe(false)
+        const [late] = getEventListeners(lost, 'messageerror')
+        lost.dispatchEvent(new Event('messageerror'))
+        expect(lost.terminated).toBe(true)
+        expect(getEventListeners(lost, 'messageerror')).toHaveLength(0)
+        late(new Event('messageerror'))
+        expect(MockWorker.instances[1].messages[0].worker).toBe(1)
+        MockWorker.instances[1].dispatchEvent(new Event('messageerror'))
+        expect(await out).toMatchObject({ ok: false, error: 'pool_failed' })
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('traite une exception de postMessage au lancement sans bloquer la file', async () => {
+        vi.stubGlobal('Worker', class extends MockWorker {
+            postMessage(msg) {
+                if (msg.worker === 0) throw new Error('cannot clone')
+                super.postMessage(msg)
+            }
+        })
+        MockWorker.respond = respondAllOk()
+        const out = await runPool('bad-send', makePayload({ walks: 2 }), { concurrency: 1 })
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(r => r.seed)).toEqual([runSeed(1)])
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each(['messageerror', 'postMessage'])('préserve les deux plans si la fusion rencontre une erreur %s', async mode => {
+        vi.stubGlobal('Worker', class extends MockWorker {
+            postMessage(msg) {
+                if (mode === 'postMessage' && msg.op === 'merge' && this === MockWorker.instances[0]) {
+                    throw new Error('cannot clone')
+                }
+                super.postMessage(msg)
+            }
+        })
+        const out = runPool('merge-error-' + mode, makePayload({ walks: 2 }))
+        const [lost, other] = MockWorker.instances
+        lost.emit({ ok: true, result: engineOut(0) })
+        other.emit({ ok: true, result: engineOut(1) })
+        if (mode === 'messageerror') lost.dispatchEvent(new Event('messageerror'))
+        expect(lost.terminated).toBe(true)
+        expect(vi.getTimerCount()).toBe(1)
+        respondAllOk()(other, other.messages[1])
+        expect((await out).result.alternatives.map(r => r.seed)).toEqual([runSeed(0), runSeed(1)])
+        expect(vi.getTimerCount()).toBe(0)
+    })
+})
+
 describe('Première vague de la tentative mono-tôle', () => {
+    it('rend la main au calcul principal après deux silences sans autre recherche en cours', async () => {
+        vi.useFakeTimers()
+        const payload = { ...makePayload({ walks: 8 }), openStripTrial: true }
+        payload.engineConfig.time_budget_sec = 8
+        const verifyStripWave = vi.fn()
+        const result = runPool('silent-trial', payload, { concurrency: 1, verifyStripWave })
+        await vi.runAllTimersAsync()
+        expect(MockWorker.instances.map(w => w.messages[0].worker)).toEqual([0, 0])
+        expect(await result).toMatchObject({ ok: false, error: 'pool_failed' })
+        expect(verifyStripWave).not.toHaveBeenCalled()
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+        expect(vi.getTimerCount()).toBe(0)
+
+        MockWorker.respond = respondAllOk({ spp: false })
+        expect((await runPool('silent-trial', makePayload({ spp: false }))).ok).toBe(true)
+    })
+
+    it('laisse avancer les autres graines si la première a signalé de l’activité', async () => {
+        vi.useFakeTimers()
+        const payload = { ...makePayload({ walks: 2 }), openStripTrial: true }
+        const result = runPool('trial-progress', payload, { concurrency: 1 })
+        MockWorker.instances[0].emit({ evals: { n: 1 } })
+        await vi.advanceTimersToNextTimerAsync()
+        await vi.advanceTimersToNextTimerAsync()
+        expect(MockWorker.instances.map(w => w.messages[0].worker)).toEqual([0, 0, 1])
+        MockWorker.instances[2].emit({ ok: true, result: engineOut(1) })
+        expect((await result).ok).toBe(true)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each(['active', 'terminée'])('conserve une autre recherche %s malgré deux silences', async state => {
+        vi.useFakeTimers()
+        const payload = { ...makePayload({ walks: 4 }), openStripTrial: true }
+        const result = runPool('trial-' + state, payload, { concurrency: 2 })
+        const other = MockWorker.instances[1]
+        // Décaler les minuteries de la seconde file. Au deuxième dépassement
+        // du premier slot, le quatrième tourne encore ou un plan est prêt.
+        await vi.advanceTimersByTimeAsync(50_000)
+        other.emit(state === 'terminée' ? { ok: true, result: engineOut(1) } : { ok: false })
+        await vi.advanceTimersToNextTimerAsync() // slot 0 repris
+        await vi.advanceTimersToNextTimerAsync() // slot 2 expiré, slot 3 lancé
+        const fourth = MockWorker.instances.at(-1)
+        if (state === 'terminée') fourth.emit({ ok: false })
+        await vi.advanceTimersToNextTimerAsync() // reprise expirée
+        if (state === 'active') {
+            expect(fourth.terminated).toBe(false)
+            fourth.emit({ ok: true, result: engineOut(3) })
+        }
+        await vi.runAllTimersAsync()
+        const out = await result
+        expect(out.ok).toBe(true)
+        expect(out.result.alternatives.map(r => r.seed)).toEqual([runSeed(state === 'active' ? 3 : 1)])
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
     function trial(verifyStripWave, concurrency = 2) {
         const payload = { ...makePayload({ biases: ['left', 'bottom', 'balanced'] }), openStripTrial: true }
         MockWorker.respond = (worker, msg) => {
@@ -998,6 +1204,21 @@ describe('fin anticipée avec un plan complet', () => {
         out.alternatives[0].used_height = 800
         return { ok: true, result: out }
     }
+
+    it('garde le plan disponible pour un arrêt manuel pendant la reprise', async () => {
+        vi.useFakeTimers()
+        const slug = 'finish-silent'
+        const result = runPool(slug, makePayload({ walks: 2 }), { concurrency: 1, onLive: vi.fn() })
+        MockWorker.instances[0].emit({ live: frame(350) })
+        await vi.advanceTimersToNextTimerAsync()
+        expect(MockWorker.instances).toHaveLength(2)
+        expect(MockWorker.instances[1].messages[0].worker).toBe(0)
+        expect(finishPool(slug)).toBe(true)
+        expect(finishPool(slug)).toBe(false)
+        expect((await result).result.alternatives).toMatchObject([{ strip_width: 350 }])
+        expect(vi.getTimerCount()).toBe(0)
+        expect(MockWorker.instances.every(w => w.terminated)).toBe(true)
+    })
 
     it('conserve le plan complet même si la seule recherche finit sans alternative', async () => {
         const result = runPool('empty-last', makePayload({ walks: 1 }), { onLive: () => {} })

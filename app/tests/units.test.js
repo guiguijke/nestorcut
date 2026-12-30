@@ -5,7 +5,7 @@
 // « 1,24 m² » avec une virgule). Verrou exigé par la relecture :
 // fmtLength(1040.4, 'mm', 'it'|'fr') ⇒ « 1040,4 mm », 'en' ⇒ « 1040.4 mm ».
 import { describe, expect, it } from 'vitest'
-import { fmtArea, fmtLength, fmtLengthValue } from '../utils/units'
+import { fmtArea, fmtLength, fmtLengthValue, fmtPreflightArea, SQMM_PER_SQIN } from '../utils/units'
 
 describe('fmtLength suit la locale (relecture A L2)', () => {
     it('la virgule décimale suit la langue de l\'application', () => {
@@ -35,6 +35,36 @@ describe('fmtLength suit la locale (relecture A L2)', () => {
         // 48,5 mm = 1,909" — la valeur d'entrée est TOUJOURS en mm.
         expect(fmtLengthValue(48.5, 'inch', undefined, 'en')).toBe('1.909')
         expect(fmtLengthValue(48.9, 'inch', undefined, 'fr')).toBe('1,925')
+    })
+})
+
+describe('surface estimée avant calcul', () => {
+    it('affiche la pièce de 80 × 40 mm en mm² et la démo en m²', () => {
+        expect(fmtPreflightArea(80 * 40, 'mm', 'fr')).toMatch(/^3\s200 mm²$/)
+        expect(fmtPreflightArea(82 * 42, 'mm', 'en')).toBe('3,444 mm²')
+        expect(fmtPreflightArea(3732000, 'mm', 'fr')).toBe('3,73 m²')
+    })
+
+    it('préserve les petites surfaces positives dans la langue et l’unité du projet', () => {
+        expect(fmtPreflightArea(0.125, 'mm', 'fr')).toBe('0,125 mm²')
+        expect(fmtPreflightArea(0.00001, 'mm', 'de')).toBe('< 0,001 mm²')
+        expect(fmtPreflightArea(3200, 'inch', 'en')).toBe('4.96 in²')
+        expect(fmtPreflightArea(SQMM_PER_SQIN / 4, 'inch', 'fr')).toBe('0,25 in²')
+        expect(fmtPreflightArea(SQMM_PER_SQIN * 200, 'inch', 'en'))
+            .toBe(fmtArea(SQMM_PER_SQIN * 200, 'inch', 'en'))
+    })
+
+    it('bascule au format usuel à 100 mm² ou à 144 in²', () => {
+        expect(fmtPreflightArea(99.94, 'mm', 'fr')).toBe('99,9 mm²')
+        expect(fmtPreflightArea(100, 'mm', 'fr')).toBe('100 mm²')
+        expect(fmtPreflightArea(SQMM_PER_SQIN * 143.99, 'inch', 'en')).toBe('144 in²')
+        expect(fmtPreflightArea(SQMM_PER_SQIN * 144, 'inch', 'en')).toBe('144 in² (1 ft²)')
+    })
+
+    it('omet une aire absente, invalide ou non positive', () => {
+        for (const value of [undefined, null, NaN, Infinity, -1, 0]) {
+            expect(fmtPreflightArea(value, 'mm', 'fr')).toBe('')
+        }
     })
 })
 

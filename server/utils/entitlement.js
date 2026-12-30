@@ -7,6 +7,9 @@ import { FREE_DOWNLOAD_SHEET_CAP, MAX_SHEETS_PER_JOB } from '../../shared/consta
 import { ACTIVE_SUBSCRIPTION_STATUSES, getSubscription, mapSubscription } from '../features/payment/stripe'
 import logger from './logger'
 import { logRef } from './logRef'
+import { resumeLocalRefunds } from './localQuotaRefund'
+import { randomUUID } from 'node:crypto'
+import { concurrentLimitError, releaseReservation, resumeLocalReservations } from './localQuotaReservation'
 
 /**
  * Free quota is a MONTHLY allowance: 10 free nestings per calendar month
@@ -18,16 +21,20 @@ function currentFreePeriod() {
 }
 
 /**
- * Resets the free counter when the month rolled over. Safe to call before
- * reading freeNestingUsed; atomic, so concurrent calls can't double-reset.
+ * Resets the quota counter and its receipts together at the start of the month.
  */
-async function resetFreeQuotaIfNewPeriod(db, userId) {
-    await db
-        .collection('users')
-        .updateOne(
-            { id: userId, freeNestingPeriod: { $ne: currentFreePeriod() } },
-            { $set: { freeNestingUsed: 0, freeNestingPeriod: currentFreePeriod() } },
-        )
+async function resetQuotaIfNewPeriod(db, userId, type) {
+    const period = currentFreePeriod()
+    const field = type + 'NestingPeriod'
+    // Une requête retardée du mois précédent ne doit ni remettre à zéro
+    // le nouveau compteur ni effacer ses reçus de remboursement.
+    await db.collection('users').updateOne(
+        { id: userId, $or: [{ [field]: { $lt: period } }, { [field]: null }, { [field]: { $exists: false } }] },
+        {
+            $set: { [type + 'NestingUsed']: 0, [field]: period },
+            $unset: { [type + 'NestingRefunds']: '', ...(type === 'free' ? { freeNestingPending: '' } : {}) },
+        },
+    )
 }
 
 /**
@@ -101,7 +108,7 @@ async function refreshSubscription(db, user) {
  */
 export async function getEntitlement(userId) {
     const db = await connectDB()
-    await resetFreeQuotaIfNewPeriod(db, userId)
+    await resetQuotaIfNewPeriod(db, userId, 'free')
     const user = await db
         .collection('users')
         .findOne(
@@ -436,9 +443,10 @@ export function validateDirections(requested, maxDirections) {
  * Throws a 402 with a paywall reason when nothing is available.
  *
  * @param {string} userId
- * @returns {Promise<{type: 'grant'|'subscription'|'free'}>}
+ * @param {{ local?: boolean }} options
+ * @returns {Promise<{type: 'grant'|'subscription'}|{type: 'free', period: string, reservation?: string}>}
  */
-export async function assertCanNest(userId) {
+export async function assertCanNest(userId, { local = false } = {}) {
     const db = await connectDB()
     const user = await db
         .collection('users')
@@ -487,16 +495,31 @@ export async function assertCanNest(userId) {
     // concurrent requests from both spending the same remaining free slot.
     // The limit is per-user (promo codes raise it) — resolved from the doc
     // loaded above, so the atomic filter stays a plain comparison.
-    await resetFreeQuotaIfNewPeriod(db, userId)
+    await resetQuotaIfNewPeriod(db, userId, 'free')
+    if (local) await resumeLocalReservations(db, userId)
+    await resumeLocalRefunds(db, userId, 'free')
+    const reservation = local ? randomUUID() : null
+    // Un seul débit local Free non publié. Après le retrait du jeton, le
+    // contrôle de concurrence voit déjà le provisoire ou le calcul activé.
+    const available = { id: userId, freeNestingUsed: { $lt: effectiveFreeLimit(user) } }
     const consumed = await db
         .collection('users')
         .findOneAndUpdate(
-            { id: userId, freeNestingUsed: { $lt: effectiveFreeLimit(user) } },
-            { $inc: { freeNestingUsed: 1 } },
+            reservation ? {
+                ...available,
+                $or: [{ freeNestingPending: { $exists: false } }, { freeNestingPending: { $eq: {} } }],
+            } : available,
+            {
+                $inc: { freeNestingUsed: 1 },
+                ...(reservation ? { $set: { ['freeNestingPending.' + reservation]: new Date() } } : {}),
+            },
         )
 
     if (consumed) {
-        return { type: 'free' }
+        return { type: 'free', period: consumed.freeNestingPeriod, ...(reservation ? { reservation } : {}) }
+    }
+    if (reservation && await db.collection('users').findOne(available, { projection: { _id: 1 } })) {
+        throw concurrentLimitError(1)
     }
 
     throw createError({
@@ -517,7 +540,7 @@ export async function assertCanNest(userId) {
  * workers refund it if the nesting fails.
  *
  * @param {string} userId
- * @returns {Promise<{type: 'demo'}>}
+ * @returns {Promise<{type: 'demo', period: string}>}
  */
 export async function assertCanNestDemo(userId) {
     const db = await connectDB()
@@ -537,12 +560,8 @@ export async function assertCanNestDemo(userId) {
         throw createError({ statusCode: 403, statusMessage: 'email_not_verified' })
     }
 
-    await db
-        .collection('users')
-        .updateOne(
-            { id: userId, demoNestingPeriod: { $ne: currentFreePeriod() } },
-            { $set: { demoNestingUsed: 0, demoNestingPeriod: currentFreePeriod() } },
-        )
+    await resetQuotaIfNewPeriod(db, userId, 'demo')
+    await resumeLocalRefunds(db, userId, 'demo')
 
     const consumed = await db
         .collection('users')
@@ -552,7 +571,7 @@ export async function assertCanNestDemo(userId) {
         )
 
     if (consumed) {
-        return { type: 'demo' }
+        return { type: 'demo', period: consumed.demoNestingPeriod }
     }
 
     throw createError({
@@ -571,33 +590,33 @@ export async function assertCanNestDemo(userId) {
  * exist; this is its mirror for the no-job window. Guards mirror it too
  * ($gt: 0 so concurrent refunds can't go below zero, skippedQuota demo).
  *
- * Idempotent per charge object: the flag is set on the (per-request)
- * in-memory object so a refund by enqueueNestingJob's own catch is not
- * repeated by the route's catch.
+ * The route and the enqueue service hand over ownership of this charge.
+ * Only its owner attempts the refund, even if Mongo loses its reply.
  *
  * @param {string} userId
- * @param {{type: string}|null} charge
+ * @param {{type: string, period?: string, reservation?: string, skippedQuota?: boolean, refunded?: boolean}|null} charge
  */
-export async function refundNestCharge(userId, charge) {
-    if (!charge || charge.refunded) return
+export async function refundNestCharge(userId, charge, { beforeInsert = false } = {}) {
+    if (!charge || charge.refunded || charge.skippedQuota) return
+    const type = charge.type
+    if (type !== 'free' && type !== 'demo') return
     charge.refunded = true
     try {
         const db = await connectDB()
-        if (charge.type === 'free') {
-            await db.collection('users').updateOne(
-                { id: userId, freeNestingUsed: { $gt: 0 } },
-                { $inc: { freeNestingUsed: -1 } },
-            )
-            logger.info(`Refunded free nesting slot to user ${logRef(userId)} (pre-enqueue failure)`)
-        } else if (charge.type === 'demo' && !charge.skippedQuota) {
-            await db.collection('users').updateOne(
-                { id: userId, demoNestingUsed: { $gt: 0 } },
-                { $inc: { demoNestingUsed: -1 } },
-            )
-            logger.info(`Refunded demo nesting slot to user ${logRef(userId)} (pre-enqueue failure)`)
-        } else {
-            // grant / subscription / skippedQuota: nothing was consumed.
-            charge.refunded = false
+        if (type === 'free' && charge.reservation) {
+            await releaseReservation(db, userId, charge, { beforeInsert })
+            return
+        }
+        const counter = type + 'NestingUsed'
+        const result = await db.collection('users').updateOne(
+            {
+                id: userId, [counter]: { $gt: 0 },
+                ...(charge.period ? { [type + 'NestingPeriod']: charge.period } : {}),
+            },
+            { $inc: { [counter]: -1 } },
+        )
+        if (result.matchedCount === 1) {
+            logger.info(`Refunded ${type} nesting slot to user ${logRef(userId)} (pre-enqueue failure)`)
         }
     } catch (e) {
         charge.refunded = false

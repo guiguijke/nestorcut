@@ -50,6 +50,17 @@ afterEach(() => {
 })
 
 describe('saved orders', () => {
+    it('skips an unconfirmed plan when resuming, including after reload', async () => {
+        const first = record('first', command(files(90)), [poses(90)])
+        const second = { ...record('second', command(files(89)), [poses(89)], first), quotaPending: true }
+        listLocalResults.mockResolvedValue([first, second])
+        expect(await prior()).toBe(first)
+        listLocalResults.mockResolvedValue([second])
+        expect(await prior()).toBeNull()
+        second.quotaPending = false
+        expect(await prior()).toBe(second)
+    })
+
     it.each(['late', 'failed'])('ignores a %s read completed after cache invalidation', async mode => {
         let finish
         listLocalResults.mockImplementationOnce(() => new Promise((resolve, reject) => {

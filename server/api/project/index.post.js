@@ -1,11 +1,13 @@
 import { defineEventHandler, createError } from "h3";
 import { computePolicy } from "~~/app/utils/computePolicy";
 import { assertServerProcessingAllowed } from "~~/server/utils/browserOnly";
+import { assertExpectedProjectOwner } from "~~/server/utils/projectOwner";
 
 import { DOMAINS } from "~~/server/core/domains";
 import { createLocalProject, createProjectWithFiles } from "~~/server/core/project/service";
 
 export default defineEventHandler(async (event) => {
+  assertExpectedProjectOwner(event);
   const userId = event.context?.auth?.userId;
   if (!userId) {
     throw createError({ statusCode: 401, message: "Unauthorized" });

@@ -293,6 +293,15 @@ describe('bout en bout, tôle rectangulaire 1000 × 500, espacement 2', () => {
             }
             expect(gap).toBeGreaterThanOrEqual(unset.payload.requestedSpace)
         }
+        // Les 22 pièces laissent toute la hauteur libre à droite dans la première
+        // option et toute la largeur libre en haut dans la seconde. La surface
+        // est calculée avant d’arrondir les dimensions pour l’affichage.
+        const offcuts = [
+            { widthMm: 661.91, heightMm: 500, areaMm2: 330954.8, reusable: true },
+            { widthMm: 1000, heightMm: 295.782, areaMm2: 295781.6, reusable: true },
+        ]
+        expect(unset.out.alternatives.map(({ report }) => report.offcut)).toEqual(offcuts)
+        expect(unset.out.alternatives.map(({ report }) => report.sheets[0].offcut)).toEqual(offcuts)
         const fp = fingerprint(unset)
         for (const other of [blank, same]) {
             expect(JSON.stringify(other.payload)).toBe(JSON.stringify(unset.payload))
@@ -610,6 +619,6 @@ const BASE_FINGERPRINT = {
     payload: '978116725d6b38e0f623edb68f8b7bf899f749e50c14c153e863dfd5812123ae',
     seed: '1190311913150033760',
     engine: 'b3f8c19ddfc53765fd00cc6bdb84459da5fd7502bc75fe59c537dec908636b38',
-    reports: 'ce3bfc2c8378ddc3012a5f53aedfeec98b650dd2045743a88c53e551b6c61e28',
+    reports: '91c7d8cbdb5839ec518e3a0055ca4c726ba937a4b911f83dcf50f575dccb04fe',
     svgs: '76521d783c5966eada74cccbb00317bc4d015ca2ad5855e48570183159772b4a',
 }

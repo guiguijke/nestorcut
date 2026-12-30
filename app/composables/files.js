@@ -1,5 +1,7 @@
 
-import { computed, customRef, reactive, readonly } from 'vue'
+import { computed, customRef, reactive, readonly, watch } from 'vue'
+import { API_ROUTES } from './apiRoutes'
+import { beginRestoreContext, visibleOwner } from './restoreContext'
 import { processingType } from '~~/constants/files.constants'
 import { convertInputValue, displayToMm, mmToDisplay, DEFAULT_SHEET, equivalentSheetPreset, MM_PER_INCH, unitLabel } from '~/utils/units'
 import {
@@ -12,6 +14,7 @@ import {
     hasDwgToNest,
 } from '~/utils/spacingParams'
 import { getUnitState } from '~/composables/useUnit'
+import { captureQuotaRefresh } from './useUserRefresh'
 import { exceedsMaxSheets } from '~/utils/capacityPanel'
 import { isUnlimitedSheet, hasUnlimitedSheet, sheetsForProject } from '~/utils/sheetStock'
 import { isValidRatio, maxFillBlockReason } from '~/utils/maxFill'
@@ -204,6 +207,7 @@ function createFilesState() {
         localImportNotice: '',
         localImportNoticeParams: {},
         lastParams: '',
+        localSubmission: null,
         // Compteur des formes de tôle remplacées (replaceSheetShape) : une retouche garde le MÊME
         // shapeId ; les lecteurs de la forme (dessin au repos) s'en servent pour relire.
         shapeRevision: 0,
@@ -246,6 +250,7 @@ function createFilesState() {
         // l'URL courante. On ne retient que la réponse de la dernière demande.
         lastProjectRequest: null,
         projectReadRevision: 0,
+        localDropVisit: 0,
         vaultBlockedPath: null,
         isSvgLoaded: computed(
             () =>
@@ -427,14 +432,29 @@ let updateTimer
 // J-090 : fichiers déposés sur la home à la création d'un projet « 100 %
 // privé » — la page projet les consomme à l'arrivée pour l'import navigateur
 // (module state : des File objects ne survivent pas une navigation).
-let pendingLocalFiles = []
-function setPendingLocalFiles(files) {
-    pendingLocalFiles = Array.isArray(files) ? files : []
+let pendingLocalFiles = null
+function setPendingLocalFiles(files, slug, owner, switchedForJob = false) {
+    const context = beginRestoreContext()
+    if (!slug || !owner || context.owner !== owner || !Array.isArray(files) || !files.length) {
+        context.stop()
+        return
+    }
+    pendingLocalFiles?.discard()
+    const batch = { files, slug, context, switchedForJob, discard }
+    pendingLocalFiles = batch
+    function discard() {
+        if (pendingLocalFiles === batch) pendingLocalFiles = null
+        context.stop()
+    }
+    return discard
 }
-function consumePendingLocalFiles() {
-    const files = pendingLocalFiles
-    pendingLocalFiles = []
-    return files
+function consumePendingLocalFiles(slug, loaded) {
+    const batch = pendingLocalFiles
+    if (!batch) return null
+    batch.discard()
+    if (loaded !== true || batch.slug !== slug || !batch.context.isCurrent()
+        || filesState().projectSlug !== API_ROUTES.PROJECT(slug)) return null
+    return { files: batch.files, switchedForJob: batch.switchedForJob }
 }
 
 // Keep polling the project while any uploaded file is still being processed
@@ -465,6 +485,7 @@ function leaveProject(path) {
     const state = filesState()
     if (state.lastProjectRequest !== path) return
     state.projectReadRevision++
+    state.localDropVisit++
     state.vaultBlockedPath = null
     clearTimeout(updateTimer)
     updateTimer = null
@@ -478,8 +499,11 @@ async function getProject(path, fetchOpts = {}) {
     state.lastProjectRequest = path
     // Two requests can target the same archive on either side of an unlock.
     // A late 403 must never reopen the prompt after a successful retry.
+    // Un retour au même compte ne rend pas à nouveau valide une lecture en vol.
+    const context = import.meta.client ? beginRestoreContext() : null
     const revision = ++state.projectReadRevision
     const current = () => revision === state.projectReadRevision && path === state.lastProjectRequest
+        && (!context || context.isCurrent())
     state.vaultBlockedPath = null
     try {
         // SSR: the caller (page setup) passes useRequestHeaders(['cookie'])
@@ -533,10 +557,16 @@ async function getProject(path, fetchOpts = {}) {
             const jobName = records.map((r) => r.sheetcam?.jobName).find(Boolean) || null
             const fromFile = titleFromFileName(jobName || records[0]?.name)
             setProjectName(fromFile || data.name || '', state)
+            if (context?.owner && !data.isDemo && current() && API_ROUTES.PROJECT(data.slug) === path) {
+                actions.setLocalProjectTitle?.(context.owner, data.slug, state.projectName)
+            }
         } else {
             if (data.name) setProjectName(data.name, state)
             setProjectFiles(data.files, path, state)
         }
+        // Un refus, une démo ou une réponse tardive ne doit pas consommer
+        // le dépôt en attente sous le dernier slug affiché.
+        return current() && !data.isDemo && API_ROUTES.PROJECT(data.slug) === path
     } catch (error) {
         if (!current()) return
         const onError = () => {
@@ -557,6 +587,8 @@ async function getProject(path, fetchOpts = {}) {
         // (no context) and turned the page into a 500.
         if (nuxtApp) nuxtApp.runWithContext(onError)
         else onError()
+    } finally {
+        context?.stop()
     }
 }
 // `state` is passed by getProject() after its await (see filesState()).
@@ -601,8 +633,8 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
     const priorityBySlug = sameProject
         ? ratioMapOf(state.projectFiles).priorityBySlug
         : snap?.priorityBySlug
-    // Only archive copies have initial selections in IndexedDB. A draft
-    // in the current tab takes precedence, including explicit zero counts.
+    // Archive copies and reopened .nestorcut projects have initial selections
+    // in IndexedDB. The current tab takes precedence, including zero counts.
     const defaults = !sameProject && !projectSnapshots.has(path) && localRecords
     const priorities = { ...priorityBySlug }
     if (defaults) for (const { slug, archiveSelection: selection } of defaults) {
@@ -624,6 +656,7 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
             ? { maxFillPriority: priorities[file.slug] } : {}),
     }))
     state.projectSlug = path ?? null
+    if (sameProject && localRecords) publishJobCounts(state, localRecords)
     if (!sameProject) {
         state.localImportError = ''
         state.localImportErrorParams = {}
@@ -632,6 +665,7 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
         // Reset the "already nested" marker so the Nest button reflects the
         // newly loaded project rather than the previous one.
         state.lastParams = ''
+        state.localSubmission = null
         // Constat 5 (revue lot V1, 02/11) : le refus de capacité (422) et
         // l'erreur de soumission appartiennent au projet SOUMIS. Sans cette
         // remise à zéro, le panneau à leviers de A s'affichait sur B, et son
@@ -879,6 +913,7 @@ async function importDxfReplacingJobFiche(file, slug, options = {}) {
     const state = filesState()
     const { importLocalFiles } = await import('./localImport')
     const { isLayerFile } = await import('./dxfLayerReview')
+    options.signal.throwIfAborted()
     // Explicit layer review imports an independent drawing. Never replace
     // a same-named SheetCam source with differently classified geometry.
     if (isLayerFile(file)) return importLocalFiles(file, slug, options)
@@ -890,92 +925,52 @@ async function importDxfReplacingJobFiche(file, slug, options = {}) {
     const [existing] = candidates
     const { getLocalFile } = await import('./localFilesStore')
     const previous = await getLocalFile(existing.slug)
+    options.signal.throwIfAborted()
+    if (previous?.projectSlug !== slug || previous.source !== 'job' || !nameEq(previous.name, file.name)) {
+        throw new Error('localImport.parseError')
+    }
     return importLocalFiles(file, slug, {
         ...options,
         ...(previous?.sheetcam && !options.sheetcam ? { sheetcam: previous.sheetcam } : {}),
         ...(previous?.sheetcamJobBytes && !options.sheetcamJobBytes
             ? { sheetcamJobBytes: new Uint8Array(previous.sheetcamJobBytes) }
             : {}),
-        replace: { slug: existing.slug, addedAt: previous?.addedAt },
+        replace: { slug: existing.slug, addedAt: previous.addedAt, storageRevision: previous.storageRevision },
     })
 }
 
 async function addFiles(files, slug) {
     const state = filesState()
+    if (state.projectSlug && state.projectSlug !== API_ROUTES.PROJECT(slug)) return
     if (serverProjectLocked(state, slug)) {
         state.localImportError = 'privacy.reimport'
         state.localImportErrorParams = {}
         return
     }
     if (state.projectLocal) {
-        // J-090 : import 100 % navigateur (parse wasm + IndexedDB) — aucun
-        // byte ne transite par le serveur.
-        state.localImportError = ''
-        state.localImportErrorParams = {}
-        state.localImportNotice = ''
-        state.localImportNoticeParams = {}
-        // Lot J4 — un `.job` SheetCam dans la dépose. Il passe AVANT tout :
-        // un `.job` porte déjà sa tôle, son espacement et ses quantités.
-        // Reconnu par SIGNATURE (piège #31) ; sans `.job` dans la dépose,
-        // `splitSheetCamDrop` rend `null` et rien ne change.
-        //
-        // Lot J8-c : la dépose peut porter PLUSIEURS `.job` — chacun est un
-        // job de découpe, aucun n'est ignoré (le second disparaissait en
-        // silence). Réglages pré-remplis : le DERNIER `.job` gagne (ordre du
-        // dépôt), les fiches et quantités s'accumulent.
-        {
-            const { splitSheetCamDrop, ambiguousJobDrawingNames } = await import('./sheetcamJobImport')
-            const drop = await splitSheetCamDrop(files)
-            if (drop) {
-                const wanted = new Map()
-                const { listLocalFiles } = await import('./localFilesStore')
-                const projectRecords = new Map((await listLocalFiles(slug)).map((r) => [r.slug, r]))
-                const ambiguous = drop.jobs.length > 1 ? ambiguousJobDrawingNames(drop.jobs) : new Set()
-                const drawings = drop.drawings.filter((file) => !ambiguous.has(String(file.name || '').trim().toLowerCase()))
-                for (const one of drop.jobs) {
-                    const w = await addSheetCamJobDrop(
-                        { ...one, drawings, ambiguous },
-                        slug,
-                        projectRecords,
-                    )
-                    for (const [k, v] of w || []) wanted.set(k, v)
-                }
-                const ambiguousNames = drop.drawings.filter((file) => !drawings.includes(file)).map((file) => file.name)
-                if (ambiguousNames.length) {
-                    const names = ambiguousNames.join(', ')
-                    if (state.localImportNotice) {
-                        state.localImportNoticeParams = { ...state.localImportNoticeParams, ambiguousNames: names }
-                    } else {
-                        state.localImportNotice = 'jobImport.ambiguousDrawings'
-                        state.localImportNoticeParams = { names }
-                    }
-                }
-                await getProject(API_ROUTES.PROJECT(slug))
-                // Les quantités du `.job`, une fois la liste rechargée.
-                if (wanted.size) {
-                    state.projectFiles.forEach((f, index) => {
-                        const n = wanted.get(f.slug)
-                        if (n != null) updateCount(n, index)
-                    })
-                }
-                return
-            }
-        }
-        // Lot E4-d : le dépôt est TOUJOURS l'import ordinaire — la fenêtre
-        // de choix et l'interrupteur ont disparu, l'échelle et l'éclatement
-        // vivent sur la fiche (E4-b/E4-c). Lot J6-bis : un DXF déposé pour
-        // un nom venu du binaire d'un `.job` remplace cette fiche en place.
+        const path = API_ROUTES.PROJECT(slug)
+        const owner = visibleOwner()
+        if (!owner) return
+        const visit = state.localDropVisit
+        const controller = new AbortController()
+        // Ne pas reprendre un dépôt après un aller-retour du projet ou du
+        // compte, même pendant le même tour de la boucle d'événements.
+        const current = () => state.projectLocal && state.projectSlug === path
+            && state.lastProjectRequest === path && state.localDropVisit === visit
+            && visibleOwner() === owner && !authStore.getters.logoutPending
+        if (!current()) return
+        const stop = watch(current, () => controller.abort(), { flush: 'sync' })
         try {
-            for (const file of files) {
-                await importDxfReplacingJobFiche(file, slug, { reviewLayers: true })
-            }
-        } catch (err) {
-            state.localImportError = err?.message || 'localImport.parseError'
-            // Lot 2a : les refus « trop lourd » portent leurs nombres
-            // (entités, budget) — le message les affiche.
-            state.localImportErrorParams = err?.params || {}
+            await addLocalFiles(files, slug, controller.signal, current)
+        } catch {
+            if (controller.signal.aborted) return
+            // Une lecture ou une écriture du lot a échoué. Ne pas traiter
+            // les octets restants comme un dépôt réussi.
+            state.localImportError = 'localImport.parseError'
+            state.localImportErrorParams = {}
+        } finally {
+            stop()
         }
-        await getProject(API_ROUTES.PROJECT(slug))
         return
     }
     // Lot J6 — un `.job` ne se traite que sur le chemin NAVIGATEUR : le
@@ -990,6 +985,116 @@ async function addFiles(files, slug) {
         }
     }
     await uploadToServer(files, slug)
+}
+
+// Un second GET du même projet peut publier les fiches avant ou après
+// le retour du GET d'origine. Attacher les quantités à cette publication,
+// sans garder les dessins ni écraser une saisie ou une version plus récente.
+const pendingJobCounts = new WeakMap()
+
+function stageJobCounts(state, wanted, records, before, current) {
+    let pending = pendingJobCounts.get(state)
+    if (!pending) {
+        const clear = () => {
+            stop()
+            if (pendingJobCounts.get(state) === pending) pendingJobCounts.delete(state)
+        }
+        const stop = watch(current, clear, { flush: 'sync' })
+        pending = { counts: new Map(), clear }
+        pendingJobCounts.set(state, pending)
+    }
+    for (const [slug, count] of wanted) {
+        pending.counts.set(slug, { count, before: before.get(slug) ?? 1, revision: records.get(slug)?.storageRevision })
+    }
+    return pending
+}
+
+function publishJobCounts(state, records) {
+    const pending = pendingJobCounts.get(state)
+    if (!pending) return
+    pending.clear()
+    records.forEach((record, index) => {
+        const change = pending.counts.get(record.slug)
+        const file = state.projectFiles[index]
+        if (change && change.revision === record.storageRevision && file?.slug === record.slug
+            && file.count === change.before) updateCount(change.count, index)
+    })
+}
+
+async function addLocalFiles(files, slug, signal, current) {
+    const state = filesState()
+    // J-090 : import 100 % navigateur (parse wasm + IndexedDB) — aucun
+    // byte ne transite par le serveur.
+    state.localImportError = ''
+    state.localImportErrorParams = {}
+    state.localImportNotice = ''
+    state.localImportNoticeParams = {}
+    // Lot J4 — un `.job` SheetCam dans la dépose. Il passe AVANT tout :
+    // un `.job` porte déjà sa tôle, son espacement et ses quantités.
+    // Reconnu par SIGNATURE (piège #31) ; sans `.job` dans la dépose,
+    // `splitSheetCamDrop` rend `null` et rien ne change.
+    //
+    // Lot J8-c : la dépose peut porter PLUSIEURS `.job` — chacun est un
+    // job de découpe, aucun n'est ignoré (le second disparaissait en
+    // silence). Réglages pré-remplis : le DERNIER `.job` gagne (ordre du
+    // dépôt), les fiches et quantités s'accumulent.
+    {
+        const before = new Map(state.projectFiles.map(f => [f.slug, f.count]))
+        const { splitSheetCamDrop, ambiguousJobDrawingNames } = await import('./sheetcamJobImport')
+        signal.throwIfAborted()
+        const drop = await splitSheetCamDrop(files, signal)
+        signal.throwIfAborted()
+        if (drop) {
+            const wanted = new Map()
+            const { listLocalFiles } = await import('./localFilesStore')
+            const projectRecords = new Map((await listLocalFiles(slug)).map((r) => [r.slug, r]))
+            signal.throwIfAborted()
+            const ambiguous = drop.jobs.length > 1 ? ambiguousJobDrawingNames(drop.jobs) : new Set()
+            const drawings = drop.drawings.filter((file) => !ambiguous.has(String(file.name || '').trim().toLowerCase()))
+            for (const one of drop.jobs) {
+                const w = await addSheetCamJobDrop(
+                    { ...one, drawings, ambiguous },
+                    slug,
+                    projectRecords, signal,
+                )
+                signal.throwIfAborted()
+                for (const [k, v] of w || []) wanted.set(k, v)
+            }
+            const ambiguousNames = drop.drawings.filter((file) => !drawings.includes(file)).map((file) => file.name)
+            if (ambiguousNames.length) {
+                const names = ambiguousNames.join(', ')
+                if (state.localImportNotice) {
+                    state.localImportNoticeParams = { ...state.localImportNoticeParams, ambiguousNames: names }
+                } else {
+                    state.localImportNotice = 'jobImport.ambiguousDrawings'
+                    state.localImportNoticeParams = { names }
+                }
+            }
+            const pending = wanted.size ? stageJobCounts(state, wanted, projectRecords, before, current) : null
+            const revision = state.projectReadRevision + 1
+            await getProject(API_ROUTES.PROJECT(slug))
+            // Si la lecture a échoué sans successeur, ne rien reporter.
+            if (state.projectReadRevision === revision) pending?.clear()
+            return
+        }
+    }
+    // Lot E4-d : le dépôt est TOUJOURS l'import ordinaire — la fenêtre
+    // de choix et l'interrupteur ont disparu, l'échelle et l'éclatement
+    // vivent sur la fiche (E4-b/E4-c). Lot J6-bis : un DXF déposé pour
+    // un nom venu du binaire d'un `.job` remplace cette fiche en place.
+    try {
+        for (const file of files) {
+            await importDxfReplacingJobFiche(file, slug, { reviewLayers: true, signal })
+            signal.throwIfAborted()
+        }
+    } catch (err) {
+        signal.throwIfAborted()
+        state.localImportError = err?.message || 'localImport.parseError'
+        // Lot 2a : les refus « trop lourd » portent leurs nombres
+        // (entités, budget) — le message les affiche.
+        state.localImportErrorParams = err?.params || {}
+    }
+    await getProject(API_ROUTES.PROJECT(slug))
 }
 
 /**
@@ -1076,7 +1181,7 @@ async function uploadToServer(files, slug) {
  * Les réglages restent MODIFIABLES : on pré-remplit, on n'impose pas
  * (consigne §5 point 2).
  */
-async function addSheetCamJobDrop(drop, slug, projectRecords) {
+async function addSheetCamJobDrop(drop, slug, projectRecords, signal) {
     const state = filesState()
     const { readSheetCamJob, importLocalFiles, importLocalBytes } = await import('./localImport')
     const {
@@ -1084,6 +1189,7 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
     } = await import('./sheetcamJobImport')
     const { drawingCanonicalDxf } = await import('~~/shared/sheetcamJobDxf.js')
 
+    signal.throwIfAborted()
     let read
     try {
         read = readSheetCamJob(drop.jobBytes)
@@ -1121,6 +1227,7 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
 
     // 2. La source de géométrie de chaque dessin (lot J6).
     const { getLocalFile, saveLocalFile } = await import('./localFilesStore')
+    signal.throwIfAborted()
     const sources = resolveJobDrawingSources(
         read, drop.drawings, [...projectRecords.values()], drop.jobBytes, drop.ambiguous,
     )
@@ -1153,11 +1260,13 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
         try {
             const records = await importLocalFiles(file, slug, {
                 sheetcam: cutSettingsFor(drawing, { jobName, kerfWidth: read.kerfWidth }),
-                sheetcamJobBytes: drop.jobBytes,
-                ...(existing ? { replace: { slug: existing.slug, addedAt: existing.addedAt } } : {}),
+                sheetcamJobBytes: drop.jobBytes, signal,
+                ...(existing ? { replace: { slug: existing.slug, addedAt: existing.addedAt, storageRevision: existing.storageRevision } } : {}),
             })
+            signal.throwIfAborted()
             if (records?.length) remember(drawing, records)
         } catch (err) {
+            signal.throwIfAborted()
             state.localImportError = err?.message || 'localImport.parseError'
             state.localImportErrorParams = err?.params || {}
         }
@@ -1171,16 +1280,23 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
     const fromJob = [...sources.fromJob]
     for (const { drawing, slug: fileSlug } of sources.reusable) {
         const record = await getLocalFile(fileSlug)
+        signal.throwIfAborted()
         if (!record) {
             const block = sources.blockByRank?.[drawing.originalRank] ?? sources.blockByName.get(drawing.name)
             if (block && !block.error) fromJob.push({ drawing, block })
             else refused.push({ drawing, code: 'sheetcamJobDrawing.linkUnknown', params: {} })
             continue
         }
-        record.sheetcam = cutSettingsFor(drawing, { jobName, kerfWidth: read.kerfWidth })
-        record.sheetcamJobBytes = drop.jobBytes.slice().buffer
-        await saveLocalFile(record)
-        remember(drawing, [record])
+        if (record.projectSlug !== slug || record.storageRevision !== projectRecords.get(fileSlug)?.storageRevision) {
+            throw new Error('localImport.parseError')
+        }
+        const saved = await saveLocalFile({
+            ...record,
+            sheetcam: cutSettingsFor(drawing, { jobName, kerfWidth: read.kerfWidth }),
+            sheetcamJobBytes: drop.jobBytes.slice().buffer,
+        }, { signal, replace: record })
+        signal.throwIfAborted()
+        remember(drawing, [saved])
     }
 
     // c) le bloc binaire : DXF canonique LINE/ARC PUIS IMPORT ORDINAIRE —
@@ -1195,14 +1311,16 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
             }
             records = await importLocalBytes(dxf, labelOf(drawing), slug, {
                 sheetcam: cutSettingsFor(drawing, { jobName, kerfWidth: read.kerfWidth }),
-                sheetcamJobBytes: drop.jobBytes,
+                sheetcamJobBytes: drop.jobBytes, signal,
                 sheetcamSource: 'job',
             })
         } catch (err) {
+            signal.throwIfAborted()
             state.localImportError = err?.message || 'localImport.parseError'
             state.localImportErrorParams = err?.params || {}
             continue
         }
+        signal.throwIfAborted()
         if (records?.length) remember(drawing, records)
     }
 
@@ -1226,6 +1344,7 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
             import('./localImport'),
             import('~~/shared/sheetcamJob.js'),
         ])
+        signal.throwIfAborted()
         const blocks = blocksOf(read.job.binary) || []
         for (const [rankKey, records] of importedByRank) {
             // `rankKey` : le rang d'originale (entier, lot J9) ou le nom
@@ -1271,7 +1390,9 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
                     // L'aperçu d'origine reste : une amorce ratée ne
                     // doit jamais casser la fiche.
                 }
-                await saveLocalFile(record)
+                const saved = await saveLocalFile(record, { signal, replace: record })
+                signal.throwIfAborted()
+                projectRecords.set(saved.slug, saved)
             }
         }
     }
@@ -1287,6 +1408,7 @@ async function addSheetCamJobDrop(drop, slug, projectRecords) {
     // en silence. (Les 50 `.job` du poste la portent à ZÉRO : ce message
     // ne s'affiche que pour un fichier qui l'exerce VRAIMENT.)
     const { jobKeepoutCorners } = await import('~~/shared/sheetcamJob.js')
+    signal.throwIfAborted()
     const keepout = jobKeepoutCorners(read.job)
     if (keepout.length) {
         state.localImportNotice = 'jobImport.keepoutDeclared'
@@ -1666,6 +1788,8 @@ async function nest(slug, trialFormat = null) {
     // pendant la latence du POST passait le compteur de concurrence serveur
     // et pouvait doubler la charge de quota.
     if (state.nestBusy) return
+    // Le même chemin (notamment la démo) peut rester ouvert sous un autre compte.
+    const context = beginRestoreContext()
     state.nestBusy = true
     state.nestRearmed = false
     // Course (constat 5 + reliquats de la revue adverse) : tout ce que nest()
@@ -1675,7 +1799,7 @@ async function nest(slug, trialFormat = null) {
     // complet (cf. AGENTS #63), pas le slug nu. Sinon la réponse tardive de
     // A abîmerait B : erreur rouge, bouton Nest grisé (lastParams prend le
     // corps de B), fenêtre de résultat de A.
-    const stillOnSubmittedProject = () => state.projectSlug === API_ROUTES.PROJECT(slug)
+    const stillOnSubmittedProject = () => context.isCurrent() && state.projectSlug === API_ROUTES.PROJECT(slug)
     const refuseSubmission = (key) => {
         state.nestError = key
         state.nestRefusals += 1
@@ -1695,24 +1819,33 @@ async function nest(slug, trialFormat = null) {
             // Conserver le JSON exact du clic, y compris si l'utilisateur
             // change la rotation d'une fiche pendant la requête.
             submittedBody = trialFormat ? formatRequest(state.requestBody, trialFormat) : state.requestBody
+            const refreshQuota = captureQuotaRefresh()
             const data = await $fetch(API_ROUTES.NEST(slug), {
                 method: 'POST',
                 headers: {
+                    ...context.request.headers,
                     'Content-Type': 'application/json'
                 },
                 body: submittedBody
             })
+            if (!context.isCurrent()) return
+            refreshQuota()
             if (trialFormat) {
                 // A comparison never changes the project's sheets or last ordinary request.
-                // The job already exists. A failed quota refresh must not cause another POST.
-                await Promise.allSettled([authStore.actions.setUser(), getProjects()])
+                const [list] = await Promise.allSettled([getProjects(context)])
+                if (!context.isCurrent() || list.value === false) return
                 return data.slug
             }
-            if (stillOnSubmittedProject()) setModalNestData(data)
-            // Refresh the cached user so the free-quota banner reflects the
-            // operation that was just consumed.
-            await authStore.actions.setUser()
+            if (stillOnSubmittedProject()) {
+                // Le calcul peut finir avant la relecture des projets. Garder le
+                // corps du clic pour cette tentative, sans avancer lastParams.
+                state.localSubmission = state.projectLocal && context.owner && data?.slug
+                    ? { slug: data.slug, owner: context.owner, body: submittedBody }
+                    : null
+                setModalNestData(data)
+            }
         } catch (error) {
+            if (!context.isCurrent()) return
             if (error?.data?.statusMessage === 'capacity_exceeded') {
                 // Z1 (vérif 2026-09-05) : refus 422 du pré-contrôle de
                 // capacité (SANS quota consommé) — le bandeau à leviers de
@@ -1801,12 +1934,13 @@ async function nest(slug, trialFormat = null) {
             return
         }
 
-        await Promise.all([getProjects()])
+        if (await getProjects(context) === false) return
 
         if (stillOnSubmittedProject() && !state.nestRearmed) state.lastParams = submittedBody
     } catch (err) {
         console.error('Nest operation failed:', err)
     } finally {
+        context.stop()
         state.nestBusy = false
     }
 }
@@ -1892,6 +2026,11 @@ export const filesStore = readonly({
             state.filesStatusDone.reduce((acc, curr) => acc + (curr.ratio != null ? 0 : curr.count), 0)
         ),
         isNewParams: getter((state) => state.requestBody !== state.lastParams),
+        localSubmission: getter((state) => {
+            const sent = state.localSubmission
+            if (!sent || sent.owner !== visibleOwner()) return null
+            return { slug: sent.slug, matches: sent.body === state.requestBody }
+        }),
         // Corps JSON de la prochaine demande de nesting (lu par les tests).
         requestBody: getter((state) => state.requestBody),
         shapeRevision: getter((state) => state.shapeRevision),

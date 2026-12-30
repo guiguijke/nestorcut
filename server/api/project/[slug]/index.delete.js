@@ -1,7 +1,9 @@
 import { DOMAINS } from "~~/server/core/domains";
 import { deleteProjectCascade } from "~~/server/features/project/delete";
+import { assertExpectedProjectOwner } from "~~/server/utils/projectOwner";
 
 export default defineEventHandler(async (event) => {
+  assertExpectedProjectOwner(event);
   const userId = event.context?.auth?.userId;
 
   if (!userId) {

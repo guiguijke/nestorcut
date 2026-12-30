@@ -254,7 +254,7 @@ export function cutOrder(items) {
  * Rend `[{ sheet, placements, order, bytes }]` — `bytes` étant le fichier
  * écrit par le lot J1, chemins masqués.
  */
-export function nestedJobsPerSheet(job, { sheets, centres, rings, maskPaths = true } = {}) {
+export function nestedJobsPerSheet(job, { sheets, sheetSizes, centres, rings, maskPaths = true } = {}) {
     if (!Array.isArray(sheets) || sheets.length === 0) {
         throw new SheetCamJobError('sheetcamNest.noSheets')
     }
@@ -300,7 +300,7 @@ export function nestedJobsPerSheet(job, { sheets, centres, rings, maskPaths = tr
             // 1 ici) et non celui de la section écrite (0 à 4) — la confusion
             // a fait produire des paires de nichage fausses au lot J4-bis.
             ranks,
-            bytes: writeNestedSheetCamJob(job, { placements, order, maskPaths }),
+            bytes: writeNestedSheetCamJob(job, { placements, order, maskPaths, sheetSize: sheetSizes?.[sheetIndex] }),
         }
     })
 }

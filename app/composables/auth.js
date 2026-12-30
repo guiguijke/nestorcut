@@ -2,7 +2,7 @@ import { customRef, reactive, readonly, unref } from 'vue'
 import { selectReportAccount } from '~/composables/reportTemplate'
 import { clearBranding } from '~/utils/reportBranding'
 
-const emptyState = () => ({ userIsSet: false, user: {} })
+const emptyState = () => ({ userIsSet: false, user: {}, revision: 0, ended: false, logoutSignal: 0, logoutPending: false })
 
 // Client: one tab = one user, a module-level singleton is fine — and it
 // must stay empty until the client middleware runs setUser(), which
@@ -47,6 +47,8 @@ async function setUser() {
     // Resolve the request's state BEFORE the first await: on the server the
     // Nuxt context is only guaranteed synchronously here.
     const state = authState()
+    if (state.ended) return
+    const revision = state.revision
     try {
         // Stable key: Nuxt deduplicates concurrent calls to the same key and
         // shares the cached payload across the middleware + pages that call
@@ -62,6 +64,7 @@ async function setUser() {
         // the dedup/cache behaviour of the old useFetch({ key }).
         const $apiFetch = useApiFetch()
         const { data } = await useAsyncData('user', () => $apiFetch(API_ROUTES.USER))
+        if (state.revision !== revision) return
         const userData = unref(data)
         if (userData && Boolean(userData.id)) {
             state.user = userData
@@ -71,6 +74,7 @@ async function setUser() {
             state.userIsSet = false
         }
     } catch (error) {
+        if (state.revision !== revision) return
         console.error('Failed to set user:', error)
         state.user = {}
         state.userIsSet = false
@@ -90,35 +94,67 @@ function applyUser(userData) {
     return true
 }
 
+function clearUser(state) {
+    state.revision++
+    state.user = {}
+    state.userIsSet = false
+    clearNuxtData('user')
+}
+
+// Une page révoquée attend sa navigation complète. Aucun POST depuis cet onglet.
+function expireSession() {
+    const state = authState()
+    state.ended = true
+    clearUser(state)
+}
+
 async function logout() {
     const state = authState()
+    if (state.ended) return false
+    const owner = state.user?.id
+    const started = Date.now()
     // Effacer la copie privée des onglets avant l'appel réseau, même hors ligne.
     selectReportAccount(null)
     clearBranding()
+    // Garder le délai actif jusqu’à la lecture complète de la réponse,
+    // même si le serveur a déjà envoyé les en-têtes.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10_000)
+    // Interrompre les dépôts avant le nettoyage du navigateur par la réponse.
+    state.logoutPending = true
     try {
         await $fetch('/api/auth/logout', {
             method: 'POST',
-            credentials: 'include'
+            credentials: 'include',
+            signal: controller.signal,
+            retry: 0,
         })
-        state.user = {}
-        state.userIsSet = false
-        // Invalidate the cached user payload so the next setUser() actually
-        // refetches instead of returning the pre-logout data (which would
-        // keep the user "logged in" on the client).
-        clearNuxtData('user')
+        if (state.ended || state.user?.id !== owner) return false
+        clearUser(state)
+        state.logoutSignal = started
+        return true
     } catch (err) {
         console.error('Logout failed:', err)
+        // Une réponse perdue ne permet pas de conclure sur l’état de la session.
+        if (!state.ended && state.user?.id === owner) state.logoutSignal = -started
+        return false
+    } finally {
+        clearTimeout(timer)
+        state.logoutPending = false
     }
 }
 
 export const authStore = readonly({
     getters: {
         user: stateGetter('user'),
+        logoutSignal: stateGetter('logoutSignal'),
+        logoutPending: stateGetter('logoutPending'),
         userIsSet: stateGetter('userIsSet')
     },
     actions: {
         setUser,
         applyUser,
+        expireSession,
         logout
     }
 })

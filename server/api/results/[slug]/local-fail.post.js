@@ -1,12 +1,13 @@
 import { defineEventHandler } from 'h3'
 import { computePolicy } from '~~/app/utils/computePolicy'
 import { connectDB } from '~~/server/db/mongo'
+import { closeLocalJob } from '~~/server/utils/localQuotaRefund'
 
 // Codes d'échec local connus (côté navigateur : localJobPrivate, localPool,
 // localSolverRegistry) — seule liste autorisée à entrer dans `error`/`detail`.
 const LOCAL_FAIL_CODES = new Set([
     'memory_cap', 'entity_limit', 'geometry_missing', 'local_geometry_missing', 'sheet_shape_missing',
-    'sheet_shape_unreadable',
+    'sheet_shape_unreadable', 'local_storage_failed',
     'all_alternatives_invalid', 'capacity_exceeded', 'item_geometry',
     'item_unplaceable', 'cut_geometry_unverified',
     'part_too_large', 'spacing_too_large', 'strip_height', 'crash', 'payload_build',
@@ -40,7 +41,9 @@ export default defineEventHandler(async (event) => {
 
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
-    const job = await db.collection('nesting_jobs').findOne({ slug })
+    const job = await db.collection('nesting_jobs').findOne({
+        slug, ownerId: userId, status: { $ne: 'reserving_local' },
+    })
     // Owner-only, demo included (same rule as local-result): refunding or
     // failing someone else's job is never allowed.
     if (!job || job.ownerId !== userId) {
@@ -93,48 +96,23 @@ export default defineEventHandler(async (event) => {
         }
         : undefined
 
-    // Transition ATOMIQUE d'abord (même verrou que expireStaleTakenAwaitingLocal) :
-    // filtre sur le statut `awaiting_local`. Un sweeper ou un local-result
-    // concurrent qui a déjà basculé le job (done/cancelled/error) fait
-    // échouer ce match → 409, aucun remboursement, aucun écrasement d'un job
-    // `done`. `charge.refunded` n'est pas dans le filtre : tout chemin qui le
-    // pose fait aussi sortir le job de `awaiting_local`. Le remboursement
-    // n'a lieu que si CETTE transition a matché exactement 1 document.
-    const alreadyRefunded = Boolean(job.charge?.refunded)
-    const res = await db.collection('nesting_jobs').updateOne(
-        { slug, ownerId: userId, status: 'awaiting_local' },
-        {
-            $set: {
-                status: 'error',
-                placed: 0,
-                information: message,
-                error: errorText,
-                errorCode,
-                finishedAt: new Date(),
-                update_ts: new Date(),
-                ...(unfit ? { unfit } : {}),
-                ...(geom ? { itemGeometry: geom } : {}),
-                ...(alreadyRefunded ? {} : { 'charge.refunded': true }),
-            },
-            $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
-        }
-    )
-    if (res?.matchedCount !== 1) {
+    const closed = await closeLocalJob(db, job, {
+        $set: {
+            status: 'error',
+            placed: 0,
+            information: message,
+            error: errorText,
+            errorCode,
+            finishedAt: new Date(),
+            update_ts: new Date(),
+            ...(unfit ? { unfit } : {}),
+            ...(geom ? { itemGeometry: geom } : {}),
+        },
+        $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
+    })
+    if (!closed) {
         throw createError({ statusCode: 409, statusMessage: 'Job is not awaiting local compute' })
     }
 
-    // Inline refund — mirror of worker_common/refund.py (kept as reference).
-    const chargeType = job.charge?.type
-    if (!alreadyRefunded && chargeType === 'free') {
-        await db.collection('users').updateOne(
-            { id: job.ownerId, freeNestingUsed: { $gt: 0 } },
-            { $inc: { freeNestingUsed: -1 } }
-        )
-    } else if (!alreadyRefunded && chargeType === 'demo' && !job.charge?.skippedQuota) {
-        await db.collection('users').updateOne(
-            { id: job.ownerId, demoNestingUsed: { $gt: 0 } },
-            { $inc: { demoNestingUsed: -1 } }
-        )
-    }
     return { ok: true }
 })

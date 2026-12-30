@@ -65,7 +65,7 @@
                         </button>
                     </article>
                 </div>
-                <p class="note">{{ t('sheetCompare.method') }}</p>
+                <p class="note">{{ method }}</p>
                 <div class="actions" v-if="!running">
                     <button type="button" data-testid="sheet-comparison-print" @click="printQuote">
                         {{ t('sheetCompare.print') }}
@@ -76,7 +76,7 @@
                 </div>
             </section>
         </div>
-        <Teleport v-if="printing && report" to="body">
+        <Teleport v-if="printTarget && report" :to="printTarget">
             <section id="sheet-comparison-print">
                 <h1>NestorCut · {{ t('sheetCompare.title') }}</h1>
                 <p>{{ material }} · {{ labels.load }} {{ money(report.load) }}</p>
@@ -93,7 +93,7 @@
                         </tr>
                     </tbody>
                 </table>
-                <p>{{ t('sheetCompare.method') }}</p>
+                <p>{{ method }}</p>
             </section>
         </Teleport>
     </details>
@@ -123,7 +123,7 @@ const material = ref('')
 const loading = ref('')
 const choices = ref([])
 const submitted = ref('')
-const printing = ref(false)
+const printTarget = ref(null)
 
 function initialize(event) {
     if (!event.target.open || choices.value.length) return
@@ -165,41 +165,55 @@ const report = computed(() => {
 const currency = computed(() => new Intl.NumberFormat(intlTag(locale.value), { style: 'currency', currency: 'EUR' }))
 const money = cents => cents == null ? '—' : currency.value.format(cents / 100)
 const number = value => Number.isFinite(value) ? fmtNumber(value, 0) : '—'
+const method = computed(() => t('sheetCompare.method') + ' ' + t('sheetCompare.timing'))
 const basis = computed(() => {
-    const { finished, ranked, money: priced, saving, savingPct } = report.value
+    const { finished, differentBudgets, ranked, money: priced, saving, savingPct } = report.value
     if (!finished) return t('sheetCompare.unfinished')
+    if (differentBudgets) return t('sheetCompare.differentBudgets')
     if (!ranked) return t('sheetCompare.notRanked')
     if (!priced) return t('sheetCompare.byArea')
     return saving > 0
         ? t('sheetCompare.saving', { amount: money(saving), percent: fmtPercent(savingPct) })
         : t('sheetCompare.tie')
 })
+
+function cardStatus({ result, complete, winner }) {
+    if (!result) return t('sheetCompare.skipped')
+    if (complete) return winner ? t('sheetCompare.best') : t('sheetCompare.complete')
+    if (result.reason === 'search') return t('sheetCompare.noSolution')
+    if (result.reason === 'geometry') return t('sheetCompare.geometry') + ' ' + result.error
+    if (result.reason === 'interrupted') return [t('sheetCompare.interrupted'), result.error].filter(Boolean).join(' ')
+    return result.error || t('sheetCompare.incomplete')
+}
+
 const cards = computed(() => report.value.rows.map(row => {
     const { index, result, complete, winner } = row
     const length = mm => fmtLengthValue(mm, props.unit, 6, locale.value)
     const name = length(row.width) + ' × ' + length(row.height) + ' ' + unitLabel(props.unit)
-    const state = !result ? t('sheetCompare.skipped')
-        : !complete ? result.error || t('sheetCompare.incomplete')
-        : winner ? t('sheetCompare.best') : ''
+    const state = cardStatus(row)
     const metrics = [
+        [t('sheetCompare.option'), number(result?.option + 1)],
         [t('report.placement.placed'), number(result?.placed)],
         [t('live.sheets'), number(result?.sheets)],
         [t('result.densityFull'), Number.isFinite(result?.density) ? fmtPercent(result.density) : '—'],
+        [t('sheetCompare.budget'), number(result?.budgetSec)],
+        [t('sheetCompare.elapsed'), Number.isFinite(result?.elapsedMs) ? fmtNumber(result.elapsedMs / 1000, 3) : '—'],
         [t('sheetCompare.area'), complete ? fmtArea(row.area, props.unit, locale.value) : '—'],
         [labels.value.price, money(row.price)],
         [labels.value.stock, number(row.stock)],
         [t('sheetCompare.purchase'), number(row.extra) + ' · ' + money(row.purchase)],
         [t('sheetCompare.material'), money(row.material)],
         [t('sheetCompare.handling'), money(row.handling)],
+        [t('sheetCompare.difference'), money(row.difference)],
         [t('report.total'), money(row.total)],
     ]
     return { index, name, state, winner, metrics, slug: result?.slug }
 }))
 
 async function printQuote() {
-    printing.value = true
+    printTarget.value = document.body
     await nextTick()
-    try { window.print() } finally { printing.value = false }
+    try { window.print() } finally { printTarget.value = null }
 }
 
 function download() {
@@ -210,12 +224,15 @@ function download() {
         t('sheetCompare.area') + ' (m²)', labels.value.price, labels.value.stock, labels.value.load,
         t('report.supply.new'), t('sheetCompare.purchase') + ' (€)', t('sheetCompare.material') + ' (€)',
         t('sheetCompare.handling') + ' (€)', t('report.total') + ' (€)', t('sheetCompare.title'),
+        t('sheetCompare.option'), t('sheetCompare.difference') + ' (€)', t('sheetCompare.budget'), t('sheetCompare.elapsed'),
     ]
     const rows = report.value.rows.map((r, i) => [
         material.value, cards.value[i].name, cards.value[i].state || t('sheetCompare.complete'),
         r.result?.placed, r.result?.sheets, r.result?.density,
         r.complete ? Number((r.area / 1e6).toFixed(8)) : '', price(r.price), r.stock, price(report.value.load),
         r.extra, price(r.purchase), price(r.material), price(r.handling), price(r.total), basis.value,
+        r.result?.option == null ? '' : r.result.option + 1, price(r.difference), r.result?.budgetSec,
+        r.result?.elapsedMs == null ? '' : (r.result.elapsedMs / 1000).toFixed(3),
     ])
     const blob = new Blob([sheetQuoteCsv(headers, rows)], { type: 'text/csv;charset=utf-8' })
     const link = document.createElement('a')

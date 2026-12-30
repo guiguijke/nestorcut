@@ -25,6 +25,8 @@
  *
  * Jamais appelé côté serveur (SSR) : aucun accès IndexedDB au top level.
  */
+import { projectDb } from '../utils/projectDb.js'
+
 const DB_NAME = 'nestorcut-sheets'
 const DB_VERSION = 1
 const STORE = 'sheets'
@@ -32,40 +34,7 @@ export const MAX_RECENT_SHEETS = 12
 
 const hasDrawn = (rec) => Array.isArray(rec?.drawn) && rec.drawn.length > 0
 
-let dbPromise = null
-
-function openDb() {
-    if (typeof indexedDB === 'undefined') return Promise.reject(new Error('indexeddb_unavailable'))
-    dbPromise = dbPromise || new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, DB_VERSION)
-        req.onupgradeneeded = () => {
-            const db = req.result
-            if (!db.objectStoreNames.contains(STORE)) {
-                db.createObjectStore(STORE, { keyPath: 'slug' })
-                    .createIndex('projectSlug', 'projectSlug', { unique: false })
-            }
-        }
-        req.onsuccess = () => {
-            const db = req.result
-            db.onversionchange = () => {
-                db.close()
-                dbPromise = null
-            }
-            // Connexion fermée par le navigateur (stockage purgé, profil fermé) :
-            // sans ceci la connexion gardée en cache échouait jusqu'au rechargement.
-            db.onclose = () => {
-                dbPromise = null
-            }
-            resolve(db)
-        }
-        req.onerror = () => reject(req.error)
-        req.onblocked = () => reject(new Error('indexeddb_blocked'))
-    })
-    // Un échec (navigation privée, quota, blocage) ne doit pas être caché
-    // pour toujours : remettre à null permet de retenter au prochain appel.
-    dbPromise.catch(() => { dbPromise = null })
-    return dbPromise
-}
+const openDb = projectDb(DB_NAME, DB_VERSION, [STORE])
 
 function tx(db, mode) {
     return db.transaction(STORE, mode).objectStore(STORE)
@@ -79,6 +48,17 @@ function request(makeRequest) {
     })
 }
 
+// Une requête réussie peut encore être annulée, notamment faute d'espace.
+// Attendre la validation avant de publier la référence ou d'élaguer les copies.
+function write(db, change) {
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction(STORE, 'readwrite')
+        const operation = change(transaction.objectStore(STORE))
+        transaction.oncomplete = () => resolve()
+        transaction.onabort = () => reject(transaction.error || operation.error || new Error('indexeddb_aborted'))
+    })
+}
+
 function compareStamp(a, b) {
     if (typeof a === 'number' && typeof b === 'number') return a - b
     return String(a ?? '').localeCompare(String(b ?? ''))
@@ -86,7 +66,7 @@ function compareStamp(a, b) {
 
 export async function saveSheet(record) {
     const db = await openDb()
-    await request(() => tx(db, 'readwrite').put(record))
+    await write(db, store => store.put(record))
 }
 
 export async function getSheet(slug) {
@@ -104,7 +84,7 @@ export async function listProjectSheets(projectSlug) {
 
 export async function deleteSheet(slug) {
     const db = await openDb()
-    await request(() => tx(db, 'readwrite').delete(slug))
+    await write(db, store => store.delete(slug))
 }
 
 /** Supprime les tôles du projet (jamais la bibliothèque). Au mieux, comme purgeProjectFiles. */
@@ -112,11 +92,7 @@ export async function deleteProjectSheets(projectSlug) {
     if (projectSlug == null) return
     const db = await openDb()
     const all = await listProjectSheets(projectSlug)
-    await Promise.all(all.map((rec) => new Promise((resolve) => {
-        const r = tx(db, 'readwrite').delete(rec.slug)
-        r.onsuccess = () => resolve()
-        r.onerror = () => resolve()
-    })))
+    await Promise.all(all.map(rec => write(db, store => store.delete(rec.slug)).catch(() => {})))
 }
 
 async function allRecents() {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import standardSlugify from "standard-slugify";
 
 import { connectDB } from "~~/server/db/mongo";
@@ -131,7 +132,7 @@ export async function listProjects(domain, userId) {
 
   const queueList = await db
     .collection(domain.jobsCollection)
-    .find({ ownerId: userId })
+    .find({ ownerId: userId, status: { $ne: 'reserving_local' } })
     .sort({ createdAt: -1 })
     .project({ [domain.projectSlugField]: 1 })
     .toArray();
@@ -356,14 +357,16 @@ const FILE_MAPPERS = {
  */
 export async function listJobs(domain, userId, projectSlug) {
   const db = await connectDB();
-  return db
+  const jobs = await db
     .collection(domain.jobsCollection)
     .find({
       ownerId: userId,
+      status: { $ne: 'reserving_local' },
       ...(projectSlug && { [domain.projectSlugField]: projectSlug }),
     })
     .sort({ createdAt: -1 })
     .toArray();
+  return jobs.map(({ localSessionRef, ...job }) => job);
 }
 
 /**
@@ -404,22 +407,12 @@ export async function enqueueNestingJob(
   domain,
   { userId, projectSlug, fileMetadata, params, extraFields = {}, charge = null, skipVaultGate = false, initialStatus = "pending", localConfig = null }
 ) {
-  const db = await connectDB();
-
-  // Consumes a unit only once the request is fully validated. The charge is
-  // stored on the job so the worker can refund it if the nesting fails.
-  const finalCharge = charge ?? (await assertCanNest(userId));
-
-  // R-1 (audit 2026-08-31 §R-1) : les échecs APRÈS la charge mais AVANT
-  // l'insertion (vault_locked, Mongo indisponible) brûlaient une unité
-  // sans qu'aucun job n'existe — le refund worker ne peut pas les voir.
-  // Refund puis relance de l'erreur ; le drapeau sur l'objet charge rend
-  // le refund idempotent vis-à-vis du catch de la route appelante.
-  // Généré une seule fois : la réponse doit désigner le job réellement
-  // inséré (un second buildJobSlug tirait un autre suffixe aléatoire).
-  const jobSlug = buildJobSlug(domain, fileMetadata);
-
+  let finalCharge = charge;
+  let attempt;
   try {
+    const db = await connectDB();
+    finalCharge ??= await assertCanNest(userId);
+    const jobSlug = buildJobSlug(domain, fileMetadata);
     // Encrypted vaults must be unlocked before a job can be enqueued — the
     // workers need an active session to read the source files. Also refreshes
     // the sliding TTL so the session outlives the job. Demo jobs skip this:
@@ -428,26 +421,40 @@ export async function enqueueNestingJob(
       await requireFileAccess(userId);
     }
 
-    await db.collection(domain.jobsCollection).insertOne({
+    const jobs = db.collection(domain.jobsCollection);
+    // Un débit local Free n'est publié qu'après le classement N-14.
+    // refundPending protège aussi le provisoire d'une suppression de projet.
+    const provisional = finalCharge.reservation ? { provisional: true } : {};
+    const job = {
       slug: jobSlug,
       [domain.projectSlugField]: projectSlug,
       files: fileMetadata,
       params: params,
-      status: initialStatus,
+      status: finalCharge.reservation ? "reserving_local" : initialStatus,
       // J-090 : profil compute imposé serveur pour un job 100 % navigateur
       // (null pour les jobs classiques — champ absent de la projection).
       ...(localConfig ? { localConfig } : {}),
       ...extraFields,
+      enqueueToken: finalCharge.reservation ?? extraFields.enqueueToken ?? randomUUID(),
       createdAt: new Date(),
       ownerId: userId,
-      charge: finalCharge,
-    });
+      charge: finalCharge.reservation ? { ...finalCharge, refundPending: true } : finalCharge,
+    };
+    attempt = { jobs, enqueueToken: job.enqueueToken, provisional };
+    await jobs.insertOne(job);
+    return { slug: jobSlug, ...provisional };
   } catch (error) {
-    await refundNestCharge(userId, finalCharge).catch(() => {});
+    if (attempt) {
+      // Une perte de réponse peut suivre une écriture réussie. Reprendre le
+      // même job (y compris le contrôle N-14) sans le réinsérer. Une panne
+      // de relecture laisse l'issue inconnue et interdit de recréditer.
+      const stored = await attempt.jobs.findOne(
+        { ownerId: userId, enqueueToken: attempt.enqueueToken },
+        { projection: { slug: 1 } },
+      );
+      if (stored) return { slug: stored.slug, ...attempt.provisional };
+    }
+    if (finalCharge) await refundNestCharge(userId, finalCharge, { beforeInsert: !attempt }).catch(() => {});
     throw error;
   }
-
-  return {
-    slug: jobSlug,
-  };
 }

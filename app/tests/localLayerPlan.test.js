@@ -109,3 +109,17 @@ it('éclate le bloc en laissant son trait à la bonne pièce', async () => {
     expect(entities(marked.layerPlan.marks)[0].pts).toEqual([20, 15, 80, 15])
     expect(children.find(child => child !== marked).layerPlan.marks).toBeNull()
 })
+
+it('ferme uniquement la demande de calques du dépôt annulé', async () => {
+    const abort = new AbortController()
+    const first = importLocalFiles({ ...drawing(line), name: 'one.dxf' }, 'p', { reviewLayers: true, signal: abort.signal })
+    await vi.waitFor(() => expect(layerReview.value?.name).toBe('one.dxf'))
+    const second = load({ ...drawing(line), name: 'two.dxf' })
+    try {
+        abort.abort()
+        await vi.waitFor(() => expect(layerReview.value?.name).toBe('two.dxf'))
+    } finally {
+        cancelLayerReview(true)
+        await Promise.allSettled([first, second])
+    }
+})

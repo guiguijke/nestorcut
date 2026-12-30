@@ -11,6 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DICTS, pluralSelect, translate } from '../utils/i18n'
 import { buildLocalPayload } from '../composables/localPayloadBuilder'
 
+const saved = vi.hoisted(() => new Map())
+vi.mock('../composables/localResultsStore', async original => ({
+    ...await original(),
+    saveLocalResult: async record => { saved.set(record.slug, structuredClone(record)) },
+}))
+
 vi.mock('../composables/geometryClient', () => ({
     geoExportSvgSheet: vi.fn(async () => '<svg/>'),
     geoComputeReport: vi.fn(async () => ({
@@ -305,6 +311,7 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
     }
 
     async function runWith({ poolCounts, exact = true, files, noTick = false, missingSource }) {
+        saved.clear()
         const calls = []
         const params = { sheets: [SHEET], space: 2, ...(noTick ? {} : { maxFill: { exact } }), directions: ['left'] }
         vi.stubGlobal('$fetch', vi.fn(async (url, opts) => {
@@ -358,6 +365,8 @@ describe('runLocalJobPrivate : local-quota envoie requested = placed', () => {
         })
         const { runLocalJobPrivate } = await import('../composables/localJobPrivate')
         const res = await runLocalJobPrivate('job-mfq', { projectSlug: 'p' })
+        if (res.ok) expect(saved.get('job-mfq').alternatives).toEqual(res.alternatives)
+        else expect(saved.size).toBe(0)
         return { res, calls }
     }
 

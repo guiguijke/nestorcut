@@ -1,3 +1,5 @@
+import { connectDB } from "~~/server/db/mongo";
+import { cancelSessionJobs, localJobSessionRef } from "~~/server/utils/localJobSession";
 import { removeSessionFromUser } from "~~/server/utils/auth";
 import { clearVaultSessions } from "~~/server/utils/vault";
 
@@ -20,5 +22,14 @@ export default defineEventHandler(async (event) => {
     "Clear-Site-Data",
     '"cache", "storage"'
   );
+  const ref = localJobSessionRef(sessionId);
+  if (userId && ref) {
+    // Révocation et effacement ne dépendent pas de la disponibilité de la file.
+    try {
+      await cancelSessionJobs(await connectDB(), userId, ref);
+    } catch {
+      // Si la lecture a échoué, la reprise des orphelins reste disponible.
+    }
+  }
   return {};
 });

@@ -23,11 +23,15 @@
                 variant="ghost"
                 tracking-tag="logout"
                 class="identity__logout"
+                :loading="logoutPending"
                 @click="logoutHandler"
             >
                 {{ t('nav.logout') }}
             </UiButton>
         </header>
+        <p v-if="logoutUnconfirmed" class="profile__logout-warning" role="alert" data-testid="logout-warning">
+            {{ t('profile.logoutUnconfirmed') }}
+        </p>
 
         <UserStats class="profile__block" />
         <Subscription class="profile__block" />
@@ -115,9 +119,18 @@
         return u?.provider === 'local' ? u?.emailVerified === true : true
     })
 
+    const logoutPending = ref(false)
+    const logoutUnconfirmed = ref(false)
     const logoutHandler = async () => {
-        await logout()
-        router.push({ path: '/' })
+        if (logoutPending.value) return
+        logoutPending.value = true
+        logoutUnconfirmed.value = false
+        try {
+            if (await logout()) router.push({ path: '/' })
+            else logoutUnconfirmed.value = true
+        } finally {
+            logoutPending.value = false
+        }
     }
 </script>
 <style lang="scss" scoped>
@@ -131,6 +144,15 @@
 
         &__block {
             width: 100%;
+        }
+
+        &__logout-warning {
+            margin: 0;
+            padding: var(--sp-3);
+            color: var(--error-text);
+            background-color: var(--error-background);
+            border: 1px solid var(--error-border);
+            border-radius: var(--radius);
         }
     }
 

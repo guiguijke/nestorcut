@@ -1,5 +1,6 @@
 import { getResults } from '~~/server/features/results/resultcontroller'
 import logger from '~~/server/utils/logger'
+import { endResultsStream, resultsSessionChanged } from '~~/server/utils/resultsScope'
 
 export default defineEventHandler(async (event) => {
     const userId = event.context?.auth?.userId
@@ -8,6 +9,7 @@ export default defineEventHandler(async (event) => {
         return
     }
 
+    if (resultsSessionChanged(event, userId)) return endResultsStream(event)
     const eventStream = createEventStream(event)
 
     // N-11 : drapeau fermé — aucun push ni lecture après la fermeture du flux,
@@ -48,6 +50,7 @@ export default defineEventHandler(async (event) => {
     // (incident du 02/11). safePush absorbe déjà les rejets.
     safePush({
         type: 'initial',
+        ownerId: userId,
         data: {
             items: result.items,
             needNotification: false,
@@ -65,6 +68,7 @@ export default defineEventHandler(async (event) => {
             if (JSON.stringify(previousResult) !== JSON.stringify(newResult)) {
                 await safePush({
                     type: 'update',
+                    ownerId: userId,
                     data: {
                         items: newResult.items,
                         needNotification: newResult.items.some(item => {

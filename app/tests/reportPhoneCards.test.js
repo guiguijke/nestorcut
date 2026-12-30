@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { mountSfc, passthrough } from './helpers/mountSfc'
-import { LOCALES, translate } from '../utils/i18n'
+import { LOCALES, formatPercent, translate } from '../utils/i18n'
+import { fmtLengthValue } from '../utils/units'
 
 const css = readFileSync(
     fileURLToPath(new URL('../components/ResultReport.vue', import.meta.url)),
@@ -41,11 +42,15 @@ describe('chute par tôle dans un volet étroit', () => {
         const t = (key, params) => translate(key, locale, params)
         const reportSheets = [
             { widthMm: 1000, heightMm: 2000, reusable: true },
-            { widthMm: 16, heightMm: 100, reusable: false },
+            { widthMm: 49.977, heightMm: 100, areaMm2: 4997.7, reusable: false },
             null,
         ].map((offcut, index) => ({ index, offcut, widthMm: 1500, heightMm: 3000, partCount: index + 1 }))
+        const title = '↑ X− · ' + t('result.densityFull') + ' '
+        const percent = formatPercent(75.4, locale)
         const d = {
-            t, unitLabel: 'mm', fmtLengthValue: String, fmtArea: String, fmtAreaStacked: v => ({ main: String(v) }),
+            headlineTitle: title + percent, locale, unit: 'mm', activeReportOffcut: reportSheets[1].offcut,
+            t, unitLabel: 'mm', fmtLengthValue: (v, d) => fmtLengthValue(v, 'mm', d, locale),
+            fmtArea: String, fmtAreaStacked: v => ({ main: String(v) }),
             activeReport: {}, reportSheets, allPlaced: true, isLocal: true, resultModalData: { isMultiSheet: true },
         }
         const view = await mountSfc(fileURLToPath(new URL('../components/ResultReport.vue', import.meta.url)), {
@@ -55,10 +60,20 @@ describe('chute par tôle dans un volet étroit', () => {
                 NewBadge: passthrough, CapacityPanel: passthrough, UiSegmented: passthrough,
             },
         })
+        // textOf normalise les espaces. Lire le texte brut pour vérifier que
+        // la valeur et le signe restent liés sans bloquer le reste du titre.
+        const headline = view.byTestId('result-headline').children[0].text
+        expect(headline).toBe(title + percent.replace(' %', '\u00a0%'))
         const label = t('report.sheet.offcut')
+        const dims = '≈ ' + (locale === 'en' ? '49.977' : '49,977') + ' × 100 mm'
+        const head = view.textOf(view.byTestId('report-offcut'))
+        expect(head).toContain(dims)
+        expect(head).toContain(t('report.offcut.scrap'))
+        expect(head).not.toContain(t('report.offcut.reusable'))
+        expect(head).not.toContain(t('report.offcut.atLeast'))
         expect(view.byClass('report__cell-offcut').map(view.textOf)).toEqual([
-            label + ' 1000 × 2000 mm ' + t('report.offcut.reusable'),
-            label + ' 16 × 100 mm ' + t('report.offcut.scrap'),
+            label + ' ≈ 1000 × 2000 mm ' + t('report.offcut.reusable'),
+            label + ' ' + dims + ' ' + t('report.offcut.scrap'),
             label + ' —',
         ])
         expect(view.byClass('report__sheet-sub')).toHaveLength(3)

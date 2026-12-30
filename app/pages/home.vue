@@ -107,6 +107,8 @@
 </template>
 
 <script setup>
+    import { useInitialProjects } from '~/composables/index'
+    import { beginRestoreContext } from '~/composables/restoreContext'
     import { sizeType } from '~~/constants/size.constants'
     import { themeType } from '~~/constants/theme.constants'
     import { takeLoginOffer } from '~/utils/planLoginIntent'
@@ -157,7 +159,6 @@
     })
 
     const { actions: filesActions } = filesStore
-    const { getProject } = filesActions
 
     const error = ref('')
 
@@ -195,24 +196,34 @@
     // le lieu de calcul choisi au-dessus. Le serveur ne reçoit que `{ local: true }`.
     const projectFileInput = ref(null)
     const openingProject = ref(false)
+    let active = true
+    onBeforeUnmount(() => { active = false })
     const openSavedProject = async (file) => {
         if (openingProject.value) return
         openingProject.value = true
         error.value = ''
-        const client = await import('~/composables/projectFileClient')
+        const restore = beginRestoreContext(() => active)
+        let client
         try {
+            if (!restore.owner || !restore.isCurrent()) return
+            client = await import('~/composables/projectFileClient')
+            if (!restore.isCurrent()) return
             const { slug } = await client.openProjectFile(file, {
+                restore,
                 seedProjectSnapshot: filesActions.seedProjectSnapshot,
             })
             // Projet créé et complet : une liste qui ne se rafraîchit pas n'est
             // pas un échec (un nouvel essai créerait un doublon).
-            try { await getProjects() } catch { /* liste rafraîchie plus tard */ }
-            router.push({ path: `/project/${slug}` })
+            if (!restore.isCurrent()) return
+            try {
+                if (await getProjects(restore) === false) return
+            } catch { /* liste rafraîchie plus tard */ }
+            if (restore.isCurrent()) router.push({ path: `/project/${slug}` })
         } catch (err) {
-            console.error('Project file open failed:', err)
-            error.value = t(client.projectFileErrorKey(err))
+            if (restore.isCurrent()) error.value = t(client?.projectFileErrorKey(err) || 'projectFile.error.open')
         } finally {
-            openingProject.value = false
+            restore.stop()
+            if (active) openingProject.value = false
         }
     }
     const onProjectFilePicked = async (event) => {
@@ -257,6 +268,21 @@
             return
         }
 
+        if (openingProject.value) return
+        const context = beginRestoreContext(() => active)
+        openingProject.value = true
+        try {
+            if (context.owner && context.isCurrent()) await createProject(files, context)
+        } catch {
+            // Le corps de l'erreur est déjà consommé par $fetch.
+            if (context.isCurrent()) error.value = t('home.error.unexpected')
+        } finally {
+            context.stop()
+            if (active) openingProject.value = false
+        }
+    }
+
+    async function createProject(files, context) {
         // Lot J8-bis — les points 22 et 23 du §8.3-ter : la dépose est lue
         // par SIGNATURE (piège #31), pas par extension. Un `.job` déposé en
         // mode « Nos serveurs » BASCULE le projet en « Cet appareil » (le
@@ -270,6 +296,7 @@
         if (localImportEnabled.value) {
             const { isSheetCamJob } = await import('~~/shared/sheetcamJob.js')
             for (const file of files) {
+                if (!context.isCurrent()) return
                 try {
                     const bytes = new Uint8Array(await file.arrayBuffer())
                     if (isSheetCamJob(bytes)) jobNames.push(String(file.name || '?'))
@@ -281,6 +308,7 @@
         } else {
             dwgNames = files.filter((f) => /\.dwg$/i.test(String(f.name || ''))).map((f) => String(f.name || '?'))
         }
+        if (!context.isCurrent()) return
         if (browserOnly && dwgNames.length) {
             error.value = t('upload.dwgLocal', { names: dwgNames.join(', ') })
             return
@@ -296,97 +324,38 @@
             error.value = t('upload.dwgNamed', { names: dwgNames.join(', ') })
             return
         }
-        let switchedForJob = false
-        if (jobNames.length && !localProject.value && localImportEnabled.value) {
-            privacyChoice.value = 'device'
-            switchedForJob = true
-        }
-
-        if (localProject.value && localImportEnabled.value) {
-            // J-090 : création JSON sans fichiers — l'import navigateur des
-            // fichiers déposés se fait sur la page projet (IndexedDB).
-            try {
-                const data = await $fetch(API_ROUTES.PROJECT(), {
-                    method: 'POST',
-                    body: { local: true },
-                })
-                filesActions.setPendingLocalFiles(files)
-                // Lot J8-bis (point 22) : l'information de bascule survit à
-                // la navigation — la page projet l'affiche UNE fois, en
-                // information, puis l'oublie (sessionStorage : rien de
-                // persistant, rien de serveur).
-                if (switchedForJob) {
-                    try {
-                        sessionStorage.setItem('nestorcut-job-switched', '1')
-                    } catch { /* pas de session : l'info se perd, pas le projet */ }
-                }
-                await getProjects()
-                router.push({ path: `/project/${data.slug}` })
-            } catch (err) {
-                if (err.response) {
-                    const errorData = await err.response.json()
-                    error.value = errorData.message
-                } else {
-                    error.value = t('home.error.unexpected')
-                }
-            }
+        const switchedForJob = Boolean(jobNames.length && !localProject.value && localImportEnabled.value)
+        const local = localImportEnabled.value && (localProject.value || switchedForJob)
+        // Le parcours local ne transmet jamais les dessins. Le parcours
+        // historique ne remet à la page projet que les lots suivants.
+        const body = local ? { local: true } : new FormData()
+        if (!local) files.slice(0, MAX_UPLOAD_FILES).forEach(file => body.append('dxf', file))
+        const data = await $fetch(API_ROUTES.PROJECT(), { method: 'POST', body, ...context.request })
+        if (!context.isCurrent()) return
+        const refreshed = await getProjects(context)
+        if (!context.isCurrent()) return
+        if (!data?.slug || refreshed === false) {
+            error.value = t('home.error.unexpected')
             return
         }
-
-        // Lot J8-e (étude §9.73, 8.3-quater) : le plafond de
-        // MAX_UPLOAD_FILES protège le CORPS HTTP de la requête, pas une
-        // règle produit. La CRÉATION emporte le premier lot, le reste suit
-        // sur la page projet par l'envoi par lots automatiques — plus
-        // personne n'a à compter ses fichiers, et le dépôt de plus de
-        // vingt fichiers ne meurt plus en silence au moment de créer.
-        const firstLot = files.slice(0, MAX_UPLOAD_FILES)
-        const rest = files.slice(MAX_UPLOAD_FILES)
-        const formData = new FormData()
-        firstLot.forEach((file) => formData.append('dxf', file))
-
-
+        // La page destination fait sa propre lecture du projet. Elle seule
+        // consomme les fichiers, après confirmation de l'accès.
+        const pending = local ? files : files.slice(MAX_UPLOAD_FILES)
+        const discard = pending.length
+            ? filesActions.setPendingLocalFiles(pending, data.slug, context.owner, switchedForJob)
+            : null
         try {
-            const data = await $fetch(API_ROUTES.PROJECT(), {
-                method: 'POST',
-                body: formData,
-            })
-            if (rest.length) filesActions.setPendingLocalFiles(rest)
-
-            await Promise.all([getProjects(), getProject(API_ROUTES.PROJECT(data.slug))])
-
-            router.push({ path: `/project/${data.slug}` })
-        } catch (err) {
-            if (err.response) {
-                const errorData = await err.response.json()
-                error.value = errorData.message
-            } else {
-                error.value = t('home.error.unexpected')
-            }
+            const failure = await router.push({ path: '/project/' + data.slug })
+            if (failure) discard?.()
+        } catch (error) {
+            discard?.()
+            throw error
         }
     }
 
-    // Recent projects for the dashboard grid. Reads the shared cache populated by
-    // the UserProjects aside; falls back to an SSR-aware fetch on first paint so
-    // the dashboard shows data even before the store is hydrated.
-    const { getters: globalGetters, actions: globalActions } = globalStore
-    const { getProjects } = globalActions
-
-    const $apiFetch = useApiFetch()
-    const projectsData = globalGetters.projectsList ? null : await $apiFetch(API_ROUTES.PROJECTS).catch(() => null)
-
-    // Compte sans projet à lui : la démo passe devant (homeFresh.js).
-    const demoProject = computed(() =>
-        demoToPromote(unref(globalGetters.projectsList) || projectsData?.projects || [])
-    )
-
-    onMounted(async () => {
-        // Hydrate the shared store so the aside's project list survives
-        // navigation back to /home without a refetch.
-        if (!globalGetters.projectsList && projectsData?.projects) {
-            const { overlayLocalProjectTitles } = await import('~/composables/projects')
-            globalActions.setProjects(await overlayLocalProjectTitles(projectsData.projects))
-        }
-    })
+    const { getProjects } = globalStore.actions
+    const projectsList = await useInitialProjects(globalStore, useApiFetch())
+    const demoProject = computed(() => demoToPromote(projectsList.value))
 </script>
 
 <style lang="scss" scoped>

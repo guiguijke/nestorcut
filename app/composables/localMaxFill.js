@@ -885,7 +885,8 @@ function capClock(ctx) {
 }
 
 function remainingMs(ctx) {
-    return ctx.t0 + ctx.capMs - capClock(ctx)
+    // L'essai des pièces fixes suspend le plafond MaxFill, jamais celui du job.
+    return Math.min(ctx.t0 + ctx.capMs - capClock(ctx), ctx.deadline?.searchMs() ?? Infinity)
 }
 
 /** Fin d'un sous-calcul à une recherche : son worker est rendu ; l'essai N = 0 part quand il n'en reste aucun. */
@@ -896,9 +897,10 @@ function subRunDone(ctx) {
 }
 
 async function callPool(ctx, slug, payload, opts) {
+    if (ctx.deadline?.searchMs() === 0) return { ok: false, error: 'pool_failed' }
     let out
     try {
-        out = await ctx.runPool(slug, payload, opts)
+        out = await ctx.runPool(slug, payload, { ...opts, deadline: ctx.deadline })
     } catch (e) {
         out = { ok: false, error: String(e?.message || e) }
     }
@@ -1708,7 +1710,7 @@ async function runLimited(ctx, tasks, limit) {
  */
 export async function runMaxFill(jobSlug, payload, opts = {}) {
     const {
-        runPool, onLive = null, walks, concurrency,
+        runPool, onLive = null, walks, concurrency, deadline: jobDeadline,
         isCancelled = () => false, now = () => Date.now(), nav = globalThis.navigator,
         budgets = MAX_FILL_BUDGETS, topUpSkip = MAX_FILL_TOPUP_SKIP, capSec = MAX_FILL_CAP_SEC,
     } = opts
@@ -1716,13 +1718,13 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
     if (isCancelled()) return { ok: false, error: 'cancelled' }
     const plan = maxFillPlan(payload)
     // Aucune pièce cochée dans l'instance (le constructeur le refuse déjà) : le calcul d'aujourd'hui.
-    if (!plan.propById.size) return runPool(jobSlug, payload, { onLive: onLive || undefined, walks, concurrency })
+    if (!plan.propById.size) return runPool(jobSlug, payload, { onLive: onLive || undefined, walks, concurrency, deadline: jobDeadline })
     const directions = plan.directions
     const dirConc = Math.max(1, Math.min(directions.length, effectiveWalks(concurrency ?? 1, nav)))
     // Les images de l'étape 1 arrivent avant la progression de la recherche des lots.
     const emitLive = onLive && plan.holesLive ? (evt) => onLive({ ...evt, holesLive: true }) : onLive
     const ctx = {
-        jobSlug, payload, plan, runPool, onLive: emitLive, isCancelled, now, budgets, topUpSkip, dirConc,
+        jobSlug, payload, plan, runPool, onLive: emitLive, isCancelled, now, budgets, topUpSkip, dirConc, deadline: jobDeadline,
         poolShape: { walks, concurrency },
         masterSeed: String(payload?.engineConfig?.prng_seed ?? '0'),
         t0: now(), capMs: Number(capSec) * 1000, zeroMs: 0, zeroSince: null,
@@ -1740,9 +1742,9 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
     else ctx.relaxedLayout = await relaxedFillCandidate(ctx, endGeometrySearch)
     ctx.constructiveFeasible = Boolean(ctx.roundLayout)
     const bases = await runLimited(ctx, directions.map((bias) => () => runDirection(ctx, bias)), dirConc)
-    const outcomes = stopped(ctx) ? bases : bases.map(outcome => addCircularSurplus(ctx, outcome))
+    const outcomes = stopped(ctx) || jobDeadline?.searchMs() === 0 ? bases : bases.map(outcome => addCircularSurplus(ctx, outcome))
     // Supplemental probes get only the time left by the ordinary directions.
-    if (ctx.fixedRepair?.size && !stopped(ctx)) {
+    if (ctx.fixedRepair?.size && !stopped(ctx) && jobDeadline?.searchMs() !== 0) {
         const deadline = capClock(ctx) + FIXED_REPAIR.windowMs
         await runLimited(ctx, directions.map((bias, i) => async () => {
             const st = ctx.fixedRepair.get(bias)
@@ -1779,6 +1781,7 @@ export async function runMaxFill(jobSlug, payload, opts = {}) {
         })
     })
     if (!byBias.size) {
+        if (jobDeadline?.searchMs() === 0) return { ok: false, error: 'pool_failed', ...memory }
         if (!completed && ctx.errors.length) {
             return { ok: false, error: ctx.errors.includes('memory_cap') ? 'memory_cap' : String(ctx.errors[0]), ...memory }
         }

@@ -1,5 +1,6 @@
 import { connectDB } from '~~/server/db/mongo'
 import { buildPlanFields } from '~~/server/utils/planFields'
+import { refreshLocalQuotaForPlan } from '~~/server/utils/expireOrphanAwaitingLocal'
 import { computePolicy } from '~~/app/utils/computePolicy'
 
 // Relecture du palier seul (onglet resté ouvert). Jamais le coffre, jamais
@@ -19,7 +20,9 @@ export default defineEventHandler(async (event) => {
     }
 
     const config = useRuntimeConfig(event)
-    const plan = await buildPlanFields(userId, user, computePolicy(config.public).compute)
+    const local = computePolicy(config.public).compute
+    if (local) await refreshLocalQuotaForPlan(db, user, config)
+    const plan = await buildPlanFields(userId, user, local)
     setHeader(event, 'Cache-Control', 'no-store')
     return { id: user.id, ...plan }
 })

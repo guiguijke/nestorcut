@@ -5,6 +5,11 @@ import { runLocalJobPrivate } from '../composables/localJobPrivate'
 
 // Exercer le chemin client complet, avec les vrais imports, rapports et DXF.
 const io = vi.hoisted(() => ({ files: [], runPool: vi.fn(), geo: null }))
+const saved = vi.hoisted(() => new Map())
+vi.mock('../composables/localResultsStore', async original => ({
+    ...await original(),
+    saveLocalResult: async record => { saved.set(record.slug, structuredClone(record)) },
+}))
 vi.mock('../composables/localFilesStore', () => ({
     getLocalFile: async slug => io.files.find(f => f.slug === slug),
 }))
@@ -25,6 +30,7 @@ beforeAll(async () => {
     io.geo.initSync({ module: readFileSync(new URL('../../public/geometry/nest_geometry_bg.wasm', import.meta.url)) })
 })
 afterEach(() => {
+    saved.clear()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
 })
@@ -47,9 +53,13 @@ function order(copies = 16, stock = copies, angle = 180) {
 
 async function run({ files, params, profile }) {
     io.files = files
-    const request = vi.fn(async () => ({ mode: 'client-built', files, params, localConfig: profile }))
+    const request = vi.fn(async url => url.endsWith('/local-quota') || url.endsWith('/local-fail')
+        ? { ok: true }
+        : { mode: 'client-built', files, params, localConfig: profile })
     vi.stubGlobal('$fetch', request)
     const result = await runLocalJobPrivate('series', { projectSlug: 'p' })
+    if (result.ok) expect(saved.get('series').alternatives).toEqual(result.alternatives)
+    else expect(saved.size).toBe(0)
     expect(io.runPool).not.toHaveBeenCalled()
     expect(request).toHaveBeenCalledTimes(2)
     const [url, { body }] = request.mock.calls[1]

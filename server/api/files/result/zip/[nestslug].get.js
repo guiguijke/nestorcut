@@ -1,5 +1,5 @@
 import { connectDB, getDxfResultBucket } from "~~/server/db/mongo";
-import { createError } from "h3";
+import { createError, getQuery } from "h3";
 import archiver from "archiver";
 import { getRouterParam } from "#imports"; // fallback, adjust if needed
 import { trackEvent } from "~~/server/tracking/add"
@@ -7,7 +7,49 @@ import { createDecryptStream } from "~~/server/utils/crypto";
 import { requireFileAccess } from "~~/server/utils/vault";
 import logger from "~~/server/utils/logger";
 import { downloadSheetCapForUser } from "~~/server/utils/entitlement";
-import { filterDownloadableNames, isDemoJob, paidPlansDisabledFlag } from "~~/server/utils/sheetDownloadGate";
+import { alternativesHoldImportedSheet, recordHoldsImportedSheet } from "~~/app/utils/sheetDownloadGate";
+import { effectiveSheetCap, sheetNumberFromFileName } from "~~/shared/constants/sheetDownload.constants";
+import { filterDownloadableNames, isDemoJob, jobSlugFromResultFile, paidPlansDisabledFlag } from "~~/server/utils/sheetDownloadGate";
+
+// Le worker nommait les fichiers AVANT de trier les options. Seul l'ordre
+// stocké du rapport détermine le numéro visible, jamais le suffixe _altN.
+function optionFiles(job, option) {
+    if (typeof option !== "string" || !/^[1-9]\d*$/.test(option) || !Number.isSafeInteger(Number(option))) {
+        throw createError({ statusCode: 400, statusMessage: "Invalid option" });
+    }
+    const alt = Array.isArray(job.alternatives) ? job.alternatives[Number(option) - 1] : null;
+    const report = alt?.report;
+    if (alt?.unsafeCut || alt?.errorCode === "cut_geometry_unverified" || report?.cutClearance?.status === "rejected"
+        || report?.insideSheet === false || report?.overlapFree === false || report?.zoneClear === false
+        || report?.duplicatePoses > 0) {
+        throw createError({ statusCode: 409, statusMessage: "cut_geometry_unverified" });
+    }
+
+    const names = alt?.dxf_files;
+    const missing = () => createError({ statusCode: 404, statusMessage: "Result files not found" });
+    if (job.status !== "done" || job.error || job.purgedAt || job.localOnly || !Array.isArray(names) || !names.length
+        || names.length !== (alt.layoutCount ?? report?.sheets?.length)
+        || (report?.sheets != null && (!Array.isArray(report.sheets) || report.sheets.length !== names.length))) {
+        throw missing();
+    }
+    const seen = new Set();
+    let prefix;
+    for (const name of names) {
+        if (typeof name !== "string" || !/^[^/\\:\x00-\x1f\x7f]+\.dxf$/.test(name)) throw missing();
+        const slug = jobSlugFromResultFile(name);
+        const sheet = sheetNumberFromFileName(name);
+        // Les anciens noms sans numéro sont autorisés (D2).
+        const key = sheet ?? name.toLowerCase();
+        if (slug) {
+            const group = name.slice(0, name.lastIndexOf("_part_"));
+            if (slug !== job.slug || (prefix && prefix !== group)) throw missing();
+            prefix = group;
+        }
+        if (sheet > names.length || seen.has(key)) throw missing();
+        seen.add(key);
+    }
+    return names;
+}
 
 export default defineEventHandler(async (event) => {
     const userId = event.context?.auth?.userId;
@@ -19,7 +61,9 @@ export default defineEventHandler(async (event) => {
     }
     const nestSlug = getRouterParam(event, "nestslug");
     const db = await connectDB();
-    const nestResult = await db.collection('nesting_jobs').findOne({ slug: nestSlug, ownerId: userId })
+    const nestResult = await db.collection('nesting_jobs').findOne({
+        slug: nestSlug, ownerId: userId, status: { $ne: 'reserving_local' },
+    })
     if (!nestResult) {
         throw createError({
             statusCode: 404,
@@ -33,10 +77,16 @@ export default defineEventHandler(async (event) => {
     // O2 (02/11) : un Free reçoit les seules tôles 1..cap (numéro lu dans le
     // nom, d4) ; démo (d3), flag K (d2) et payant (reprise Stripe comprise)
     // reçoivent tout. Un nom illisible est toujours gardé (D2).
-    const allNames = Array.isArray(nestResult.dxf_files) ? nestResult.dxf_files : [];
-    const cap = isDemoJob(nestResult)
+    const { option } = getQuery(event);
+    const allNames = option === undefined
+        ? (Array.isArray(nestResult.dxf_files) ? nestResult.dxf_files : [])
+        : optionFiles(nestResult, option);
+    const limit = isDemoJob(nestResult)
         ? Infinity
         : await downloadSheetCapForUser(userId, { paidPlansDisabled: paidPlansDisabledFlag(event) });
+    const imported = option !== undefined
+        && (alternativesHoldImportedSheet(nestResult.alternatives) || recordHoldsImportedSheet(nestResult));
+    const cap = effectiveSheetCap(limit, imported);
     const names = filterDownloadableNames(allNames, cap);
     const partial = names.length < allNames.length;
     if (!names.length) {
@@ -72,12 +122,13 @@ export default defineEventHandler(async (event) => {
         ({ dek } = await requireFileAccess(userId));
     }
 
+    const suffix = option === undefined ? "" : `-option-${option}`;
     setResponseHeaders(event, {
         "Content-Type": "application/zip",
         // D5 : un ZIP partiel le dit dans son nom.
         "Content-Disposition": partial
-            ? `attachment; filename=nesting-${nestSlug}-sheets-1-${cap}.zip`
-            : `attachment; filename=nesting-${nestSlug}.zip`,
+            ? `attachment; filename=nesting-${nestSlug}${suffix}-sheets-1-${cap}.zip`
+            : `attachment; filename=nesting-${nestSlug}${suffix}.zip`,
         "Cache-Control": "private, no-store",
     });
 

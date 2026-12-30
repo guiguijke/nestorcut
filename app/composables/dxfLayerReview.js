@@ -46,8 +46,9 @@ export async function applyLayerReview(roles) {
     }
 }
 
-export async function reviewLayers(file, bytes, prepare) {
+export async function reviewLayers(file, bytes, prepare, signal) {
     const { analyzeLayers } = await import('../utils/dxfLayers')
+    if (signal?.aborted) return null
     const forced = explicit.has(file)
     let analysis, error = null
     try { analysis = analyzeLayers(bytes) } catch (e) {
@@ -61,7 +62,19 @@ export async function reviewLayers(file, bytes, prepare) {
         error: analysis ? null : error || 'unsupported', busy: false,
     }
     return new Promise(resolve => {
-        queue.push({ request, resolve, prepare })
+        const entry = { request, prepare, resolve(value) {
+            signal?.removeEventListener('abort', cancel)
+            resolve(value)
+        } }
+        function cancel() {
+            const index = queue.indexOf(entry)
+            if (index < 0) return
+            queue.splice(index, 1)
+            if (index === 0) advance()
+            entry.resolve(null)
+        }
+        signal?.addEventListener('abort', cancel, { once: true })
+        queue.push(entry)
         if (queue.length === 1) advance()
     })
 }

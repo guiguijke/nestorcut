@@ -25,7 +25,9 @@ export default defineEventHandler(async (event) => {
 
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
-    const job = await db.collection('nesting_jobs').findOne({ slug })
+    const job = await db.collection('nesting_jobs').findOne({
+        slug, ownerId: userId, status: { $ne: 'reserving_local' },
+    })
     // Owner-only, demo included: the local flow always runs in the LAUNCHER's
     // browser — a shared-demo job still belongs to its owner (never let a
     // user write to another user's job).
@@ -93,7 +95,7 @@ export default defineEventHandler(async (event) => {
     // remboursé) depuis la lecture : sans filtre, `done` écraserait ce statut
     // et l'utilisateur garderait résultat ET remboursement.
     const res = await db.collection('nesting_jobs').updateOne(
-        { slug, ownerId: userId, status: 'awaiting_local' },
+        { _id: job._id, slug, ownerId: userId, status: 'awaiting_local' },
         {
             $set: {
                 alternatives,
@@ -119,7 +121,7 @@ export default defineEventHandler(async (event) => {
                     items: liveItems,
                 },
             },
-            $unset: { progress: '', compute: '', localPayload: '' },
+            $unset: { localSessionRef: '', progress: '', compute: '', localPayload: '' },
         }
     )
     if (res?.matchedCount !== 1) {

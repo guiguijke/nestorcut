@@ -15,7 +15,7 @@ vi.mock('~~/server/features/payment/stripe', () => ({
     mapSubscription: vi.fn(),
 }))
 
-import { assertCanNest, effectiveFreeLimit, getComputeProfile, getComputeTier, getDemoEntitlement, getEntitlement, maxParallelNestsForTier, validateDirections } from '~~/server/utils/entitlement'
+import { assertCanNest, effectiveFreeLimit, getComputeProfile, getComputeTier, getDemoEntitlement, getEntitlement, maxParallelNestsForTier, refundNestCharge, validateDirections } from '~~/server/utils/entitlement'
 import { fakeDb } from './helpers/fakeMongo'
 
 const currentPeriod = () => new Date().toISOString().slice(0, 7)
@@ -131,7 +131,7 @@ describe('assertCanNest', () => {
         state.db = db
 
         const charge = await assertCanNest('u1')
-        expect(charge).toEqual({ type: 'free' })
+        expect(charge).toEqual({ type: 'free', period: currentPeriod() })
         expect(user.freeNestingUsed).toBe(20)
 
         const calls = db.collection('users').calls.findOneAndUpdate
@@ -182,6 +182,23 @@ describe('assertCanNest', () => {
         const charge = await assertCanNest('u1')
         expect(charge).toEqual({ type: 'subscription' })
         expect(user.freeNestingUsed).toBe(0)
+    })
+})
+
+describe.each(['free', 'demo'])('refundNestCharge avant insertion (%s)', type => {
+    it('un rejet tardif ne rend rien sur le compteur du mois suivant', async () => {
+        const user = freeUser({ [type + 'NestingUsed']: 2, [type + 'NestingPeriod']: currentPeriod() })
+        state.db = fakeDb({ users: [user] })
+        await refundNestCharge(user.id, { type, period: '2021-12' })
+        expect(user[type + 'NestingUsed']).toBe(2)
+    })
+
+    it('restitue au plus une fois un rejet du même mois', async () => {
+        const user = freeUser({ [type + 'NestingUsed']: 2, [type + 'NestingPeriod']: currentPeriod() })
+        state.db = fakeDb({ users: [user] })
+        const charge = { type, period: currentPeriod() }
+        await Promise.all([refundNestCharge(user.id, charge), refundNestCharge(user.id, charge)])
+        expect(user[type + 'NestingUsed']).toBe(1)
     })
 })
 

@@ -106,7 +106,9 @@ describe('deleteProjectCascade — cascade complète (bin)', () => {
         expect(await remaining('projects')).toEqual([expect.objectContaining({ slug: 'proj-2' })])
         // Filtres enregistrés : scopés projet + propriétaire.
         expect(state.db.collection('user_dxf_files').calls.deleteMany).toEqual([{ projectSlug: 'proj-1', ownerId: 'u1' }])
-        expect(state.db.collection('nesting_jobs').calls.deleteMany).toEqual([{ projectSlug: 'proj-1', ownerId: 'u1' }])
+        expect(state.db.collection('nesting_jobs').calls.deleteMany).toEqual([expect.objectContaining({
+            projectSlug: 'proj-1', ownerId: 'u1', 'charge.refundPending': { $ne: true },
+        })])
         expect(state.db.collection('projects').calls.deleteOne).toEqual([{ slug: 'proj-1', ownerId: 'u1' }])
         expect(logger.info).toHaveBeenCalled()
     })
@@ -162,7 +164,7 @@ describe('deleteProjectCascade — garde-fous', () => {
         expect(await remaining('projects')).toHaveLength(2)
     })
 
-    it.each(['pending', 'processing', 'awaiting_local'])('409 jobs_in_progress avec un job %s', async (status) => {
+    it.each(['pending', 'processing', 'awaiting_local', 'reserving_local'])('409 jobs_in_progress avec un job %s', async (status) => {
         state.db = fakeDb({
             projects: [{ slug: 'proj-1', ownerId: 'u1' }],
             nesting_jobs: [{ slug: 'j1', ownerId: 'u1', projectSlug: 'proj-1', status }],
@@ -193,6 +195,136 @@ describe('deleteProjectCascade — projet local (J-090)', () => {
         expect(result).toEqual({ files: 0, jobs: 2, blobs: 0 })
         expect(await remaining('projects')).toEqual([])
         expect(await remaining('nesting_jobs')).toEqual([])
+    })
+})
+
+describe('deleteProjectCascade — restitutions de quota du navigateur', () => {
+    const period = '2026-09'
+    const remove = () => deleteProjectCascade(DOMAINS.bin, 'u1', 'proj-1')
+    const blocked = { statusCode: 409, statusMessage: 'jobs_in_progress' }
+    const pending = i => ({
+        _id: 'refund-' + i, ownerId: 'u1', projectSlug: 'proj-1', slug: 'nested-' + i, status: 'cancelled',
+        charge: { type: 'free', period, refundPending: true },
+    })
+    function setup(n) {
+        const user = { id: 'u1', freeNestingPeriod: period, freeNestingUsed: n }
+        const jobs = Array.from({ length: n }, (_, i) => pending(i))
+        state.db = fakeDb({
+            users: [user],
+            projects: [{ slug: 'proj-1', ownerId: 'u1' }],
+            user_dxf_files: [{ ownerId: 'u1', projectSlug: 'proj-1', slug: 'part.dxf' }],
+            nesting_jobs: jobs,
+        })
+        state.buckets.userDxf = fakeBucket('userDxf', [blob('part.dxf')])
+        return { user, jobs, collection: state.db.collection('nesting_jobs') }
+    }
+
+    const token = '11111111-2222-4333-8444-555555555555'
+    function provisional(createdAt = new Date(Date.now() - 11 * 60_000)) {
+        return {
+            ...pending(0), status: 'reserving_local', createdAt, enqueueToken: token,
+            charge: { type: 'free', period, reservation: token, refundPending: true },
+        }
+    }
+
+    it('reprend la réservation orpheline et le remboursement terminal avant de supprimer le projet', async () => {
+        const { user, jobs } = setup(2)
+        jobs[0] = provisional()
+        const foreign = { ...provisional(), _id: 'foreign', ownerId: 'u2' }
+        jobs.push(structuredClone(foreign))
+        await expect(remove()).resolves.toEqual({ files: 1, jobs: 1, blobs: 1 })
+        expect(user.freeNestingUsed).toBe(0)
+        expect(user.freeNestingRefunds).toEqual({ [token]: true, 'refund-1': true })
+        expect(jobs).toEqual([foreign])
+        expect(await remaining('projects')).toEqual([])
+    })
+
+    it('préserve une réservation récente et son débit en refusant la suppression', async () => {
+        const { user, jobs } = setup(1)
+        const now = new Date()
+        jobs[0] = provisional(now)
+        user.freeNestingPending = { [token]: now }
+        await expect(remove()).rejects.toMatchObject(blocked)
+        expect(user.freeNestingUsed).toBe(1)
+        expect(user.freeNestingPending).toEqual({ [token]: now })
+        expect(jobs).toEqual([provisional(now)])
+        expect(await remaining('projects')).toHaveLength(1)
+        expect(state.buckets.userDxf.deleted).toEqual([])
+    })
+
+    it('garde la preuve après une panne de reprise et réessaie sans double crédit', async () => {
+        const { user, jobs, collection } = setup(1)
+        jobs[0] = provisional()
+        user.freeNestingUsed = 2
+        vi.spyOn(collection, 'deleteOne').mockRejectedValueOnce(new Error('job unavailable'))
+        await expect(remove()).rejects.toThrow('job unavailable')
+        expect(user.freeNestingUsed).toBe(1)
+        expect(user.freeNestingRefunds).toEqual({ [token]: true })
+        expect(jobs[0].charge.refundPending).toBe(true)
+        expect(await remaining('projects')).toHaveLength(1)
+        expect(await remaining('user_dxf_files')).toHaveLength(1)
+        expect(state.buckets.userDxf.deleted).toEqual([])
+        await expect(remove()).resolves.toEqual({ files: 1, jobs: 0, blobs: 1 })
+        expect(user.freeNestingUsed).toBe(1)
+        expect(jobs).toHaveLength(0)
+    })
+
+    it('répare le crédit avant d’effacer le job sans créditer une seconde fois un reçu existant', async () => {
+        const { user, jobs } = setup(2)
+        user.freeNestingRefunds = { 'refund-0': true }
+        jobs.push({ ...pending(3), ownerId: 'u2' })
+        await expect(remove()).resolves.toEqual({ files: 1, jobs: 2, blobs: 1 })
+        expect(user.freeNestingUsed).toBe(1)
+        expect(user.freeNestingRefunds).toEqual({ 'refund-0': true, 'refund-1': true })
+        expect(jobs).toEqual([{ ...pending(3), ownerId: 'u2' }])
+    })
+
+    it('si le compteur est indisponible, préserve le projet, les fichiers et les preuves', async () => {
+        const { jobs } = setup(1)
+        state.db.collection('users').updateOne = vi.fn().mockRejectedValue(new Error('counter unavailable'))
+        await expect(remove()).rejects.toThrow('counter unavailable')
+        expect(jobs).toEqual([pending(0)])
+        expect(await remaining('projects')).toHaveLength(1)
+        expect(await remaining('user_dxf_files')).toHaveLength(1)
+        expect(state.buckets.userDxf.deleted).toEqual([])
+    })
+
+    it('borne la reprise et refuse la cascade si le projet a encore une restitution en attente', async () => {
+        const { jobs, user } = setup(21)
+        await expect(remove()).rejects.toMatchObject(blocked)
+        expect(user.freeNestingUsed).toBe(1)
+        expect(jobs).toHaveLength(21)
+        expect(state.buckets.userDxf.deleted).toEqual([])
+        await expect(remove()).resolves.toEqual({ files: 1, jobs: 21, blobs: 1 })
+        expect(user.freeNestingUsed).toBe(0)
+    })
+
+    it('refuse avant la cascade si le calcul se termine pendant la vérification des jobs actifs', async () => {
+        const { jobs, collection } = setup(1)
+        jobs[0].status = 'awaiting_local'
+        delete jobs[0].charge.refundPending
+        const findOne = collection.findOne
+        collection.findOne = async filter => {
+            if (filter.status || filter.$or) jobs[0] = pending(0)
+            return findOne(filter)
+        }
+        await expect(remove()).rejects.toMatchObject(blocked)
+        expect(state.buckets.userDxf.deleted).toEqual([])
+        expect(jobs).toEqual([pending(0)])
+    })
+
+    it.each(['awaiting_local', 'cancelled'])('préserve un calcul %s apparu juste avant la suppression des jobs', async status => {
+        const { jobs, collection } = setup(0)
+        const late = { ...pending('late'), status }
+        if (status === 'awaiting_local') delete late.charge.refundPending
+        const removeJobs = collection.deleteMany
+        collection.deleteMany = async filter => {
+            jobs.push(late)
+            return removeJobs(filter)
+        }
+        await expect(remove()).rejects.toMatchObject(blocked)
+        expect(jobs).toEqual([late])
+        expect(await remaining('projects')).toHaveLength(1)
     })
 })
 

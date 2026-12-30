@@ -37,6 +37,61 @@ fn pose(handles: Vec<String>, angle: f64) -> Placement {
     }
 }
 
+fn placed_rectangle(angle: f64, x: f64, y: f64, unit: &str) -> Document {
+    let bytes = source(&[(
+        "LWPOLYLINE",
+        "cut",
+        "90\n4\n70\n1\n10\n0\n20\n0\n10\n80\n20\n0\n10\n80\n20\n40\n10\n0\n20\n40",
+    )]);
+    let spec = saved(&bytes, 0.1);
+    let mut poses = [Placement { x, y, ..pose(spec.parts[0].handles.clone(), angle) }];
+    let entities = prepare_source(&bytes, Some(spec), "drawing", &mut poses).unwrap();
+    let prepared = HashMap::from([("drawing".into(), (entities, vec![]))]);
+    let text = build_part_dxf(&prepared, &poses, true, 2., Some(605.), Some(985.), unit);
+    Document::parse(text.as_bytes()).unwrap()
+}
+
+#[test]
+fn half_turn_preserves_the_exact_two_mm_edge_in_the_dxf() {
+    for angle in [-std::f64::consts::PI, std::f64::consts::PI] {
+        let doc = placed_rectangle(angle, 82., 42., "mm");
+        let Entity::LwPolyline(part) = &doc.entities[0] else {
+            panic!("expected the original rectangle")
+        };
+        assert_eq!(part.points, [[82., 42.], [2., 42.], [2., 2.], [82., 2.]]);
+    }
+}
+
+#[test]
+fn quarter_turn_keeps_the_two_mm_gap_after_json_and_dxf_round_trip() {
+    let [angle, x, y]: [f64; 3] =
+        serde_json::from_str("[-1.5707963267948966,3.001,574.007]").unwrap();
+    assert_eq!([angle, x, y], [-std::f64::consts::FRAC_PI_2, 3.001, 574.007]);
+    let doc = placed_rectangle(angle, x, y, "mm");
+    let Entity::LwPolyline(part) = &doc.entities[0] else { panic!("expected cut") };
+    assert_eq!(part.points[1][1] - 492.007, 2.0);
+    assert_eq!(part.points, [[3.001, 574.007], [3.001, 494.007], [43.001, 494.007], [43.001, 574.007]]);
+}
+
+#[test]
+fn reverse_quarter_turn_does_not_move_the_three_mm_edge() {
+    let x: f64 = serde_json::from_str("43.001").unwrap();
+    assert_eq!(x, 43.001);
+    let doc = placed_rectangle(std::f64::consts::FRAC_PI_2, x, 2., "mm");
+    let Entity::LwPolyline(part) = &doc.entities[0] else { panic!("expected cut") };
+    assert_eq!(part.points[2][0], 3.001);
+}
+
+#[test]
+fn inch_cut_and_frame_keep_the_original_order_of_operations() {
+    let doc = placed_rectangle(-std::f64::consts::FRAC_PI_2, 3.001, 574.007, "inch");
+    let Entity::LwPolyline(part) = &doc.entities[0] else { panic!("expected cut") };
+    let Entity::LwPolyline(frame) = doc.entities.last().unwrap() else { panic!("expected frame") };
+    assert_eq!(frame.common.layer, "OUT_SHAPE");
+    assert_eq!(part.points[1][1], (574.007 - 80.) * (1. / 25.4));
+    assert_eq!(frame.points[0][1], (574.007 - 80. - 2.) * (1. / 25.4));
+}
+
 #[test]
 fn ordinary_export_clips_source_before_each_placement_and_unit_conversion() {
     let bytes = source(&[

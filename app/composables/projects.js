@@ -22,6 +22,7 @@
  * chemin relatif intercepte le même module).
  */
 import { unref } from 'vue'
+import { beginRestoreContext } from './restoreContext'
 import { API_ROUTES } from './apiRoutes'
 import { globalStore } from './index'
 import { titleFromFileName } from '../utils/projectTitle'
@@ -80,20 +81,35 @@ export function removeProjectFromStore(slug) {
  * local, retire l'entrée de la liste et quitte la page si on est dessus.
  *
  * @param {object} project — { slug, local?, isDemo? }
- * @param {{ currentSlug?: string }} options — slug de la page projet
+ * @param {{ currentSlug?: string, restore?: object }} options — slug de la page projet
  *   éventuellement affichée (route.params.slug), pour le navigateTo('/home').
  * @returns {Promise<{ ok: true } | { ok: false, errorKey: string }>}
  *   errorKey = 'project.deleteErrorActive' (409, un calcul tourne) ou
  *   'project.deleteError' (tout autre échec) — à traduire par t(errorKey).
  */
-export async function deleteProject(project, { currentSlug } = {}) {
+export async function deleteProject(project, { currentSlug, restore } = {}) {
+    if (restore) return removeProject(project, currentSlug, restore, true)
+    const context = beginRestoreContext()
     try {
-        await $fetch(API_ROUTES.PROJECT(project.slug), { method: 'DELETE' })
+        return await removeProject(project, currentSlug, context)
+    } finally {
+        context.stop()
+    }
+}
+
+// Un refus de compte arrête le lot. Un projet occupé ne bloque pas les suivants.
+const stale = Object.freeze({ ok: false, errorKey: 'project.deleteError' })
+
+async function removeProject(project, currentSlug, context, rollback = false) {
+    if (!context.sameOwner()) return stale
+    try {
+        await $fetch(API_ROUTES.PROJECT(project.slug), { method: 'DELETE', ...context.request })
     } catch (err) {
         // 404 : déjà supprimé (autre onglet, réponse perdue) — le but est
         // atteint, et le garder dans la liste le ferait échouer à chaque essai.
         if (err?.statusCode !== 404 && err?.status !== 404) {
             const code = err?.data?.statusMessage
+            if (code === 'project_account_changed' || (err?.statusCode ?? err?.status) === 401) return stale
             return {
                 ok: false,
                 errorKey: code === 'jobs_in_progress'
@@ -103,6 +119,14 @@ export async function deleteProject(project, { currentSlug } = {}) {
         }
     }
 
+    // Une restauration incomplète nettoie elle-même ses deux bases,
+    // y compris si le compte a changé pendant la réponse.
+    if (!context.sameOwner()) return stale
+    if (rollback) {
+        removeProjectFromStore(project.slug)
+        return { ok: true }
+    }
+
     // J-090 — purge IndexedDB après le 200 uniquement. Au mieux : le serveur a
     // déjà supprimé, une base navigateur indisponible ne doit pas laisser un
     // projet fantôme dans la liste.
@@ -110,16 +134,20 @@ export async function deleteProject(project, { currentSlug } = {}) {
         try {
             const { purgeProjectFiles } = await import('./localFilesStore')
             const { purgeProject } = await import('./localResultsStore')
+            if (!context.sameOwner()) return stale
             await purgeProjectFiles(project.slug)
+            if (!context.sameOwner()) return stale
             await purgeProject(project.slug)
             // Tôles importées du projet (jamais la bibliothèque « récentes »).
             const { deleteProjectSheets } = await import('./localSheetsStore')
+            if (!context.sameOwner()) return stale
             await deleteProjectSheets(project.slug)
         } catch {
             // Orphelins possibles sur ce poste, rien de récupérable ici.
         }
     }
 
+    if (!context.sameOwner()) return stale
     removeProjectFromStore(project.slug)
 
     // Supprimé alors qu'on consulte la page du projet → retour dashboard.
@@ -143,6 +171,15 @@ export async function deleteProject(project, { currentSlug } = {}) {
  * @returns {Promise<{ deleted: number, failed: { project: object, errorKey: string }[] }>}
  */
 export async function deleteProjects(projects, { currentSlug, onProgress } = {}) {
+    const context = beginRestoreContext()
+    try {
+        return await removeMany(projects, currentSlug, onProgress, context)
+    } finally {
+        context.stop()
+    }
+}
+
+async function removeMany(projects, currentSlug, onProgress, context) {
     const queue = (projects || []).filter(canDeleteProject)
     const viewed = currentSlug?.()
     queue.sort((a, b) => (a.slug === viewed) - (b.slug === viewed))
@@ -150,13 +187,17 @@ export async function deleteProjects(projects, { currentSlug, onProgress } = {})
     let done = 0
     for (const project of queue) {
         try {
-            const result = await deleteProject(project, { currentSlug: currentSlug?.() })
+            const result = await removeProject(project, currentSlug?.(), context)
+            if (result === stale) {
+                for (const remaining of queue.slice(done)) failed.push({ project: remaining, errorKey: stale.errorKey })
+                break
+            }
             if (!result.ok) failed.push({ project, errorKey: result.errorKey })
         } catch {
             failed.push({ project, errorKey: 'project.deleteError' })
         }
         done++
-        onProgress?.({ done, total: queue.length })
+        if (context.sameOwner()) onProgress?.({ done, total: queue.length })
     }
     return { deleted: queue.length - failed.length, failed }
 }

@@ -59,6 +59,71 @@ const recipeSheet = () => [
     })),
 ]
 
+// Le fichier témoin annonce 1000 × 1250. L’option peut utiliser des formats
+// différents. Seules les deux bornes de [Work] doivent alors changer.
+function expectWorkOnly(before, after, width, height) {
+    const ref = parseSheetCamJob(before)
+    let work = false
+    for (const line of ref.lines) {
+        if (line.kind === 'section') work = line.name === 'Work'
+        if (work && line.key === 'X2') line.value = String(width)
+        if (work && line.key === 'Y2') line.value = String(height)
+    }
+    expect(parseSheetCamJob(after).work).toEqual({ ...ref.work, x2: width, y2: height })
+    expect(after).toEqual(serializeSheetCamJob(ref))
+}
+
+describe('format réel de la tôle dans [Work]', () => {
+    const jobBytes = read(path.join(FIX, 'x4-reference.job'))
+    const sheetcamContext = { jobBytes, fileNamesBySlug: NAMES, ringsByFileSlug: RINGS }
+    const sheets = [recipeSheet(), recipeSheet()]
+    const render = (alternatives, payload = {}) => attachSheetcamJobs(alternatives, {
+        sheetcamContext, jobSheets: alternatives.map(() => sheets), payload,
+    }, { buildNestedJobs, parseSheetCamJob })
+
+    it('suit les tôles de chaque option, indépendamment de la première tôle et des marges du moteur', () => {
+        const [legacy] = render([{}])
+        const [left, bottom] = render([
+            { dxfs: [{ box: [235, 185] }, { box: [310.125, 265.75] }] },
+            { report: { sheets: [
+                { index: 1, widthMm: 235, heightMm: 185 },
+                { index: 0, widthMm: 185, heightMm: 235 },
+            ] } },
+        ], { edgeShift: 8 })
+        expectWorkOnly(legacy.jobs[0].bytes, left.jobs[0].bytes, 235, 185)
+        expectWorkOnly(legacy.jobs[1].bytes, left.jobs[1].bytes, 310.125, 265.75)
+        expectWorkOnly(legacy.jobs[0].bytes, bottom.jobs[0].bytes, 185, 235)
+        expectWorkOnly(legacy.jobs[1].bytes, bottom.jobs[1].bytes, 235, 185)
+        expect(parseSheetCamJob(legacy.jobs[0].bytes).work).toMatchObject({ x2: 1000, y2: 1250 })
+    })
+
+    it('ne transforme pas une tôle importée ni un format inconnu en rectangle', () => {
+        const [legacy] = render([{}])
+        const [mixed] = render([{
+            dxfs: [{ box: [235, 185] }, { box: [185, 235] }],
+            report: { sheets: [{ index: 0, shaped: true }, { index: 1 }] },
+        }], { shapedSheets: [{ id: 0 }] })
+        expect(mixed.jobs[0].bytes).toEqual(legacy.jobs[0].bytes)
+        expectWorkOnly(legacy.jobs[1].bytes, mixed.jobs[1].bytes, 185, 235)
+        const [unknown] = render([{ dxfs: [{ box: [235, 185] }, { box: [235, 185] }] }], { shapedSheets: [{ id: 0 }] })
+        expect(unknown.jobs).toEqual(legacy.jobs)
+        expect(render([{ dxfs: [{ box: [0, 40] }, { box: [40, Infinity] }] }])[0].jobs).toEqual(legacy.jobs)
+    })
+
+    it.each([['X1', '3'], ['Y1', '-1'], ['X2', '-1000'], ['Origin', '0'], ['isPolygon', '1'], ['Origin', '']])(
+        'préserve toute la source si la convention diffère (%s = %s)', (key, value) => {
+            const job = parseSheetCamJob(jobBytes)
+            let work = false
+            for (const line of job.lines) {
+                if (line.kind === 'section') work = line.name === 'Work'
+                if (work && line.key === key) line.value = value
+            }
+            const options = { sheets: [recipeSheet()], ringsByFileSlug: RINGS, fileNamesBySlug: NAMES }
+            const ref = buildNestedJobs(job, options)
+            expect(buildNestedJobs(job, { ...options, sheetSizes: [[235, 185]] })).toEqual(ref)
+        })
+})
+
 // Deux sources synthétiques à partir de la fixture. Chaque source annonce
 // le même nom et le même rang, tout en contenant son propre contour.
 const oneOriginal = (rank) => {
@@ -108,6 +173,18 @@ describe('export SheetCam de sources homonymes', () => {
         origin: drawing.origin,
         paths: drawing.paths.map(({ startRaw, leadIn, leadOut, moved, segments }) => ({ startRaw, leadIn, leadOut, moved, segments })),
     }))
+
+    it('conserve le bon format à chaque rang mono-source et multisource, même en réutilisant la fusion', () => {
+        const input = { ...options, sheets: [[recipeSheet()[0]], options.sheets[0], options.sheets[0]] }
+        const sheetSizes = [[235, 185], [290, 230], [450, 330]]
+        const before = buildNestedJobsFromSources([host, fan], sources, input)
+        const after = buildNestedJobsFromSources([host, fan], sources, { ...input, sheetSizes })
+        expect(after).toHaveLength(3)
+        for (const [i, file] of after.entries()) {
+            expect(file.fileName).toBe(before[i].fileName)
+            expectWorkOnly(before[i].bytes, file.bytes, ...sheetSizes[i])
+        }
+    })
 
     it('livre 1 hôte et 5 éventails avec leurs sections et leurs blocs de coupe', () => {
         const jobs = [host, fan].map(parseSheetCamJob)

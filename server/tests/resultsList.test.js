@@ -39,7 +39,8 @@ function dbOver(docs, { honorOptions }) {
                 find(filter, options = {}) {
                     seen.push(options)
                     let rows = docs.filter((d) =>
-                        Object.entries(filter).every(([k, v]) => d[k] === v))
+                        Object.entries(filter).every(([k, v]) =>
+                            v?.$ne !== undefined ? d[k] !== v.$ne : d[k] === v))
                     // Référence « document entier » : même ordre (createdAt desc).
                     rows = [...rows].sort((a, b) => b.createdAt - a.createdAt)
                     if (honorOptions) {
@@ -178,6 +179,17 @@ describe('getResults — projection, borne et index', () => {
             expect(projection[heavy]).toBeUndefined()
         }
         expect(projection.alternatives).toBeUndefined() // pas de $-projection du tableau entier
+    })
+
+    it('exclut les réservations avant la limite, par projet comme sur l’accueil', async () => {
+        const docs = Array.from({ length: RESULTS_LIMIT }, (_, i) =>
+            fullJob(i + 1, { status: 'reserving_local' }))
+        docs.push(fullJob(0, { status: 'awaiting_local' }))
+        state.db = dbOver(docs, { honorOptions: true })
+        for (const project of [undefined, 'p1']) {
+            const { items } = await getResults('u1', project)
+            expect(items.map(i => i.slug)).toEqual(['job-0'])
+        }
     })
 
     it('tri createdAt desc + limite RESULTS_LIMIT poussés au serveur Mongo', async () => {

@@ -192,21 +192,17 @@
                         class="order__offcut report__offcut"
                         data-testid="report-offcut"
                     >
-                        {{ t('report.offcut', { w: fmtLengthValue(activeReportOffcut.widthMm), h: fmtLengthValue(activeReportOffcut.heightMm), unit: unitLabel }) }}
-                        · {{ fmtArea(activeReportOffcut.areaMm2) }}
+                        {{ t('report.offcut', { dims: offcutDims(activeReportOffcut) }) }}
+                        <template v-if="activeReportOffcut.reusable != null">· {{ fmtArea(activeReportOffcut.areaMm2) }}</template>
                         <span
+                            v-if="activeReportOffcut.reusable != null"
                             class="report__badge"
                             :class="{ 'report__badge--scrap': !activeReportOffcut.reusable }"
                         >
                             {{ activeReportOffcut.reusable ? t('report.offcut.reusable') : t('report.offcut.scrap') }}
                         </span>
-                        <span class="report__hint">&nbsp;({{ t('report.offcut.atLeast') }})<HelpDot topic="offcut" /></span>
+                        <HelpDot topic="offcut" />
                     </p>
-                    <p
-                        v-else-if="activeOffcut"
-                        class="order__offcut"
-                        data-testid="report-offcut"
-                    >{{ t('report.offcut', { w: fmtLengthValue(activeOffcut.width), h: fmtLengthValue(activeOffcut.height), unit: unitLabel }) }}</p>
                 </section>
                 <!-- Lot J4-bis : les constats de réserve d'amorce. Sans eux
                      la dégradation est SÛRE mais MUETTE : un trou laissé vide
@@ -281,8 +277,9 @@
                                 <td v-if="showOffcutCol" role="cell" class="report__cell-offcut" data-testid="report-row-offcut">
                                     <span class="report__offcut-label" aria-hidden="true">{{ t('report.sheet.offcut') }}</span>
                                     <template v-if="s.offcut">
-                                        <span class="report__dims">{{ sheetDims(s.offcut.widthMm, s.offcut.heightMm) }}</span>
+                                        <span class="report__dims">{{ offcutDims(s.offcut) }}</span>
                                         <span
+                                            v-if="s.offcut.reusable != null"
                                             class="report__badge report__badge--block"
                                             :class="{ 'report__badge--scrap': !s.offcut.reusable }"
                                         >
@@ -485,14 +482,15 @@
                     @click="$emit('unlock-sheets', 'modal_actions')"
                 />
                 <MainButton
-                    v-if="resultModalData.isMultiSheet && !isLocal"
-                    :href="resultModalData.zipDownloadUrl"
-                    :label="downloadGate.anyLocked ? t('results.downloadFirstSheets', { n: downloadGate.cap }) : t('results.downloadAll')"
-                    tag="a"
-                    :isDisable="isHaveError || isUnfit"
+                    v-if="resultModalData.isMultiSheet && !isLocal && resultModalData.zipDownloadUrl"
+                    :href="hasOptions ? undefined : resultModalData.zipDownloadUrl"
+                    :label="zipLabel"
+                    :tag="hasOptions ? 'button' : 'a'"
+                    :isDisable="isHaveError || isUnfit || props.d.archiveBusy"
                     :size="sizeType.s"
                     :theme="themeType.primary"
                     trackingTag="result_download_all"
+                    @click="hasOptions && $emit('download-all')"
                 />
                 <!-- Lot J8-a — sur un projet issu d'un `.job`, le `.job` EST
                      la sortie attendue (« si je mets des .job, je m'attends à
@@ -526,9 +524,7 @@
                 <MainButton
                     v-if="resultModalData.isMultiSheet && isLocal"
                     :icon="importedLock ? iconType.lock : undefined"
-                    :label="downloadGate.anyLocked && !importedLock
-                        ? t('results.downloadFirstSheets', { n: downloadGate.cap })
-                        : t(activeJobCount ? 'results.downloadAllDxf' : 'results.downloadAll')"
+                    :label="zipLabel"
                     :isDisable="isHaveError || isUnfit"
                     :size="sizeType.s"
                     :theme="activeJobCount ? themeType.secondary : themeType.primary"
@@ -536,7 +532,7 @@
                     @click="downloadLocalAll"
                 />
                 <MainButton
-                    v-if="!resultModalData.isMultiSheet && !isLocal"
+                    v-if="!resultModalData.isMultiSheet && !isLocal && currentDxfs[0]"
                     :href="currentDxfs[0]"
                     :label="t('results.download')"
                     tag="a"
@@ -571,7 +567,7 @@
 import { iconType } from '~~/constants/icon.constants'
 import { sizeType } from '~~/constants/size.constants'
 import { themeType } from '~~/constants/theme.constants'
-import { nbspDims, showSheetOffcutColumn } from '~/utils/reportLayout'
+import { fmtOffcut, nbspDims, showSheetOffcutColumn } from '~/utils/reportLayout'
 
 const props = defineProps({ d: { type: Object, required: true } })
 const emit = defineEmits([
@@ -590,8 +586,9 @@ const fmtAreaStacked = (...a) => props.d.fmtAreaStacked(...a)
 // Dimensions d'un seul tenant (espaces insécables) et colonne « Chute » seulement
 // si elle apporte une information que le bloc de tête n'a pas déjà.
 const sheetDims = (w, h) => nbspDims(fmtLengthValue(w), fmtLengthValue(h), props.d.unitLabel)
+const offcutDims = (off) => fmtOffcut(off, props.d.unit, props.d.locale)
 const showOffcutCol = computed(() =>
-    showSheetOffcutColumn(props.d.reportSheets, props.d.activeReportOffcut || props.d.activeOffcut))
+    showSheetOffcutColumn(props.d.reportSheets, props.d.activeReportOffcut))
 const unitLabel = computed(() => props.d.unitLabel)
 const resultModalData = computed(() => props.d.resultModalData)
 const activeCounts = computed(() => props.d.activeCounts)
@@ -611,7 +608,6 @@ const placementRows = computed(() => props.d.placementRows || [])
 const placementBatches = computed(() => props.d.placementBatches)
 const placementPriorityNote = computed(() => props.d.placementPriorityNote)
 const placementCeiling = computed(() => props.d.placementCeiling)
-const activeOffcut = computed(() => props.d.activeOffcut)
 const activeAltSeed = computed(() => props.d.activeAltSeed)
 const densityPct = computed(() => props.d.densityPct)
 const freeAreaMm2 = computed(() => props.d.freeAreaMm2)
@@ -635,7 +631,8 @@ const unfitDetail = computed(() => {
         unit: unref(unitLabel),
     })
 })
-const headlineTitle = computed(() => props.d.headlineTitle)
+// Le libellé peut passer à la ligne, mais le % reste avec la valeur.
+const headlineTitle = computed(() => props.d.headlineTitle?.replace(/ %$/, '\u00a0%'))
 const activeStrategyExplain = computed(() => props.d.activeStrategyExplain)
 const name = computed(() => props.d.name)
 const exportLocked = computed(() => props.d.exportLocked)
@@ -661,6 +658,18 @@ const originOptions = computed(() => ([
 ]))
 // Essai Free d'une tôle importée (20/11) : cadenas sur chaque export, phrase dite.
 const importedLock = computed(() => Boolean(props.d.importedLock))
+const optionNumber = computed(() => (props.d.activeAlt ?? 0) + 1)
+const hasOptions = computed(() => Boolean(resultModalData.value.alternatives?.length))
+const zipLabel = computed(() => {
+    const gate = downloadGate.value
+    const partial = gate.anyLocked && !importedLock.value
+    if (resultModalData.value.alternatives?.length > 1) {
+        return ['ZIP DXF', t('result.option', { n: optionNumber.value }), props.d.copyLabel,
+            partial && t('results.downloadFirstSheetsShort', { n: gate.cap })].filter(Boolean).join(' · ')
+    }
+    return partial ? t('results.downloadFirstSheets', { n: gate.cap })
+        : t(activeJobCount.value ? 'results.downloadAllDxf' : 'results.downloadAll')
+})
 const importedUnlockLabel = computed(() => t('results.unlockImported'))
 const unlockTotal = computed(() => props.d.unlockTotal)
 const checkoutChecking = computed(() => Boolean(props.d.checkoutChecking))
@@ -817,6 +826,7 @@ defineExpose({ reportEl })
         font-size: var(--fs-18);
         font-weight: 700;
         line-height: var(--lh-title);
+        text-wrap: balance;
         color: var(--text);
     }
 
@@ -861,6 +871,7 @@ defineExpose({ reportEl })
         font-size: var(--fs-32);
         font-weight: 800;
         line-height: 1;
+        white-space: nowrap;
         color: var(--text);
         font-variant-numeric: tabular-nums;
     }

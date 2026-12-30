@@ -25,6 +25,8 @@
  * @property {(n: number) => string} fmtNumber
  * @property {(slug: string) => string} nameOf Nom affiché d'un fichier
  * @property {'mm'|'inch'} unit
+ * @property {string} [locale]
+ * @property {object|null} [offcut] Chute de l'option pour les rapports plus anciens.
  * @property {string} projectName
  * @property {string} resultId
  * @property {number} optionNumber Option affichée (1, 2, …)
@@ -54,7 +56,7 @@
  * @property {{ client?: string, reference?: string, material?: string, comment?: string }|null} fields
  */
 import { buildPartRefs, labelPoint, ringsBox, cutStats } from './sheetSvgReport.js'
-import { showSheetOffcutColumn } from './reportLayout.js'
+import { fmtOffcut, showSheetOffcutColumn } from './reportLayout.js'
 import { supplyColumn } from './reportSupply.js'
 import { maxFillRequestedBySlug } from './maxFillReport.js'
 
@@ -226,14 +228,14 @@ export function buildReportPdfModel(input) {
         figures.push({ label: t('reportPdf.fig.edge'), value: inp.fmtLength(inp.edgeMm) })
     }
     const anyShaped = rows.some((r) => r?.shaped)
-    const off = report?.offcut
+    const off = report?.offcut ?? inp.offcut
+    // Police WinAnsi, avec des espaces sécables dans les colonnes étroites.
+    const offcutDims = (o) => fmtOffcut(o, inp.unit, inp.locale).replace('≈', '~').replaceAll('\u00a0', ' ')
     if (!anyShaped && off && off.areaMm2 > 1) {
-        const kind = off.reusable ? t('report.offcut.reusable') : t('report.offcut.scrap')
-        figures.push({
-            // « au moins » dans le libellé : la valeur reste sur deux lignes au plus dans la carte.
-            label: `${t('reportPdf.fig.offcut')} (${t('report.offcut.atLeast')})`,
-            value: `${inp.fmtLength(off.widthMm)} × ${inp.fmtLength(off.heightMm)} (${kind})`,
-        })
+        const kind = off.reusable == null ? '' : t(off.reusable ? 'report.offcut.reusable' : 'report.offcut.scrap')
+        // Réserver les deux lignes de valeur aux dimensions, notamment en pouces.
+        const label = t('reportPdf.fig.offcut')
+        figures.push({ label: kind ? `${label} (${kind})` : label, value: offcutDims(off) })
     }
     if (Number(report?.holesFilled) > 0) figures.push({ label: t('reportPdf.fig.holes'), value: String(report.holesFilled) })
     if (advanced && cutKnown > 0) {
@@ -271,7 +273,7 @@ export function buildReportPdfModel(input) {
     model.notes = notes
 
     // ---- tableau des tôles -----------------------------------------------------------
-    const withOffcut = showSheetOffcutColumn(rows, report?.offcut && report.offcut.areaMm2 > 1 ? report.offcut : null)
+    const withOffcut = showSheetOffcutColumn(rows, off?.areaMm2 > 1 ? off : null)
     const columns = [
         { key: 'n', label: t('report.sheet.num'), align: 'left' },
         { key: 'format', label: t('report.sheet.format'), align: 'left' },
@@ -297,7 +299,7 @@ export function buildReportPdfModel(input) {
                 free: inp.fmtArea(s.freeAreaMm2),
                 density: s.densityPct != null ? inp.fmtPercent(s.densityPct) : '—',
             }
-            if (withOffcut) r.offcut = s.offcut ? `${inp.fmtLength(s.offcut.widthMm)} × ${inp.fmtLength(s.offcut.heightMm)}` : '—'
+            if (withOffcut) r.offcut = s.offcut ? offcutDims(s.offcut) : '—'
             if (advanced) {
                 r.cut = cuts[i] ? cutText(cuts[i].cutLengthMm) : '—'
                 r.pierces = cuts[i] ? inp.fmtNumber(cuts[i].pierceCount) : '—'

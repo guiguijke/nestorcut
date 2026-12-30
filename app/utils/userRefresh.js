@@ -67,48 +67,72 @@ export function writeFreshPlan({ getCurrent, setCurrent, applyUser, isPaid, fres
 }
 
 /**
- * @param {{ fetchUser: () => Promise<any>, apply: (fresh: object) => any, now?: () => number,
+ * @param {{ fetchUser: (owner?: string) => Promise<any>, apply: (fresh: object) => any,
+ *   applyQuota?: (fresh: object) => boolean, now?: () => number,
  *   startedAt?: number|null }} deps
  *   fetchUser lit /api/user/plan ; apply écrit le cache ET le store et rend false
  *   quand il refuse (autre compte, déconnecté).
  */
-export function createUserRefresher({ fetchUser, apply, now = Date.now, startedAt = null }) {
+export function createUserRefresher({ fetchUser, apply, applyQuota, now = Date.now, startedAt = null }) {
     let inflight = null
+    let pendingOwner = null
+    let fullPlan = false
     // `startedAt` : l'utilisateur vient d'être chargé avec la page, ce chargement
     // compte comme un relevé (pas de relecture inutile au premier retour d'onglet).
     let lastAttemptAt = startedAt
     let lastOkAt = startedAt
 
-    /** Relit le palier ; ne rejette jamais. Résout true si l'écriture a eu lieu. */
-    const refresh = () => {
+    // Un débit ou une restitution invalide toute lecture déjà partie.
+    // Plusieurs changements pendant le même GET ont besoin d'un seul GET suivant.
+    const read = () => {
         if (inflight) return inflight
         inflight = (async () => {
-            let ok = false
-            try {
-                const fresh = await fetchUser()
-                if (fresh && fresh.id) ok = (await apply(fresh)) !== false
-            } catch {
+            if (!fullPlan) await Promise.resolve()
+            let ok
+            do {
+                const owner = pendingOwner
+                pendingOwner = null
                 ok = false
-            } finally {
-                // Toute tentative compte pour la règle des 60 s ; seul un relevé réussi
-                // compte pour la règle des 5 s du clic.
+                try {
+                    const fresh = await fetchUser(owner)
+                    if (!pendingOwner && fresh?.id && (!owner || fresh.id === owner)) {
+                        ok = fullPlan ? (await apply(fresh)) !== false : applyQuota(fresh)
+                    }
+                } catch {
+                    ok = false
+                }
+            } while (pendingOwner)
+            // Une lecture des seuls soldes ne rafraîchit pas les droits.
+            if (fullPlan) {
                 lastAttemptAt = now()
                 if (ok) lastOkAt = lastAttemptAt
-                inflight = null
             }
+            fullPlan = false
+            inflight = null
             return ok
         })()
         return inflight
     }
 
+    const refresh = () => {
+        fullPlan = true
+        return read()
+    }
+
+    const refreshQuota = owner => {
+        if (!owner || !applyQuota) return Promise.resolve(false)
+        pendingOwner = owner
+        return read()
+    }
+
     /** Relit seulement si le dernier relevé RÉUSSI a plus de `maxAgeMs` (ou n'a jamais eu lieu). */
     const refreshIfOlderThan = (maxAgeMs) => {
-        if (inflight) return inflight
+        if (inflight) return refresh()
         if (lastOkAt !== null && now() - lastOkAt < maxAgeMs) return Promise.resolve(false)
         return refresh()
     }
 
-    return { refresh, refreshIfOlderThan, lastRefreshAt: () => lastAttemptAt, lastOkAt: () => lastOkAt }
+    return { refresh, refreshQuota, refreshIfOlderThan, lastRefreshAt: () => lastAttemptAt, lastOkAt: () => lastOkAt }
 }
 
 /**

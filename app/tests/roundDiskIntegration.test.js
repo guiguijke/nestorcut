@@ -44,7 +44,8 @@ async function build({ fill = false, space = 1.6, directions = ['left'], mismatc
 function workerReply(response) {
     vi.stubGlobal('Worker', class {
         postMessage({ jobSlug }) {
-            queueMicrotask(() => this.onmessage({ data: { jobSlug, ...response } }))
+            const { onmessage } = this
+            queueMicrotask(() => onmessage({ data: { jobSlug, ...response } }))
         }
         terminate() {}
     })

@@ -314,7 +314,7 @@ function noteChampion(pool, live) {
 function settleFromChampion(pool) {
     // multiBias : garde-fou — le chrono n'est jamais armé en multi-classes.
     // BPP : garde idem preferChampion (frame live ≠ solution).
-    if (pool.settled || pool.multiBias || !pool.isSpp || !pool.bestLive) return
+    if (pool.stopped() || pool.multiBias || !pool.isSpp || !pool.bestLive) return
     // Live frames round angles and translations. At zero clearance only
     // completed engine solutions may be delivered.
     if (pool.zeroClearance) return
@@ -412,12 +412,14 @@ export function resolvePoolShape({ localConfig, payload, walks, concurrency } = 
 
 // Keep the ordinary directional search whenever it completes the order.
 // Only replace a partial result with a verified placement of every copy.
-async function completeFixedDisks(jobSlug, payload, outcome, demand) {
+async function completeFixedDisks(jobSlug, payload, outcome, demand, jobDeadline) {
     const alts = outcome.result?.alternatives
     if (!outcome.ok || alts?.length !== 1 || !placedInAlt(alts[0]) || placedInAlt(alts[0]) >= demand) return outcome
     const demands = new Map(payload.instance.items.map(it => [it.id, it.demand]))
     const deadline = performance.now() + 1000
-    const layout = await relaxedDiskLayout(payload, demands, () => isPoolCancelled(jobSlug) || performance.now() >= deadline)
+    if (jobDeadline?.searchMs() === 0) return outcome
+    const layout = await relaxedDiskLayout(payload, demands, () =>
+        isPoolCancelled(jobSlug) || performance.now() >= deadline || jobDeadline?.searchMs() === 0)
     if (isPoolCancelled(jobSlug)) return { ok: false, error: 'cancelled' }
     if (!layout) return outcome
     const alt = {
@@ -427,9 +429,10 @@ async function completeFixedDisks(jobSlug, payload, outcome, demand) {
     return { ...outcome, result: { ...outcome.result, alternatives: [alt] } }
 }
 
-export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifyStripWave, keepFallbacks } = {}) {
+export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifyStripWave, keepFallbacks, deadline } = {}) {
     // Job déjà annulé (marque de cancelPool) : aucun worker ne démarre.
     if (isPoolCancelled(jobSlug)) return Promise.resolve({ ok: false, error: 'cancelled' })
+    if (deadline?.searchMs() === 0) return Promise.resolve({ ok: false, error: 'pool_failed' })
     const shape = resolvePoolShape({ payload, walks, concurrency })
     const n = shape.walks
     // Mobile / low-RAM: cap how many run at once, NEVER how many we search.
@@ -459,6 +462,7 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifySt
             slots: [],
             settled: false,
             nextWalk: 0,
+            retriedWalk: null,
             // Cover every requested direction, even on a two-core device.
             // Keep the original slot indices and seeds for a possible retry.
             waveEnd: payload.openStripTrial && verifyStripWave
@@ -502,6 +506,20 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifySt
             // Tôle illimitée : voir `lostPieces`.
             heldBack: null,
             mergeAll: false,
+            // Vérifier aussi aux retours du worker : au réveil de l'onglet
+            // les messages peuvent devancer la minuterie. Un plan retenu
+            // passe encore par tous les contrôles de finition de la commande.
+            stopped() {
+                if (!pool.settled && deadline?.searchMs() === 0) pool.expire()
+                return pool.settled
+            },
+            expire() {
+                if (pool.settled || finishSaved(pool)) return
+                const kept = bestWalkDelivery(pool, payload, masterSeed, 'merge_unavailable')
+                pool.settle(kept
+                    ? { ok: true, result: kept, memory: poolMemory(pool) }
+                    : { ok: false, error: 'pool_failed', memory: poolMemory(pool) })
+            },
             settle(outcome) {
                 if (pool.settled) return
                 // A failed worker/merge must not discard a recoverable
@@ -517,6 +535,7 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifySt
                         .sort((a, b) => compareKeys(altKey(a), altKey(b)))
                 }
                 pool.settled = true
+                clearTimeout(pool.deadlineTimer)
                 if (pool.champTimer) {
                     clearTimeout(pool.champTimer)
                     pool.champTimer = null
@@ -525,18 +544,13 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifySt
                     clearTimeout(pool.mergeTimer)
                     pool.mergeTimer = null
                 }
-                for (const slot of pool.slots) {
-                    try {
-                        slot.worker?.terminate()
-                    } catch {
-                        // déjà mort — sans conséquence
-                    }
-                }
+                for (const slot of pool.slots) releaseWorker(slot)
                 pools.delete(jobSlug)
                 resolve(outcome)
             },
         }
         pools.set(jobSlug, pool)
+        if (deadline) pool.deadlineTimer = setTimeout(pool.expire, Math.ceil(deadline.searchMs()))
 
         for (let w = 0; w < n; w++) {
             pool.slots.push({ w, worker: null, outcome: null, mergeId: null, evals: 0, evalsBanked: 0 })
@@ -546,21 +560,58 @@ export function runPool(jobSlug, payload, { onLive, walks, concurrency, verifySt
         checkAllSettled(jobSlug, pool, payload)
     })
     return payload.fixedCircles && !payload.maxFill && !payload.maxFillRun
-        ? result.then(outcome => completeFixedDisks(jobSlug, payload, outcome, demand))
+        ? result.then(outcome => completeFixedDisks(jobSlug, payload, outcome, demand, deadline))
         : result
 }
 
 function pumpQueue(jobSlug, pool, payload, masterSeed) {
-    if (pool.settled) return
+    if (pool.stopped()) return
     const n = pool.waveEnd
     const running = pool.slots.filter((s) => s.worker && !s.outcome).length
     let room = pool.conc - running
-    while (room > 0 && pool.nextWalk < n) {
+    while (room > 0 && pool.nextWalk < n && !pool.stopped()) {
         const w = pool.nextWalk++
         startWalk(jobSlug, pool, payload, masterSeed, w)
         // A synchronous construction failure produced no worker and
         // therefore no future message to restart the queue.
         if (!pool.slots[w].outcome) room -= 1
+    }
+}
+
+// Échéance absolue par recherche démarrée. Laisser le budget entier au
+// moteur, puis une marge pour le chargement, la géométrie et la copie.
+// Les compteurs et les aperçus ne repoussent jamais cette échéance.
+function walkTimeoutMs(config, demand) {
+    const seconds = Number(config.time_budget_sec)
+    const budget = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000
+    // À 600 s par recherche, huit passages en série et une reprise
+    // totalisent au plus 108 min de délais, sous les 120 min côté serveur.
+    const margin = Math.min(120_000, 90_000 + 50 * Math.max(0, demand || 0))
+    return Math.min(2_147_483_647, budget + margin)
+}
+
+function releaseWorker(slot) {
+    clearTimeout(slot.walkTimer)
+    slot.walkTimer = null
+    const worker = slot.worker
+    if (!worker) return
+    slot.worker = null
+    slot.dead = true
+    worker.removeEventListener?.('messageerror', worker.onerror)
+    worker.onmessage = worker.onerror = null
+    try {
+        worker.terminate()
+    } catch {
+        // Déjà arrêté.
+    }
+}
+
+function sendToWorker(worker, message) {
+    try {
+        worker.postMessage(message)
+        return true
+    } catch {
+        return false
     }
 }
 
@@ -574,22 +625,57 @@ function startWalk(jobSlug, pool, payload, masterSeed, w) {
         slot.outcome = { ok: false, error: String(err?.message || err) }
         return
     }
-    slot.worker.onmessage = (event) => onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed)
-    slot.worker.onerror = (event) => {
-        failSlot(jobSlug, pool, slot, payload, event?.message || 'worker error', masterSeed)
+    const worker = slot.worker
+    slot.dead = false
+    // Un événement déjà en file peut arriver après la réutilisation du slot.
+    const current = () => slot.worker === worker && !pool.stopped()
+    worker.onmessage = (event) => {
+        if (!current()) return
+        slot.received = true
+        onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed)
     }
-    slot.worker.postMessage({
+    worker.onerror = (event) => {
+        if (!current()) return
+        const error = event?.type === 'messageerror' ? 'pool_failed' : event?.message || 'worker error'
+        failSlot(jobSlug, pool, slot, payload, error, masterSeed)
+    }
+    // Certains navigateurs émettent cet événement sans exposer onmessageerror.
+    worker.addEventListener?.('messageerror', worker.onerror)
+    const engineConfig = workerEngineConfig(payload, w, pool.isSpp)
+    slot.walkTimer = setTimeout(() => {
+        if (!current() || slot.outcome) return
+        if (!pool.retriedWalk) {
+            pool.retriedWalk = slot
+            releaseWorker(slot)
+            slot.evalsBanked += slot.evals
+            slot.evals = 0
+            startWalk(jobSlug, pool, payload, masterSeed, w)
+            if (!slot.outcome) return
+        } else if (payload.openStripTrial && w === 0 && pool.retriedWalk === slot && !slot.received
+            && !pool.slots.some(s => s !== slot && (s.worker || s.outcome?.ok))) {
+            // Piste facultative entièrement muette, même après reprise.
+            // Garder le temps restant pour le calcul principal.
+            return pool.settle({ ok: false, error: 'pool_failed', memory: poolMemory(pool) })
+        }
+        failSlot(jobSlug, pool, slot, payload, 'pool_failed', masterSeed)
+    }, walkTimeoutMs(engineConfig, pool.demand))
+    const sent = sendToWorker(worker, {
         jobSlug,
         // Tôle concave : enveloppe + poches (sheetHull.js), sinon payload.instance lui-même.
         // Tôle illimitée : un walk sur deux (par tranches d'un walk par sens)
         // reçoit la seconde recette de coût du stock (`walkInstance`).
         instance: walkInstance(engineSendOf(payload).instance, payload, w,
             dirBiases(payload?.engineConfig?.biases).length),
-        engineConfig: workerEngineConfig(payload, w, pool.isSpp),
+        engineConfig,
         seed: n === 1 ? masterSeed : deriveSeed(masterSeed, w).toString(),
         live: Boolean(pool.onLive),
         worker: w,
     })
+    if (!sent) {
+        // L'appelant fait avancer la file en cas d'échec synchrone.
+        releaseWorker(slot)
+        slot.outcome = { ok: false, error: 'pool_failed' }
+    }
 }
 
 /**
@@ -829,6 +915,7 @@ function withThinItems(pool, result) {
 function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
     if (pool.settled) return
     const data = event.data || {}
+    if (slot.outcome && !(data.id && data.id === slot.mergeId)) return
     // Événement d'import `thin_items` relayé par engine.worker.js : on garde
     // les ids (jamais un règlement de solve).
     if (Array.isArray(data.thin)) {
@@ -939,6 +1026,8 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
     // solve, ne doit pas écraser slot.outcome.
     if (data.id) return
     // Règlement du solve de ce walk : { ok, result|error, memory }.
+    clearTimeout(slot.walkTimer)
+    slot.walkTimer = null
     slot.outcome = data
     if (data.ok && Array.isArray(data.result?.alternatives)) {
         for (const alt of data.result.alternatives) checkpoint(pool, payload, slot, alt)
@@ -948,13 +1037,7 @@ function onWorkerMessage(jobSlug, pool, slot, event, payload, masterSeed) {
     // across all waves. The open strip trial never sends a merge.
     const standby = pool.slots.filter(s => s !== slot && s.outcome?.ok && !s.dead && s.worker)
     if (!data.ok || payload.openStripTrial || standby.length >= MERGE_MAX_ATTEMPTS) {
-        slot.dead = true
-        try {
-            slot.worker?.terminate()
-        } catch {
-            // déjà mort
-        }
-        slot.worker = null
+        releaseWorker(slot)
     }
     pumpQueue(jobSlug, pool, payload, masterSeed ?? String(payload?.engineConfig?.prng_seed ?? '0'))
     checkAllSettled(jobSlug, pool, payload)
@@ -974,12 +1057,7 @@ function failSlot(jobSlug, pool, slot, payload, message, masterSeed) {
     if (!slot.outcome) slot.outcome = { ok: false, error: String(message || 'worker error') }
     // R-4 : ce worker est MORT (terminate ci-dessous) — il ne peut plus
     // recevoir l'op merge, ni répondre à celle déjà postée.
-    slot.dead = true
-    try {
-        slot.worker?.terminate()
-    } catch {
-        // déjà mort
-    }
+    releaseWorker(slot)
     pumpQueue(jobSlug, pool, payload, masterSeed ?? String(payload?.engineConfig?.prng_seed ?? '0'))
     checkAllSettled(jobSlug, pool, payload)
 }
@@ -992,7 +1070,7 @@ async function checkStripWave(jobSlug, pool, payload) {
     } catch {
         // A failed contour check is never a reason to drop the remaining seeds.
     }
-    if (pool.settled) return
+    if (pool.stopped()) return
     pool.checkingWave = false
     if (complete) {
         postMerge(jobSlug, pool, payload)
@@ -1004,7 +1082,7 @@ async function checkStripWave(jobSlug, pool, payload) {
 }
 
 function checkAllSettled(jobSlug, pool, payload) {
-    if (pool.settled || pool.checkingWave) return
+    if (pool.stopped() || pool.checkingWave) return
     if (pool.slots.some((s) => s.w < pool.waveEnd && !s.outcome)) return
     const n = pool.slots.length
     if (pool.waveEnd < n) return checkStripWave(jobSlug, pool, payload)
@@ -1070,7 +1148,7 @@ function completedRuns(pool) {
 }
 
 function postMerge(jobSlug, pool, payload) {
-    if (pool.settled) return
+    if (pool.stopped()) return
     // Merge déjà en vol sur un worker vivant : ne pas re-poster (le timeout
     // ci-dessous couvre la perte de la cible).
     if (pool.mergeTarget && !pool.mergeTarget.dead) return
@@ -1123,7 +1201,7 @@ function postMerge(jobSlug, pool, payload) {
     // §8.3.3 : la fusion finit la dernière tôle — la vue doit dire ce qui se
     // passe, sinon l'écran se fige sur le dernier layout pendant ~16 s.
     pool.onLive?.({ type: 'progress', stage: 'bpp-finish' })
-    target.worker.postMessage({
+    const sent = sendToWorker(target.worker, {
         id: mergeId,
         jobSlug,
         op: 'merge',
@@ -1153,12 +1231,13 @@ function postMerge(jobSlug, pool, payload) {
             n_alternatives: payload?.engineConfig?.n_alternatives,
         },
     })
+    if (!sent) return failSlot(jobSlug, pool, target, payload, 'pool_failed', pool.masterSeed)
     if (pool.mergeTimer) clearTimeout(pool.mergeTimer)
     pool.mergeTimer = setTimeout(() => {
         if (pool.settled) return
         // Cible perdue : retry sur un autre survivant, sinon settle dégradé
         // (postMerge gère les deux via alive/tentatives).
-        target.dead = true
+        releaseWorker(target)
         postMerge(jobSlug, pool, payload)
     }, mergeTimeoutMs(payload?.engineConfig?.n_alternatives))
 }

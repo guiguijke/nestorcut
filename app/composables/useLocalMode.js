@@ -76,6 +76,8 @@ export function useLocalMode(projectSlug) {
         if (err === 'sheet_shape_missing') return t('localImport.missingSheetShape')
         // Le navigateur n'a pas pu RELIRE la tôle (stockage fermé ou refusé) : autre cause, autre conseil.
         if (err === 'sheet_shape_unreadable') return t('localImport.unreadableSheetShape')
+        if (err === 'publication_unconfirmed') return t('localMode.publicationUnconfirmed')
+        if (err === 'local_storage_failed') return t('localMode.storageFailed')
         // Lot A1 (audit P3-4) : pièce/bloc trop grand pour toute tôle
         // déclarée à cet espacement — le message NOMME le fichier et son
         // étendue mesurée, comme item_geometry nomme sa pièce. Jamais le

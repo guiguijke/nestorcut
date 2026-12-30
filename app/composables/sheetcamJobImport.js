@@ -44,12 +44,13 @@ const key = (name) => String(name || '').trim().toLowerCase()
  * jamais par l'extension : un `.job` renommé `.dxf` est reconnu, et un `.dxf`
  * renommé `.job` ne l'est pas.
  */
-export async function splitSheetCamDrop(files) {
+export async function splitSheetCamDrop(files, signal) {
     const list = Array.from(files || [])
     if (!list.length) return null
     const bytesOf = new Map()
     const jobFiles = []
     for (const file of list) {
+        signal?.throwIfAborted()
         const bytes = new Uint8Array(await file.arrayBuffer())
         bytesOf.set(file, bytes)
         // Lot J8-c : TOUS les `.job` de la dépose sont des jobs de découpe —

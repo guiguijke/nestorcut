@@ -479,6 +479,7 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
     }
 
     const source = new Uint8Array(await file.arrayBuffer())
+    options.signal?.throwIfAborted()
 
     // `.job` SheetCam : reconnu par SIGNATURE (piège #31), JAMAIS envoyé au
     // wasm (il en ressortirait en « erreur d'analyse », un message faux pour
@@ -508,11 +509,12 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
             const { splitLayers } = await import('../utils/dxfLayers')
             const split = splitLayers(source, roles)
             return prepareLocalDrawing(split.cut, name, projectSlug, options, split)
-        })
+        }, options.signal)
         if (!result) return []
         if (result.record) {
             const { saveLocalFile } = await import('./localFilesStore')
-            return [await saveLocalFile(result.record)]
+            options.signal?.throwIfAborted()
+            return [await saveLocalFile(result.record, options)]
         }
     }
     return importLocalBytes(source, name, projectSlug, options)
@@ -539,7 +541,8 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
 export async function importLocalBytes(source, label, projectSlug, options = {}) {
     const record = await prepareLocalDrawing(source, label, projectSlug, options)
     const { saveLocalFile } = await import('./localFilesStore')
-    return [await saveLocalFile(record)]
+    options.signal?.throwIfAborted()
+    return [await saveLocalFile(record, options)]
 }
 
 async function prepareLocalDrawing(source, label, projectSlug, options, split = null) {
@@ -560,6 +563,7 @@ async function prepareLocalDrawing(source, label, projectSlug, options, split = 
     } catch {
         throw new Error('localImport.parseError')
     }
+    options.signal?.throwIfAborted()
     if (imported?.refusal) {
         throw tooHeavyError(imported.refusal)
     }
@@ -971,7 +975,7 @@ export function localRecordToUiFile(record) {
             width: Math.round(p.width * 10) / 10,
             height: Math.round(p.height * 10) / 10,
             color: p.color,
-            ...partOutlineNumbers(p.coordinates ?? p.coords),
+            ...partOutlineNumbers(p.coordinates ?? p.coords, block ? null : p.holes),
         })),
         // E4-a : résumé bloc, ADDITIF (fiches à une pièce inchangées).
         ...(block ? { block: { ...block, ...blockNumbers } } : {}),

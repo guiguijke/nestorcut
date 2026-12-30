@@ -382,7 +382,7 @@ export function jobKeepoutCorners(job) {
     for (const line of job.lines || []) {
         if (line.kind === 'section') { inside = line.name === 'Work/keepout'; continue }
         if (!inside || line.kind !== 'entry') continue
-        const m = /^Corner (d)([XY])$/.exec(line.key)
+        const m = /^Corner (\d)([XY])$/.exec(line.key)
         if (m) {
             const v = Number(line.value)
             if (Number.isFinite(v) && v !== 0) corners.push({ corner: m[1], axis: m[2], value: v })
@@ -601,6 +601,20 @@ export function mergeSheetCamJobs(jobs) {
     return { job: parseSheetCamJob(serializeSheetCamJob({ lines, binary: cache })), mappings }
 }
 
+// Seule convention vérifiée sur les fichiers de référence : rectangle en mm,
+// origine 6 et coin (0, 0). Préserver les autres repères et les anciens jobs.
+function resizeRectangularWork(lines, size) {
+    if (!Array.isArray(size) || size.length !== 2) return
+    const [width, height] = size
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+    const value = key => parseNumber(getEntry(lines, 'Work', key)?.trim())
+    if (value('isPolygon') !== 0 || value('Origin') !== 6 || value('X1') !== 0 || value('Y1') !== 0) return
+    const x2 = value('X2'), y2 = value('Y2')
+    if (!(x2 > 0 && y2 > 0)) return
+    if (x2 !== width) setEntry(lines, 'Work', 'X2', formatJobNumber(width))
+    if (y2 !== height) setEntry(lines, 'Work', 'Y2', formatJobNumber(height))
+}
+
 /**
  * Réécrit le `.job` avec de nouvelles poses, ses copies, son ordre de coupe.
  *
@@ -618,7 +632,7 @@ export function mergeSheetCamJobs(jobs) {
  * ne pas renvoyer à l'utilisateur le chemin absolu qu'il nous a confié
  * (règle 9). Le mettre à faux sert aux verrous de comparaison.
  */
-export function writeNestedSheetCamJob(job, { placements, order = null, maskPaths = true } = {}) {
+export function writeNestedSheetCamJob(job, { placements, order = null, maskPaths = true, sheetSize = null } = {}) {
     if (!Array.isArray(placements) || placements.length === 0) {
         throw new SheetCamJobError('sheetcamJob.noPlacements')
     }
@@ -634,6 +648,7 @@ export function writeNestedSheetCamJob(job, { placements, order = null, maskPath
     }
 
     const lines = cloneLines(job.lines)
+    resizeRectangularWork(lines, sheetSize)
 
     // 1) les ORIGINAUX : première pose, à leur rang, jamais déplacés.
     for (const [index, poses] of byPart) {

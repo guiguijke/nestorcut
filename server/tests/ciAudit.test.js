@@ -1,8 +1,45 @@
 import fs from 'node:fs'
+import semver from 'semver'
 import { describe, expect, it } from 'vitest'
 import YAML from 'yaml'
 
 const read = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
+
+describe('Node — développement, images et CI', () => {
+    const pinned = read('.nvmrc').trim()
+
+    it.each(['pull_request', 'push'])('déclenche app-ci sur %s pour chaque source de version Node', event => {
+        const workflow = YAML.parse(read('.github/workflows/app-ci.yml'))
+        const paths = (workflow.on ?? workflow[true])[event].paths
+        expect(paths).toEqual(expect.arrayContaining([
+            '.nvmrc', 'Dockerfile', 'admin/**', 'package.json', 'package-lock.json',
+            '.github/workflows/app-ci.yml', '.github/workflows/geometry-locks.yml',
+        ]))
+    })
+
+    it.each(['app-ci', 'geometry-locks'])('utilise la version précise de .nvmrc dans %s', workflow => {
+        const { jobs } = YAML.parse(read(`.github/workflows/${workflow}.yml`))
+        const versions = Object.values(jobs).flatMap(job => job.steps || [])
+            .filter(step => step.uses?.startsWith('actions/setup-node@'))
+            .map(step => step.with['node-version'])
+        expect(versions).toEqual([pinned, pinned])
+    })
+
+    it.each(['', 'admin/'])('respecte les moteurs du verrou pour %spackage.json et son image', dir => {
+        const { engines } = JSON.parse(read(dir + 'package.json'))
+        const { packages } = JSON.parse(read(dir + 'package-lock.json'))
+        expect(packages[''].engines.node).toBe(engines.node)
+        expect(pinned).toMatch(/^24\.\d+\.\d+$/)
+        expect(semver.satisfies(pinned, engines.node)).toBe(true)
+        const docker = read(dir + 'Dockerfile')
+        expect(docker.match(/^ARG NODE_VERSION=(\S+)/m)?.[1]).toBe(pinned)
+        expect(docker).toContain('FROM node:${NODE_VERSION}-slim AS base')
+        // Toute la plage annoncée doit être compatible avec les dépendances verrouillées.
+        const conflicts = Object.entries(packages).filter(([, pkg]) => pkg.engines?.node
+            && !semver.subset(engines.node, pkg.engines.node))
+        expect(conflicts.map(([name, pkg]) => [name, pkg.engines.node])).toEqual([])
+    })
+})
 
 describe('audits automatiques — dependabot', () => {
     const cfg = YAML.parse(read('.github/dependabot.yml'))

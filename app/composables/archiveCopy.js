@@ -1,3 +1,4 @@
+import { withRestoreContext } from './restoreContext'
 import { API_ROUTES } from './apiRoutes'
 import { openProjectFile } from './projectFileClient'
 import { listProjectSheets } from './localSheetsStore'
@@ -14,7 +15,7 @@ function requireArchive(condition) {
 // Les réimporter renuméroterait les poignées utilisées à l'export.
 async function fetchDrawing(slug, budget) {
     const bytes = await $fetch('/api/files/project/dxf/' + encodeURIComponent(slug), {
-        responseType: 'arrayBuffer', cache: 'no-store',
+        responseType: 'arrayBuffer', cache: 'no-store', retry: 0,
     })
     requireArchive(bytes instanceof ArrayBuffer && bytes.byteLength > 0)
     budget.remaining -= bytes.byteLength
@@ -24,10 +25,11 @@ async function fetchDrawing(slug, budget) {
     return bytes
 }
 
-async function archivedRecord(file, budget, addedAt) {
+async function archivedRecord(file, budget, addedAt, isCurrent) {
     const { slug, name, parts, findings, explodedFromSlug, explodedFrom, explodedIndex } = file
     requireArchive(slug && slug !== '.' && slug !== '..' && parts?.length && !file.expired && file.processingStatus === 'done')
     const dxfBytes = await fetchDrawing(slug, budget)
+    requireArchive(isCurrent())
     const index = readDxfEntities(dxfBytes)
     for (const part of parts) {
         requireArchive(part.handles?.length && part.handles.every(handle => {
@@ -47,7 +49,7 @@ async function archivedRecord(file, budget, addedAt) {
         // création conserve ses octets courants pour sa première retouche.
         if (!explodedFromSlug || file.inheritedScale !== true) {
             record.origDxfBytes = await fetchDrawing(slug + '.orig', budget)
-            requireArchive(readDxfEntities(record.origDxfBytes)?.size > 0)
+            requireArchive(isCurrent() && readDxfEntities(record.origDxfBytes)?.size > 0)
         }
     }
     return record
@@ -59,14 +61,23 @@ async function archivedRecord(file, budget, addedAt) {
  * premier POST, fabrique de nouveaux identifiants et réutilise le retour
  * arrière normal en cas d'échec IndexedDB. Aucun résultat n'est recopié.
  */
-export async function copyArchive({ slug, title, settings, appVersion, isCurrent, seedProjectSnapshot }) {
+export async function copyArchive(options) {
+    requireArchive(options.restore || typeof options.isCurrent === 'function')
+    return withRestoreContext(options, restore => restoreArchive(options, restore))
+}
+
+async function restoreArchive({ slug, title, settings, appVersion, seedProjectSnapshot }, restore) {
+    const { isCurrent } = restore
     requireArchive(slug && slug !== '.' && slug !== '..' && isCurrent())
-    const archive = await $fetch(API_ROUTES.PROJECT(encodeURIComponent(slug)) + '/archive', { cache: 'no-store' })
-    requireArchive(archive.slug === slug && !archive.local && !archive.isDemo)
+    const archive = await $fetch(API_ROUTES.PROJECT(encodeURIComponent(slug)) + '/archive', {
+        cache: 'no-store', retry: 0, ...restore.request,
+    })
+    requireArchive(isCurrent() && archive.slug === slug && !archive.local && !archive.isDemo)
     const files = new Map(archive.files.map(file => [file.slug, file]))
     requireArchive(files.size && files.size <= PROJECT_FILE_LIMITS.pieces
         && files.size === settings.files.length && files.size === archive.files.length)
     const sheets = await listProjectSheets(slug)
+    requireArchive(isCurrent())
     // writeProjectFile sait rabattre une forme manquante sur ses dimensions.
     // Ici l'absence de la forme ou des zones interdites interdit toute copie.
     for (const sheet of settings.params.sheets) {
@@ -81,7 +92,8 @@ export async function copyArchive({ slug, title, settings, appVersion, isCurrent
         requireArchive(selection.ratio == null || isValidRatio(selection.ratio))
         requireArchive(selection.maxFillPriority == null || isValidRatio(selection.maxFillPriority))
         files.delete(selection.slug)
-        const record = await archivedRecord(file, budget, new Date(start + pieces.length).toISOString())
+        const record = await archivedRecord(file, budget, new Date(start + pieces.length).toISOString(), isCurrent)
+        requireArchive(isCurrent())
         pieces.push({ ...selection, record })
     }
     const bytes = await writeProjectFile({
@@ -89,5 +101,6 @@ export async function copyArchive({ slug, title, settings, appVersion, isCurrent
         unit: settings.paramsUnit, params: settings.params, paramsUnit: settings.paramsUnit,
         pieces, sheets,
     })
-    return openProjectFile(new Blob([bytes]), { copyFrom: slug, isCurrent, seedProjectSnapshot })
+    requireArchive(isCurrent())
+    return openProjectFile(new Blob([bytes]), { copyFrom: slug, restore, seedProjectSnapshot })
 }

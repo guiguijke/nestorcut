@@ -268,3 +268,39 @@ describe('deleteProjects', () => {
         expect(projectSlugs()).toEqual(['beta', 'demo'])
     })
 })
+
+describe('suppression liée au compte affiché', () => {
+    it.each(['single', 'batch'])('aucune purge, navigation ou suite tardive (%s)', async mode => {
+        const user = { id: 'A / é' }
+        vi.stubGlobal('authStore', { getters: { user } })
+        try {
+            globalThis.$fetch = vi.fn(async () => { user.id = 'B'; return { ok: true } })
+            if (mode === 'single') await deleteProject(localProject, { currentSlug: 'beta' })
+            else await deleteProjects([localProject, cloudProject])
+            expect(globalThis.$fetch).toHaveBeenCalledExactlyOnceWith('/api/project/beta', {
+                method: 'DELETE', headers: { 'X-NestorCut-Expected-Owner': 'A%20%2F%20%C3%A9' },
+            })
+            expect(state.purgedFiles).toEqual([])
+            expect(state.purgedResults).toEqual([])
+            expect(state.deletedSheets).toEqual([])
+            expect(globalThis.navigateTo).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('un cookie discordant arrête le lot dès le premier refus de propriétaire', async () => {
+        vi.stubGlobal('authStore', { getters: { user: { id: 'A' } } })
+        try {
+            globalThis.$fetch = vi.fn().mockRejectedValue({ status: 409, data: { statusMessage: 'project_account_changed' } })
+            const result = await deleteProjects([localProject, cloudProject])
+            expect(globalThis.$fetch).toHaveBeenCalledOnce()
+            expect(result.deleted).toBe(0)
+            expect(result.failed).toHaveLength(2)
+            expect(state.purgedFiles).toEqual([])
+            expect(globalThis.navigateTo).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+})

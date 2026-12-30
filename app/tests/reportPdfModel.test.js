@@ -3,6 +3,8 @@ import { buildReportPdfModel, fixedOrderDemand, reportPlacementCounts } from '~~
 import { buildReportPdf } from '~~/app/utils/reportPdf'
 import { parseSheetSvg } from '~~/app/utils/sheetSvgReport'
 import { reportPdfState } from '~~/app/utils/reportExport'
+import { LOCALES, translate } from '~~/app/utils/i18n/index'
+import { fmtLength as lengthIn, fmtArea as areaIn } from '~~/app/utils/units'
 import { checkPdfStructure, pageStreams } from './pdfTestHelpers'
 
 // Dictionnaire de test : la clé elle-même, params en suffixe (le modèle ne traduit rien d'autre).
@@ -57,6 +59,57 @@ function input(over = {}) {
         ...over,
     }
 }
+
+describe('chutes dans le PDF final', () => {
+    // Textes réellement imprimés, y compris les lignes du tableau et les
+    // caractères WinAnsi échappés (×, accents et parenthèses).
+    function printed(model) {
+        const ops = pageStreams(buildReportPdf(model)).join('\n')
+        return [...ops.matchAll(/ Td \((.*)\) Tj ET/g)]
+            .map(([, text]) => text.replace(/\\([0-7]{3}|.)/g, (_, c) =>
+                c.length === 3 ? String.fromCharCode(parseInt(c, 8)) : c))
+            .join(' ')
+    }
+
+    it.each(LOCALES)('imprime le statut et les deux dimensions dans la carte et les dimensions de chaque tôle (%s)', locale => {
+        const tr = (key, params) => translate(key, locale, params)
+        const sizes = [
+            [4476.767, 3990, '176.25067 × 157.08661"'],
+            [1499.795, 2999.963, '59.04705 × 118.10878"'],
+            [49.977, 100, '1.9676 × 3.93701"'],
+        ]
+        for (const unit of ['inch', 'mm']) for (const [widthMm, heightMm, inches] of sizes) {
+            const reusable = Math.min(widthMm, heightMm) >= 100
+            const offcut = { widthMm, heightMm, areaMm2: widthMm * heightMm, reusable }
+            const other = { widthMm: 20, heightMm: 10, areaMm2: 200, reusable: false }
+            const m = buildReportPdfModel(input({
+                unit, locale, t: tr, report: { offcut },
+                fmtLength: v => lengthIn(v, unit, locale),
+                fmtArea: v => areaIn(v, unit, locale),
+                sheets: [offcut, other].map((cut, i) => sheetRow(i, i ? 1 : 3, {
+                    offcut: cut, widthMm: 5000, heightMm: 4000,
+                })),
+            }))
+            const dims = value => '~ ' + (locale === 'en' ? value : value.replaceAll('.', ','))
+            const expected = dims(unit === 'inch' ? inches : `${widthMm} × ${heightMm} mm`)
+            const second = dims(unit === 'inch' ? '0.7874 × 0.3937"' : '20 × 10 mm')
+            const kind = tr(reusable ? 'report.offcut.reusable' : 'report.offcut.scrap')
+            for (const paper of ['a4', 'letter']) {
+                const text = printed({ ...m, paper })
+                expect(text).toContain(`${tr('reportPdf.fig.offcut')} (${kind}) ${expected}`)
+                expect(text.split(expected)).toHaveLength(3) // carte et première ligne
+                expect(text).toContain(second)
+            }
+        }
+    })
+
+    it('conserve les dimensions d’une ancienne chute sans en déduire le statut', () => {
+        const m = buildReportPdfModel(input({
+            report: {}, offcut: { widthMm: 140, heightMm: 130, areaMm2: 18200 },
+        }))
+        expect(m.figures).toContainEqual({ label: 'reportPdf.fig.offcut', value: '~ 140 × 130 mm' })
+    })
+})
 
 describe('displayed layout quantities', () => {
     const first = { requested: 91, placed: 91 }
@@ -123,7 +176,7 @@ describe('buildReportPdfModel : contenu avancé', () => {
         expect(byLabel['reportPdf.fig.placed']).toBe('4 / 4')
         expect(byLabel['reportPdf.fig.edge']).toBe('5 mm')
         expect(byLabel['reportPdf.fig.holes']).toBe('1')
-        expect(Object.entries(byLabel).find(([k]) => k.startsWith('reportPdf.fig.offcut'))[1]).toContain('400 mm × 300 mm')
+        expect(byLabel['reportPdf.fig.offcut (report.offcut.reusable)']).toBe('~ 400 × 300 mm')
         // Périmètres : 3 x (300) + 1 pièce a (300) + trou (120) + b (240) ... voir calcul ci-dessous
         const perim = (w, h) => 2 * (w + h)
         const expected = perim(100, 50) * 3 + perim(40, 20) + perim(60, 60)

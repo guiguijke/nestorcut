@@ -252,6 +252,7 @@ fn band_offcut(
             continue;
         }
         for (w, h) in [(sw - x1, sh), (sw, sh - y1), (sw, y0), (x0, sh)] {
+            let (w, h) = (w.min(sw), h.min(sh));
             let area = w * h;
             if w > 0.0 && h > 0.0 && best.as_ref().map_or(true, |b| area > b.area) {
                 best = Some(Offcut { width: w, height: h, area });
@@ -261,7 +262,8 @@ fn band_offcut(
     best
 }
 
-/// largest_empty_rectangle — scan exact (petits layouts) sinon band offcut.
+/// Plus grand rectangle garanti par les enveloppes des pièces (petits
+/// placements), sinon meilleure bande périphérique.
 pub fn largest_empty_rectangle(containers: &[Container], items: &[Item]) -> Option<Offcut> {
     let by_id: std::collections::HashMap<&str, &Item> =
         items.iter().map(|i| (i.id.as_str(), i)).collect();
@@ -293,8 +295,8 @@ pub fn largest_empty_rectangle(containers: &[Container], items: &[Item]) -> Opti
                 placed_polys.push(placed(item, t).0);
             }
         }
-        // Candidats xs/ys = sommets de l'espace LIBRE (sheet − placed), comme
-        // Python qui lit les coordonnées des anneaux du polygone free.
+        // Conserver le budget de l'arrangement, comme le chemin historique.
+        // Ses sommets ne donnent pas les bornes exactes de chaque pièce.
         let (mut xs, mut ys) = free_space_vertices(sw, sh, &placed_polys);
         xs.push(0.0);
         xs.push(sw);
@@ -308,38 +310,36 @@ pub fn largest_empty_rectangle(containers: &[Container], items: &[Item]) -> Opti
             bailed = true;
             break;
         }
+        // Une pièce bloque toute sa portée en Y, comme dans metrics.py.
+        // Le blocage ne change donc qu'aux extrémités X des enveloppes.
+        // Utiliser les bornes réelles, sans arrondi, limitées à la tôle.
+        xs.clear();
+        xs.extend([0.0, sw]);
+        let mut bounds = Vec::with_capacity(placed_polys.len());
+        for poly in &placed_polys {
+            let [l, b, r, t] = geom::ring_bounds(poly);
+            let (l, b, r, t) = (l.max(0.0), b.max(0.0), r.min(sw), t.min(sh));
+            if l < r && b < t {
+                xs.extend([l, r]);
+                bounds.push([l, b, r, t]);
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        bounds.sort_by(|a, b| a[1].total_cmp(&b[1]));
         for i in 0..xs.len() {
             for j in (i + 1)..xs.len() {
                 let (x1, x2) = (xs[i], xs[j]);
-                if x2 - x1 <= 0.0 {
-                    continue;
-                }
-                let mut blockers: Vec<(f64, f64)> = Vec::new();
-                for poly in &placed_polys {
-                    if geom::poly_intersects_rect(poly, x1, 0.0, x2, sh) {
-                        let b = geom::ring_bounds(poly);
-                        blockers.push((b[1], b[3]));
+                let (mut top, mut span) = (0.0_f64, 0.0_f64);
+                for &[l, b, r, t] in &bounds {
+                    // Un simple contact ne bloque pas la bande. Toute
+                    // pénétration, même inférieure à un micron, la bloque.
+                    if l < x2 && x1 < r {
+                        span = span.max(b - top);
+                        top = top.max(t);
                     }
                 }
-                let span = if blockers.is_empty() {
-                    sh
-                } else {
-                    blockers.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                    let mut merged: Vec<[f64; 2]> = vec![[blockers[0].0, blockers[0].1]];
-                    for blk in &blockers[1..] {
-                        let last = merged.len() - 1;
-                        if blk.0 <= merged[last][1] {
-                            merged[last][1] = merged[last][1].max(blk.1);
-                        } else {
-                            merged.push([blk.0, blk.1]);
-                        }
-                    }
-                    let mut span = merged[0][0];
-                    for k in 0..merged.len() - 1 {
-                        span = span.max(merged[k + 1][0] - merged[k][1]);
-                    }
-                    span.max(sh - merged[merged.len() - 1][1])
-                };
+                span = span.max(sh - top);
                 let area = (x2 - x1) * span;
                 if area > 0.0 && best.as_ref().map_or(true, |b| area > b.area) {
                     best = Some(Offcut { width: x2 - x1, height: span, area });

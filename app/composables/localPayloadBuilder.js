@@ -11,7 +11,8 @@
  * app/tests/localPayloadBuilder.test.js contre fixtures générées par le
  * pipeline Python) :
  *   a) input_items : ids séquentiels 0..n-1 (fichier × pièce), rotations
- *      [0,90,180,270] par défaut, simplification Douglas-Peucker 0.05 mm
+ *      [0,90,180,270] par défaut, réduction sans perte à contact sans marge,
+ *      sinon simplification Douglas-Peucker 0.05 mm
  *      (SIMPLIFY_MM) des anneaux AVANT tout — garde validité : anneau
  *      simplifié auto-intersectant ou < 3 points ⇒ anneau d'origine
  *      conservé (miroir du preserve_topology shapely de _simplify_part).
@@ -430,6 +431,27 @@ export function simplifyRing(ring, tol = SIMPLIFY_MM) {
     if (ringAreaAbs(kept) === 0) return original
     if (ringSelfIntersects(kept)) return original
     return [...kept.map((p) => [...p]), [...kept[0]]]
+}
+
+// À contact sans marge, même une pointe sous 0,05 mm peut traverser la pièce
+// voisine. Retirer en une passe les seuls sommets sûrement sur le segment.
+// Pour une diagonale, deux coordonnées entières bornées par 2^25 donnent
+// des produits exacts (au plus 2^52). Dans le doute, conserver le sommet.
+function contactRing(ring) {
+    const n = isClosedRing(ring) ? ring.length - 1 : ring.length
+    if (n <= 3) return ring.map(p => [...p])
+    const exact = v => Number.isInteger(v) && Math.abs(v) <= 2 ** 25
+    const kept = [[...ring[0]]]
+    for (let i = 1; i < n; i++) {
+        const a = kept[kept.length - 1], p = ring[i], b = ring[(i + 1) % n]
+        if ((p[0] === a[0] && p[1] === a[1]) || (p[0] === b[0] && p[1] === b[1])) continue
+        if (onSegment(a, b, p) && (a[0] === b[0] || a[1] === b[1]
+            || (orient(a, b, p) === 0 && a.every(exact) && b.every(exact) && p.every(exact)))) continue
+        kept.push([...p])
+    }
+    if (kept.length < 3) return ring.map(p => [...p])
+    kept.push([...kept[0]])
+    return kept
 }
 
 /** Miroir de core/main.py `_simplify_part` : allège outer + trous. */
@@ -1405,6 +1427,8 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
 
     // a) input_items : ids séquentiels fichier × pièce, géométrie simplifiée
     //    AVANT tout (miroir de convert_files_to_input_items).
+    const activeFiles = (files || []).filter((file) => file.ratio != null || Number(file.count) > 0)
+    const { margin, zeroMargin } = spacingMargins(activeFiles, requestedSpace, spacingGeometry)
     const inputItems = []
     // Constats de réserve d'amorce, un par pièce concernée — ADDITIF, et
     // destiné à la fiche (un refus doit se voir, pas se taire).
@@ -1425,10 +1449,11 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         const processed = []
         for (let partIndex = 0; partIndex < parts.length; partIndex++) {
             const part = parts[partIndex]
-            let { coords, holes } = simplifyPart(
-                part.coordinates ?? part.coords ?? [],
-                part.holes ?? [],
-            )
+            const outer = part.coordinates ?? part.coords ?? []
+            const inner = part.holes ?? []
+            let { coords, holes } = requestedSpace === 0 && margin === 0 && count > 0
+                ? { coords: contactRing(outer), holes: inner.map(contactRing) }
+                : simplifyPart(outer, inner)
             // --- réserve d'amorce (lot J4), pour les pièces venues d'un `.job`
             //
             // L'ORDRE N'EST PAS ARBITRAIRE : la réserve s'applique APRÈS la
@@ -1605,8 +1630,6 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         perFileCounter.set(item.file_slug, part + 1)
     }
 
-    const activeFiles = (files || []).filter((file) => file.ratio != null || Number(file.count) > 0)
-    const { margin, zeroMargin } = spacingMargins(activeFiles, requestedSpace, spacingGeometry)
     const touchingCircleLayouts = spacingGeometry && requestedSpace === 0 && edgeShift === 0 && margin > 0
         && !hasShaped && !hasUnlimited && !maxFillOn
         ? planTouchingCircles(activeFiles, inputItems, sheets, spacingGeometry.entityIndex, margin)
@@ -1660,7 +1683,14 @@ export async function buildLocalPayload({ files, params = {}, profile = {}, sour
         const diagnostic = placementDiagnostic(item, itemMap[item.id], sheets, {
             space: requestedSpace, edge: requestedEdge ?? requestedSpace, margin: curveMargin0,
         }, rotatedBBoxSize)
-        if (edgeShift > 0 && unplaceable.every(({ item }) => itemFitsSheets(item.coords, item.rotations, sheets, space).fits)) {
+        // Conserver le motif historique du refus de bord à jeu nul. Le contour
+        // réduit ne sert qu'à classer un refus déjà acquis. Le diagnostic et
+        // le calcul du bord maximal restent fondés sur le contour réel.
+        const fitBeforeEdge = ({ item }) => {
+            const fits = ring => itemFitsSheets(ring, item.rotations, sheets, space).fits
+            return fits(item.coords) || (space === 0 && item.count > 0 && fits(simplifyRing(item.coords)))
+        }
+        if (edgeShift > 0 && unplaceable.every(fitBeforeEdge)) {
             const err = edgeRefusal('edge_too_large', await edgeTooLargeDetail(edgeCtx, requestedEdge))
             err.__diagnostic = diagnostic
             throw err

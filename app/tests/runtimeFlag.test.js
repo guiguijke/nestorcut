@@ -20,6 +20,8 @@ it('overrides stale server preferences without contacting the server or suggesti
         mode.setMode('server')
         expect(saved.value).toMatchObject({ mode: 'local', canToggle: false })
         expect(mode.mapError('crash')).toBe('localMode.crashLocal')
+        expect(mode.mapError('local_storage_failed')).toBe('localMode.storageFailed')
+        expect(mode.mapError('publication_unconfirmed')).toBe('localMode.publicationUnconfirmed')
         expect(fetch).not.toHaveBeenCalled()
     } finally {
         vi.unstubAllGlobals()

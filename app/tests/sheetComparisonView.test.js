@@ -27,7 +27,7 @@ async function setup() {
         globals: {
             useLocale: () => ({
                 t: (key, params) => i18n.translate(key, locale.value, params), locale,
-                fmtNumber: n => i18n.formatNumber(n, locale.value, 0),
+                fmtNumber: (n, digits) => i18n.formatNumber(n, locale.value, digits),
                 fmtPercent: n => i18n.formatPercent(n, locale.value),
             }),
             useRuntimeConfig: () => ({ public: { paidPlansDisabled: false } }),
@@ -61,6 +61,59 @@ async function setup() {
 }
 
 describe('sheet comparison in the project', () => {
+    it('shows the priced option, actual duration, search budget and exact price differences on screen, print and CSV', async () => {
+        const { view, props, find, change, finish, user } = await setup()
+        await change('price-0', '34')
+        await change('price-1', '75.01')
+        await change('load', '4')
+        await finish()
+        Object.assign(props.results[0], { option: 1, elapsedMs: 14501, budgetSec: 13 })
+        Object.assign(props.results[1], { option: 0, elapsedMs: 5250, budgetSec: 13 })
+        user.value.compute.level = 'standard'
+        await nextTick()
+        expect(view.textOf(find('row-0'))).toContain('Option du plan 2')
+        expect(view.textOf(find('row-0'))).toContain('Budget de recherche (s) 13 Temps écoulé (s) 14,501')
+        expect(view.textOf(find('row-1'))).toContain('Écart au coût minimal 3,01 €')
+
+        document.body = { children: [] }
+        let printed
+        vi.stubGlobal('window', { print: () => { printed = view.textOf(document.body) } })
+        await view.click(find('print'))
+        expect(printed).toContain('Option du plan 2 1')
+        expect(printed).toContain('Budget de recherche (s) 13 13 Temps écoulé (s) 14,501 5,25')
+        expect(printed).toContain('Écart au coût minimal 0,00 € 3,01 €')
+        expect(view.textOf(document.body)).toBe('')
+
+        document.createElement = () => ({ click: vi.fn() })
+        const createObjectURL = vi.fn(() => 'blob:quote')
+        vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() })
+        await view.click(find('csv'))
+        const [header, a, b] = (await createObjectURL.mock.calls[0][0].text()).split('\r\n')
+        expect(header).toContain('Option du plan,Écart au coût minimal (€),Budget de recherche (s),Temps écoulé (s)')
+        expect(a).toMatch(/,2,0\.00,13,14\.501$/)
+        expect(b).toMatch(/,1,3\.01,13,5\.250$/)
+    })
+
+    it('states why a search is excluded and avoids ranking interrupted or unequal trials', async () => {
+        const { view, props, find, finish } = await setup()
+        await finish()
+        props.results[0].budgetSec = 13
+        props.results[1].budgetSec = 10
+        await nextTick()
+        expect(view.textOf(find('results'))).toContain('Les budgets de recherche ne sont pas comparables')
+        expect(view.textOf(find('results'))).not.toContain('Meilleur choix')
+        for (const [reason, text] of [
+            ['search', 'Un autre placement reste possible'],
+            ['geometry', 'Format incompatible avec ces réglages'],
+            ['interrupted', 'Calcul interrompu'],
+        ]) {
+            props.results[1] = { index: 1, reason, error: 'refusal' }
+            await nextTick()
+            expect(view.textOf(find('row-1'))).toContain(text)
+            expect(view.textOf(find('results'))).not.toContain('Meilleur choix')
+        }
+    })
+
     it('waits for the selected layout and disables it again after deletion', async () => {
         const { props, find, finish } = await setup()
         const available = ref([])

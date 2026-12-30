@@ -49,6 +49,7 @@ beforeEach(() => {
 
 const lockedCalls = () =>
     vi.mocked(trackEvent).mock.calls.filter(([, action]) => action === 'download_nested_result_dxf_locked')
+const visibleJob = slug => ({ slug, ownerId: 'u1', status: { $ne: 'reserving_local' } })
 
 describe('GET /api/files/result/dxf/[file] — verrou des tôles (O2)', () => {
     it('tôle 1, Free : servie, aucune requête de palier ni de job', async () => {
@@ -78,7 +79,7 @@ describe('GET /api/files/result/dxf/[file] — verrou des tôles (O2)', () => {
         expect(vi.mocked(trackEvent).mock.calls.some(([, a]) => a === 'download_nested_result_dxf_file')).toBe(false)
         // Job retrouvé par son slug sur l'index `slug` — aucun $or.
         expect(state.findOne).toHaveBeenCalledTimes(1)
-        expect(state.findOne.mock.calls[0][0]).toEqual({ slug: 'x', ownerId: 'u1' })
+        expect(state.findOne.mock.calls[0][0]).toEqual(visibleJob('x'))
     })
 
     it('tôle 3, payant (plafond Infinity, reprise Stripe comprise) : servie', async () => {
@@ -131,13 +132,13 @@ describe('GET /api/files/result/dxf/[file] — verrou des tôles (O2)', () => {
             statusCode: 403,
             data: { reason: 'sheet_download_locked', cap: 2, sheet: 12 },
         })
-        expect(state.findOne.mock.calls[0][0]).toEqual({ slug: 'x', ownerId: 'u1' })
+        expect(state.findOne.mock.calls[0][0]).toEqual(visibleJob('x'))
         expect(lockedCalls()[0][2]).toEqual({ sheet: '12' })
     })
 
     it('nom hérité sans _alt, Free : job cherché par son slug', async () => {
         await expect(dxfRoute(ev('old-job_part_3.dxf'))).rejects.toMatchObject({ statusCode: 403 })
-        expect(state.findOne.mock.calls[0][0]).toEqual({ slug: 'old-job', ownerId: 'u1' })
+        expect(state.findOne.mock.calls[0][0]).toEqual(visibleJob('old-job'))
     })
 
     it('sans session : sendOwnedBucketFile répond (401), aucun resolver appelé', async () => {

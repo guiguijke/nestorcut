@@ -7,6 +7,12 @@ import { buildLocalPayload, simplifyPart, computeSpacingMargin } from '../compos
 import { readDxfEntities } from '../utils/dxfEntities'
 import { makeSheetRecord } from '../utils/sheetShape'
 
+const saved = vi.hoisted(() => new Map())
+vi.mock('../composables/localResultsStore', async original => ({
+    ...await original(),
+    saveLocalResult: async record => { saved.set(record.slug, structuredClone(record)) },
+}))
+
 vi.mock('../composables/geometryClient', () => ({
     geoExportSvgSheet: vi.fn(async () => '<svg/>'),
     // Bouchon du rapport wasm : spacingOk = écart minimal >= space - 0,01
@@ -311,6 +317,7 @@ it('un résultat partiel ne propose 0 mm que si sa capacité couvre la réserve 
         const { runLocalJobPrivate } = await import('../composables/localJobPrivate')
         const result = await runLocalJobPrivate('job-circles', { projectSlug: 'p' })
         expect(result.ok, result.error).toBe(true)
+        expect(saved.get('job-circles').alternatives).toEqual(result.alternatives)
         const [, quota] = fetch.mock.calls.find(([url]) => url.endsWith('/local-quota'))
         expect(quota.body.unfit).toMatchObject({ reason: 'partial', unplaced: 1, maxSpacingForFitMm: 0 })
         expect(quota.body.unfit).not.toHaveProperty('maxSpacingZeroFits')
@@ -356,8 +363,10 @@ it('les DXF des tôles rectangulaires serrées tiennent exactement les tangences
             vi.stubGlobal('$fetch', vi.fn(async (url) => url.endsWith('/local-payload')
                 ? { mode: 'client-built', files: [{ ...file, count }, { ...ignored, count: 0 }], params, localConfig: { walks: 1 } }
                 : { ok: true }))
+            saved.clear()
             const result = await runLocalJobPrivate('job-tangence', { projectSlug: 'p' })
             expect(result.ok, result.error).toBe(true)
+            expect(saved.get('job-tangence').alternatives).toEqual(result.alternatives)
             expect(result.alternatives).toHaveLength(1)
             const [alt] = result.alternatives
             expect(alt.report).toMatchObject({ overlapFree: true, insideSheet: true, smallestGapMm: 0, unplaced: 0 })

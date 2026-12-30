@@ -17,6 +17,7 @@
 <script setup>
 import { themeType } from '~~/constants/theme.constants'
 import { sizeType } from '~~/constants/size.constants'
+import { beginRestoreContext } from '~/composables/restoreContext'
 import { canCopyArchive } from '~/utils/archiveAvailability'
 
 const props = defineProps({
@@ -37,24 +38,32 @@ onBeforeUnmount(() => { active = false })
 async function copy() {
     if (busy.value || !canCopy.value) return
     const { slug, title } = props
-    const isCurrent = () => active && props.slug === slug && filesStore.getters.projectSlug === API_ROUTES.PROJECT(slug)
-    if (!isCurrent()) return
+    const restore = beginRestoreContext(() => active && props.slug === slug
+        && filesStore.getters.projectSlug === API_ROUTES.PROJECT(slug))
     busy.value = true
     failed.value = false
     try {
+        if (!restore.owner || !restore.isCurrent()) return
         const settings = filesStore.actions.projectFileSettings()
         const { copyArchive } = await import('~/composables/archiveCopy')
+        if (!restore.isCurrent()) return
         const created = await copyArchive({
-            slug, title, settings, appVersion, isCurrent,
+            slug, title, settings, appVersion, restore,
             seedProjectSnapshot: filesStore.actions.seedProjectSnapshot,
         })
-        await globalStore.actions.getProjects()
-        if (isCurrent()) await router.push({ path: '/project/' + created.slug })
+        if (!restore.isCurrent()) return
+        // La copie est complète. Un incident de liste n'annule rien.
+        try {
+            if (await globalStore.actions.getProjects(restore) === false) return
+        } catch { /* liste rafraîchie plus tard */ }
+        if (restore.isCurrent()) await router.push({ path: '/project/' + created.slug })
     } catch (error) {
+        if (!restore.isCurrent()) return
         failed.value = true
-        if (active && error?.data?.statusMessage === 'vault_locked') vaultDialog.value = true
+        if (error?.data?.statusMessage === 'vault_locked') vaultDialog.value = true
     } finally {
-        busy.value = false
+        restore.stop()
+        if (active) busy.value = false
     }
 }
 </script>

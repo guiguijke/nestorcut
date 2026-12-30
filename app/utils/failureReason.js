@@ -14,6 +14,7 @@ const REASON_KEYS = {
     geometry_missing: 'localImport.missingGeometry',
     sheet_shape_missing: 'localImport.missingSheetShape',
     sheet_shape_unreadable: 'localImport.unreadableSheetShape',
+    local_storage_failed: 'localMode.storageFailed',
     all_alternatives_invalid: 'localMode.allInvalid',
     cut_geometry_unverified: 'results.cutGeometryUnverified',
     result_export_failed: 'results.cutExportFailed',

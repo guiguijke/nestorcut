@@ -61,7 +61,10 @@ export async function findJobForResultFile(userId, fileName) {
     const db = await connectDB()
     return db
         .collection('nesting_jobs')
-        .findOne({ slug, ownerId: userId }, { projection: { _id: 0, projectSlug: 1, 'params.computeLevel': 1 } })
+        .findOne(
+            { slug, ownerId: userId, status: { $ne: 'reserving_local' } },
+            { projection: { _id: 0, projectSlug: 1, 'params.computeLevel': 1 } },
+        )
 }
 
 /** Garde de la route DXF. Ne fait RIEN (aucune requête) si la tôle est

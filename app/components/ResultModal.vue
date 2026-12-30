@@ -41,7 +41,7 @@
                     @unfit-open-project="onUnfitOpenProject"
                     @unlock-sheets="onUnlockSheets"
                     @export="onExportIntent"
-                    @download-all="downloadLocalAll"
+                    @download-all="downloadAll"
                     @download-single="downloadLocalSingle"
                     @download-positions="downloadLocalPositionsCsv"
                     @report-pdf="onReportPdfDownload"
@@ -91,7 +91,7 @@ import { hydrateLocalItem, invalidateLocalRecords } from '~/composables/localHyd
 import { filesStore } from '~/composables/files'
 import { compareOrders, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { altDensityPctOf, whyFirstKind } from '~/utils/resultQuality'
-import { zoneBadge } from '~/utils/reportLayout'
+import { fmtOffcut, offcutFor, offcutLengths, zoneBadge } from '~/utils/reportLayout'
 import { clearanceBadges, clearanceLocation } from '~/utils/cutClearanceView'
 import { sheetNumberFromFileName } from '~~/shared/constants/sheetDownload.constants'
 import { edgeReportModel, overhangMarginMm, widenSvgViewBox } from '~/utils/overhangView'
@@ -152,7 +152,12 @@ const ownResult = computed(() => {
 const resultModalData = computed(() => {
     const original = getters.resultModalData
     const r = sourceRecord.value
-    if (!viewCopy.value || !savedCopy.value || !ownResult.value) return original
+    if (!viewCopy.value || !savedCopy.value || !ownResult.value) {
+        const alt = original?.alternatives?.[activeAlt.value]
+        if (!alt) return original
+        const count = altLayoutCount(original, activeAlt.value) ?? alt.dxfs?.length ?? 0
+        return { ...original, isMultiSheet: count > 1 }
+    }
     const copy = copyRecord(r, savedCopy.value, activeAlt.value)
     const data = hydrateLocalItem(original, copy)
     return { ...data, requested: copy.requested, placed: copy.placed,
@@ -239,17 +244,13 @@ const downloadLocalSheet = () => {
         downloadLocalDxf(record, alt, part, { maxSheet: currentMaxSheet(), origin })
     })
 }
-const downloadLocalAll = () => {
+const downloadAll = () => {
+    if (!isLocal.value) return downloadArchive()
     const origin = currentOrigin()
-    const record = localRecord.value
-    // Keep every option for the imported-sheet check. Only index 0 goes in the ZIP.
-    const alt = activeAlt.value
-    const selected = zipActiveOnly.value ? {
-        ...record, slug: exportSlug.value + '_alt' + alt,
-        alternatives: [record.alternatives[alt], ...record.alternatives.filter((_, i) => i !== alt)],
-    } : record
+    const altId = activeAlt.value
+    const record = { ...localRecord.value, slug: exportSlug.value + '-option-' + (altId + 1) }
     return runDownload(() => {
-        downloadLocalZip(selected, null, { maxSheet: currentMaxSheet(), origin })
+        downloadLocalZip(record, null, { altId, maxSheet: currentMaxSheet(), origin })
     })
 }
 // CSV des positions de l'option à l'écran : même verrou et même chemin que les
@@ -339,6 +340,45 @@ const onExportClick = async (action, trackingTag, beforePaywall = null) => {
 }
 
 const resultDialog = useResultDialog()
+
+// Une ancienne version du serveur peut ignorer ?option et renvoyer le ZIP
+// par défaut. Ne remettre le fichier que si cette réponse confirme le choix.
+const archiveRequest = shallowRef(null)
+function cancelArchive() {
+    archiveRequest.value?.abort()
+    archiveRequest.value = null
+}
+watch([resultDialog, activeAlt, currentOrderOwner, () => getters.resultModalData?.slug], cancelArchive, { flush: 'sync' })
+onBeforeUnmount(cancelArchive)
+async function downloadArchive() {
+    const { slug, zipDownloadUrl, alternatives } = resultModalData.value
+    if (archiveRequest.value || !zipDownloadUrl || !alternatives?.[activeAlt.value] || !usable.value) return
+    const option = activeAlt.value + 1
+    const stem = `nesting-${slug}-option-${option}`
+    const names = [stem + '.zip', stem + '-sheets-1-' + FREE_DOWNLOAD_SHEET_CAP + '.zip']
+    const request = new AbortController()
+    archiveRequest.value = request
+    const timer = setTimeout(() => request.abort(), 120_000)
+    try {
+        const response = await fetch(zipDownloadUrl + '?option=' + option, {
+            signal: request.signal, mode: 'same-origin', cache: 'no-store', redirect: 'error',
+        })
+        const header = response.headers.get('Content-Disposition')
+        const name = names.find(n => header === 'attachment; filename=' + n)
+        if (response.status !== 200 || !name || response.headers.get('Content-Type') !== 'application/zip') {
+            request.abort()
+            throw new Error('archive_option_unconfirmed')
+        }
+        const blob = await response.blob()
+        if (!blob.size || request.signal.aborted) throw new Error('archive_unavailable')
+        if (archiveRequest.value === request) saveReportFile(blob, name)
+    } catch {
+        if (archiveRequest.value === request) showToast(t('home.error.unexpected'), 'alert')
+    } finally {
+        clearTimeout(timer)
+        if (archiveRequest.value === request) archiveRequest.value = null
+    }
+}
 
 // The "Nesting report" button on a result card opens this modal already
 // scrolled to the quoting report (the card click opens the sheet preview).
@@ -471,20 +511,20 @@ const orderReturn = ref(null)
 watch(resultDialog, (isOpen) => {
     orderReturn.value = null
     const option = getters.resultModalData?.comparisonOption
-    resetResultView(isOpen, Number.isInteger(option) && alternatives.value[option] ? option : 0)
+    resetResultView(isOpen, Number.isInteger(option) ? option : 0)
 })
 
 // Alternative layouts (best density first). When empty (legacy jobs), the
 // flat dxfs/svgs of the result are used.
 const alternatives = computed(() => unref(resultModalData).alternatives || [])
-const unsafeCut = computed(() => isLocal.value && Boolean(alternatives.value[activeAlt.value]?.unsafeCut))
-// A historical plan may still have a valid option when its default ZIP is blocked.
-const zipActiveOnly = computed(() => viewCopy.value || Boolean(alternatives.value[0]?.unsafeCut))
+const unsafeCut = computed(() => {
+    const alt = alternatives.value[activeAlt.value]
+    if (!alt) return alternatives.value.length > 0 || activeAlt.value !== 0
+    return isLocal.value && (alt.unsafeCut || !localRecord.value?.alternatives?.[activeAlt.value])
+})
 const currentDxfs = computed(() => {
     const alts = unref(alternatives)
-    if (alts.length > 0 && alts[unref(activeAlt)]) {
-        return alts[unref(activeAlt)].dxfs
-    }
+    if (alts.length > 0) return alts[unref(activeAlt)]?.dxfs || []
     return unref(resultModalData).dxfs || []
 })
 const selectAlt = (altId) => {
@@ -499,9 +539,7 @@ const selectAlt = (altId) => {
 const viewMode = ref('color') // 'color' | 'dxf'
 const currentSvgs = computed(() => {
     const alts = unref(alternatives)
-    if (alts.length > 0 && alts[unref(activeAlt)]) {
-        return alts[unref(activeAlt)].svgs || []
-    }
+    if (alts.length > 0) return alts[unref(activeAlt)]?.svgs || []
     return unref(resultModalData).svgs || []
 })
 // Legacy jobs have no server SVGs — they silently stay on the DXF viewer.
@@ -541,10 +579,6 @@ const freeAreaMm2 = computed(() => {
     if (!r) return 0
     return Math.max(0, (r.sheetAreaMm2 || 0) - (r.partsAreaMm2 || 0))
 })
-const activeOffcut = computed(() => {
-    const off = unref(alternatives)[unref(activeAlt)]?.offcut
-    return off && off.area > 1 ? off : null
-})
 
 // ---- quoting report (per-sheet measured metrics, ADDITIVE report fields) --
 // Legacy jobs have no report.sheets: only the classic block above is shown.
@@ -573,12 +607,8 @@ const areaScaleMm2 = computed(() => {
     return Math.max(Number(r.sheetAreaMm2) || 0, Number(r.totals?.partsAreaMm2) || 0, sheetsArea)
 })
 const fmtArea = (mm2) => fmtAreaUnit(mm2, unref(areaScaleMm2))
-// Enriched offcut ({widthMm, heightMm, areaMm2, reusable}) — the legacy
-// alternative.offcut {width, height, area} stays the fallback.
-const activeReportOffcut = computed(() => {
-    const off = unref(activeReport)?.offcut
-    return off && off.areaMm2 > 1 ? off : null
-})
+const activeReportOffcut = computed(() => offcutFor(unref(alternatives)[unref(activeAlt)]))
+const offcutDims = (off) => fmtOffcut(off, unref(unit), unref(locale))
 // "3 × 48\" × 96\"" per distinct sheet format (mixed-format jobs aggregated).
 const materialFormats = computed(() => {
     const totals = unref(reportTotals)
@@ -593,8 +623,9 @@ const materialFormats = computed(() => {
 
 const offcutText = (off) => {
     if (!off) return '—'
+    if (off.reusable == null) return offcutDims(off)
     const label = off.reusable ? t('report.offcut.reusable') : t('report.offcut.scrap')
-    return `${fmtLength(off.widthMm)} × ${fmtLength(off.heightMm)} (${fmtArea(off.areaMm2)}, ${label}, ${t('report.offcut.atLeast')})`
+    return `${offcutDims(off)} (${fmtArea(off.areaMm2)}, ${label})`
 }
 
 // "3 376 in² (23.45 ft²)" stacked on two lines in the per-sheet table:
@@ -703,10 +734,9 @@ const exportCsv = () => {
         s.partCount,
         csvArea(s.partsAreaMm2), csvArea(s.freeAreaMm2),
         s.densityPct != null ? s.densityPct.toFixed(1) : '',
-        s.offcut ? csvLen(s.offcut.widthMm) : '',
-        s.offcut ? csvLen(s.offcut.heightMm) : '',
+        ...offcutLengths(s.offcut, unref(unit)),
         s.offcut ? csvArea(s.offcut.areaMm2) : '',
-        s.offcut ? reusableLabel(s.offcut) : '',
+        s.offcut?.reusable != null ? reusableLabel(s.offcut) : '',
         ...(supply ? [supply.cells[i]] : []),
     ])
     if (totals) {
@@ -725,16 +755,19 @@ const exportCsv = () => {
     const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')
     const slug = exportSlug.value.replace(/[^a-zA-Z0-9_-]+/g, '-')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    saveReportFile(blob, `nesting-report-${slug}-alt${unref(activeAlt) + 1}.csv`)
+    trackEvent('report_csv_exported', { altId: unref(activeAlt) })
+}
+function saveReportFile(blob, filename) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `nesting-report-${slug}-alt${unref(activeAlt) + 1}.csv`
+    a.download = filename
     a.click()
     // m-7 (audit 2026-08-31 §R-m.7) : la révocation immédiate pouvait
     // avorter le téléchargement sur certains navigateurs — même filet que
     // localDownloads (grâce 1 s).
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    trackEvent('report_csv_exported', { altId: unref(activeAlt) })
 }
 // ---- Rapport PDF -------------------------------------------------------------------
 // Le modèle du profil est relu au clic sur cet appareil.
@@ -770,6 +803,8 @@ const reportPdfInput = () => {
         fmtNumber,
         nameOf: fileName,
         unit: unref(unit) === 'inch' ? 'inch' : 'mm',
+        locale: unref(locale),
+        offcut: unref(activeReportOffcut),
         projectName: viewCopy.value ? [projectLabel, labels.value.copy].filter(Boolean).join(' · ') : projectLabel || '',
         resultId: String(data.slug || ''),
         optionNumber: altIdx + 1,
@@ -1063,19 +1098,14 @@ const formatDensity = (density) => {
     return fmtPercent(density * 100)
 }
 // C02 : un seul indicateur de qualité par option, dans le bon sens —
-// tôles · densité matière · chute réutilisable. Remplace « 55% used »
+// tôles · densité matière · chute estimée. Remplace « 55% used »
 // (emprise, moins = mieux, lu comme une utilisation).
 const altQualityLine = (alt) => {
     const parts = [altSheetsCount(alt)]
     const d = altDensityPct(alt)
     if (d != null) parts.push(`${fmtPercent(d)} ${t('result.densityShort')}`)
-    const off = alt?.offcut
-    if (off && off.area > 1) {
-        parts.push(t('result.offcutShort', {
-            w: fmtLength(off.width),
-            h: fmtLength(off.height),
-        }))
-    }
+    const off = offcutFor(alt)
+    if (off) parts.push(t('result.offcutShort', { dims: offcutDims(off) }))
     return parts.join(' · ')
 }
 // Tooltip: what this option is good for, incl. its clean offcut size.
@@ -1097,12 +1127,8 @@ const altTitle = (alt) => {
         const screenEdge = directionWordKey(alt.strategy, previewSheet.value.w, previewSheet.value.h)
         if (screenEdge) parts.push(t(screenEdge))
     }
-    if (alt.offcut && alt.offcut.area > 1) {
-        parts.push(t('result.cleanOffcut', {
-            w: fmtLength(alt.offcut.width),
-            h: fmtLength(alt.offcut.height),
-        }))
-    }
+    const best = offcutFor(alt)
+    if (best) parts.push(t('result.cleanOffcut', { dims: offcutDims(best) }))
     // §2.2d : la chute réutilisable PAR TÔLE — c'est ce que l'utilisateur
     // compare entre deux alternatives multi-tôles (la matière réellement
     // économisée), pas seulement la meilleure chute de l'alternative.
@@ -1110,12 +1136,8 @@ const altTitle = (alt) => {
     sheets.forEach((s, i) => {
         const off = s?.offcut
         if (!off || !(off.areaMm2 > 1)) return
-        parts.push(t('result.sheetOffcut', {
-            n: i + 1,
-            w: fmtLengthValue(off.widthMm, unitLabel.value === '"' ? 4 : 2),
-            h: fmtLengthValue(off.heightMm, unitLabel.value === '"' ? 4 : 2),
-            unit: unitLabel,
-        }) + (off.reusable ? '' : ` · ${t('report.offcut.scrap')}`))
+        parts.push(t('result.sheetOffcut', { n: i + 1, dims: offcutDims(off) })
+            + (off.reusable === false ? ` · ${t('report.offcut.scrap')}` : ''))
     })
     return parts.join('\n') || t('result.layoutOption')
 }
@@ -1188,11 +1210,8 @@ const updatePartPage = (partIndex) => {
 // O2 (02/11) : verrou de téléchargement des tôles (spec §2.4, §3.13). Le
 // palier est celui du MOMENT (useNuxtData('user'), d1) ; K et démo passent
 // explicitement (les défauts verrouilleraient en silence). L'identité d'une
-// tôle se lit dans son NOM (d4). Trois modèles :
-//  - downloadGate : DXF de l'alternative 0, celle que « tout télécharger »
-//    livre (D4, parité route ZIP serveur) ;
-//  - jobGate : `.job` de l'alternative affichée, avec LEUR ordre (D23) ;
-//  - viewGate : DXF de l'alternative affichée (visionneuse, Vue DXF, badge).
+// tôle se lit dans son NOM (d4). La visionneuse et le ZIP utilisent les
+// mêmes DXF de l’option affichée. Les .job gardent leur propre ordre.
 // ---------------------------------------------------------------------------
 const route = useRoute()
 const downloadState = computed(() => sheetDownloadState(unref(userData), {
@@ -1205,12 +1224,6 @@ const downloadState = computed(() => sheetDownloadState(unref(userData), {
 // aperçu couleur, rapport et densité restent visibles.
 const hasImportedSheet = computed(() => resultHasImportedSheet(unref(resultModalData)))
 const importedOpts = computed(() => ({ importedSheet: unref(hasImportedSheet) }))
-const downloadGate = computed(() => sheetGateModel(
-    altSheetNames(unref(resultModalData), zipActiveOnly.value ? activeAlt.value : 0),
-    unref(downloadState),
-    altLayoutCount(unref(resultModalData), zipActiveOnly.value ? activeAlt.value : 0),
-    unref(importedOpts),
-))
 const activeJobNames = computed(() => altJobNames(unref(resultModalData), unref(activeAlt)))
 const jobGate = computed(() => sheetGateModel(
     unref(activeJobNames), unref(downloadState), null, unref(importedOpts)))
@@ -1222,6 +1235,7 @@ const viewGate = computed(() => sheetGateModel(
     altLayoutCount(unref(resultModalData), unref(activeAlt)),
     unref(importedOpts),
 ))
+const downloadGate = viewGate
 const importedLock = computed(() => unref(downloadGate).importedLock || unref(jobGate).importedLock)
 const currentSheetLocked = computed(() => Boolean(unref(viewGate).locked[unref(activePart)]))
 // D25 : pas de vente sur un résultat inutilisable (même condition que les
@@ -1477,11 +1491,15 @@ const bundle = computed(() => ({
     fmtLengthValue,
     fmtAreaStacked,
     unitLabel: unref(unitLabel),
+    unit: unref(unit),
+    locale: unref(locale),
     resultModalData: unref(resultModalData),
     activeCounts: unref(activeCounts),
     allPlaced: unref(allPlaced),
     alternatives: unref(alternatives),
     activeAlt: unref(activeAlt),
+    archiveBusy: Boolean(archiveRequest.value),
+    copyLabel: viewCopy.value ? labels.value.copy : null,
     activePart: unref(activePart),
     isHaveError: unref(isHaveError),
     isInProgress: unref(isInProgress),
@@ -1526,7 +1544,6 @@ const bundle = computed(() => ({
     placeholderClasses: unref(placeholderClasses),
     activeReport: unref(activeReport),
     activeReportOffcut: unref(activeReportOffcut),
-    activeOffcut: unref(activeOffcut),
     activeAltSeed: unref(activeAltSeed),
     densityPct: unref(densityPct),
     freeAreaMm2: unref(freeAreaMm2),

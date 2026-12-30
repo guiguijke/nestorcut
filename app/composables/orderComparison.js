@@ -32,7 +32,7 @@ function inScope(record, projectSlug, ownerId) {
 export async function previousOrderResult({ projectSlug, jobSlug, ownerId }) {
     if (!projectSlug || !jobSlug || !ownerId || ownerId !== currentOrderOwner()) return null
     const previous = await latestLocalResult(projectSlug, rec =>
-        rec.slug !== jobSlug && inScope(rec, projectSlug, ownerId))
+        !rec.quotaPending && rec.slug !== jobSlug && inScope(rec, projectSlug, ownerId))
     return ownerId === currentOrderOwner() ? previous : null
 }
 

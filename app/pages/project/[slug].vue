@@ -18,12 +18,13 @@
                 :label="savingProjectFile ? t('projectFile.saving') : t('projectFile.save')"
                 :isDisable="savingProjectFile"
                 class="content__save"
+                aria-describedby="project-privacy-status"
                 data-testid="project-file-save"
                 @click="saveToFile"
             />
         </header>
         <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
-        <p v-if="privacyStatus" class="content__privacy">{{ privacyStatus }}</p>
+        <p v-if="privacyStatus" id="project-privacy-status" class="content__privacy">{{ privacyStatus }}</p>
         <div v-if="serverArchive && filesGetters.projectSlug === apiPath" class="content__notice" data-testid="project-readonly">
             <ArchiveCopy v-if="!isDemo" :key="pageSlug" :slug="pageSlug" :title="pageTitle" :files="projectFiles" />
             <template v-else>{{ t('privacy.reimport') }}</template>
@@ -77,7 +78,7 @@
             @addFiles="addFiles"
             class="content__files"
         />
-        <div v-if="orderChanged && !runningJob && !localComputeRunning && !nestBusy"
+        <div v-if="orderChanged && !pendingOrder && !runningJob && !localComputeRunning && !nestBusy"
              class="order-notice" data-testid="order-changed">
             <span role="status">{{ t('order.changed') }}</span>
             <button type="button" data-testid="order-open-last" @click="openLastOrder">
@@ -204,7 +205,7 @@
                      NAVIGATEUR — awaiting_local n'était reconnu nulle part
                      comme « en cours ») doit être annulable AUSSI depuis la
                      vue live, pas seulement depuis la carte résultat. -->
-                <div v-if="cancellableLiveSlug" class="live-actions">
+                <div v-if="cancellableLiveSlug" :key="cancellableLiveSlug" class="live-actions">
                 <button
                     v-if="canFinishLive"
                     type="button"
@@ -322,7 +323,7 @@ import { themeType } from "~~/constants/theme.constants";
 import { computePolicy } from "~/utils/computePolicy";
 import { sizeType } from "~~/constants/size.constants";
 
-import { mmToDisplay, equivalentSheetPreset } from "~/utils/units";
+import { mmToDisplay, equivalentSheetPreset, fmtPreflightArea } from "~/utils/units";
 import { safetyPatchForTargetMm, edgeDistanceNumber, edgeShiftMm } from "~/utils/spacingParams";
 import { overhangMarginMm, minSheetCase } from "~/utils/overhangView";
 import { capacityPanelModel } from "~/utils/capacityPanel";
@@ -334,6 +335,7 @@ import { FREE_DOWNLOAD_SHEET_CAP, MAX_SHEETS_PER_JOB, MAX_SHEET_FORMATS } from "
 import { capacityReport, stockFirstEstimate, REFERENCE_PACKING } from "~/composables/capacityClient";
 import { computeSpacingMargin } from "~/composables/localPayloadBuilder";
 import {
+    openingDemand,
     preflightParts,
     preflightSheetsOf,
     sheetFigure,
@@ -341,12 +343,13 @@ import {
     shapeStatsFromShape,
 } from "~/utils/preflightModel";
 import { isLocalComputeEnabled } from "~/composables/localCompute";
-import { finishJob, hasActiveJob, progressFor } from "~/composables/localSolverRegistry";
-import { latestOrderJob, quantityChanged } from '~/composables/orderComparison'
+import { cancelJob, finishJob, hasActiveJob, localPhaseFor, progressFor } from "~/composables/localSolverRegistry";
+import { useLocalLiveControls, useLocalLiveStage } from '~/composables/useLocalLiveStage'
+import { currentOrderOwner, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useFormatTrials } from '~/composables/useFormatTrials'
 import { useLocalMode } from "~/composables/useLocalMode";
 import { itemGeometryParams } from "~/composables/localGeomError";
-import { belongsToProject, pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
+import { pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
 import { altDensityPctOf } from "~/utils/resultQuality";
 import { jobErrorBannerText } from "~/utils/failureReason";
 import { useJobScroll } from "~/composables/useJobScroll";
@@ -367,7 +370,7 @@ definePageMeta({
     middleware: "auth",
 });
 
-const { t, tp, fmtPercent, fmtNumber } = useLocale()
+const { t, tp, fmtPercent, fmtNumber, locale } = useLocale()
 // Part dims arrive in canonical mm; sheet params are display-unit strings —
 // displayToMm normalizes them for the fit check.
 const { unit, unitLabel, fmtLength, fmtLengthValue, fmtLengthMax, floorLengthMm, displayToMm } = useUnit()
@@ -392,46 +395,16 @@ const liveResult = computed(() => pickLiveJob(unref(resultsList), unref(pageSlug
 // navigateur (awaiting_local) et le job serveur streamé passent par le
 // même registre (cancelJob : POST /cancel + pools par préfixe + retrait
 // de file — R-3) ; sans frame encore arrivée, le bouton reste visible
-// tant que le slug du job local est connu.
+// tant que le job local n'est pas confirmé.
 const awaitingLocalJob = computed(() => pickAwaitingLocal(unref(resultsList), unref(pageSlug)));
-const cancellableLiveSlug = computed(() =>
-    unref(awaitingLocalJob)?.slug || unref(liveResult)?.slug || null);
-const liveCancelling = ref(false);
+const { pendingOrder, cancellableLiveSlug, liveCancelling, cancelLiveCompute } = useLocalLiveControls({
+    pageSlug, currentOwner: currentOrderOwner, localSubmission: () => filesStore.getters.localSubmission,
+    resultsList, liveResult, localPhaseFor, cancelJob, resetLastParams: () => filesStore.actions.resetLastParams(),
+})
 const canFinishLive = computed(() => {
     const job = progressFor(unref(pageSlug));
     return job?.phase === 'running' && job.canFinish && job.slug === cancellableLiveSlug.value;
 });
-// AA2 (vérif L1 2026-09-05) : un NOUVEAU calcul réarme le bouton Annuler
-// (l'ancien liveCancelling=true ne repassait jamais à faux après une
-// annulation réussie — « Annulation… » désactivé au calcul suivant).
-watch(cancellableLiveSlug, () => {
-    liveCancelling.value = false;
-});
-const cancelLiveCompute = async () => {
-    const slug = unref(cancellableLiveSlug);
-    if (!slug || liveCancelling.value) return;
-    liveCancelling.value = true;
-    try {
-        const { cancelJob } = await import('~/composables/localSolverRegistry');
-        await cancelJob(slug);
-        // AA2 : le bouton Nest doit redevenir actif avec les MÊMES
-        // paramètres après une annulation.
-        resetLastParams();
-    } catch (e) {
-        console.warn('cancel failed', e);
-    } finally {
-        liveCancelling.value = false;
-    }
-};
-// AA2 : annulation venue d'AILLEURS (autre appareil/onglet, carte
-// résultat) — le flux SSE mappe « cancelled » en failed mais pose
-// wasCancelled : réarmer le bouton Nest quand c'est un job de CE projet.
-watch(
-    () => unref(resultsList).some((r) => r.wasCancelled && belongsToProject(r, unref(pageSlug))),
-    (cancelled) => {
-        if (cancelled) resetLastParams();
-    },
-);
 // The job currently being computed (if any): drives the animated state of
 // the nest button (spinning wheel + vcore count while the engine works).
 const runningJob = computed(() => {
@@ -457,46 +430,8 @@ const runningCores = computed(() => {
 // localHydrate ; rien ne dépend des artefacts serveur pour ces jobs.
 // Échec ⇒ message i18n propre + refund (jamais de crash de page).
 const localModeCtl = useLocalMode(null);
-const localComputeRunning = ref(false);
 const localComputeError = ref(null);
-// Reveal final pour la vue live au retour du solve (J-082) — et pendant le
-// solve, les frames layout streamées par le moteur WASM (J-084) alimentent
-// `localLive`, consommé par LiveNestingView exactement comme le flux SSE
-// serveur (mêmes champs : worker/stage/feasible/strip_width/items/bias +
-// sheets/isSpp ajoutés par runInWorker).
-const localReveal = ref(null);
-// Frame layout brute + compteur de combinaisons (événements séparés du
-// moteur : layout ~2 Hz, evals ~1 Hz par walk, agrégés par le pool —
-// banque anti-reset, piège #10). Fusionnés dans `localLive` pour que la
-// vue affiche AUSSI les stats en mode local (progress/compute étaient
-// null → compteur et ×N cœurs jamais visibles).
-const localLiveFrame = ref(null);
-const localEvals = ref(null);
-// Remplissage maximum : dernière progression { lots, cible, phase } (null sinon).
-const localMaxFill = ref(null);
-// Remplissage maximum : les images en direct montrent déjà les trous remplis (gabarits des blocs).
-const localHolesLive = ref(false);
-// J-093 : taille effective du pool de walks (injectée dans les frames live).
-const localWalks = ref(1);
 const localElapsed = localModeCtl.elapsed;
-const localLive = computed(() => {
-    if (!localLiveFrame.value) return null;
-    return {
-        ...localLiveFrame.value,
-        compute: { vcores: localWalks.value },
-        progress: {
-            evals: localEvals.value,
-            ...(localMaxFill.value ? { maxFill: localMaxFill.value } : {}),
-            elapsed_sec: localElapsed.value,
-            // P4 : le champion lock ignore une frame `finalizing` (même
-            // géométrie) — porter le stage ici pour que LiveNestingView
-            // affiche « Finalisation… » pendant le worker.
-            ...(localLiveFrame.value.liveLayout?.stage === 'finalizing'
-                ? { stage: 'finalizing' }
-                : {}),
-        },
-    };
-});
 // The live section sits at the TOP of the page (above the files grid, which
 // is 8 screens tall on the demo) and the failure banner sits right under it:
 // useJobScroll brings each of them into view, once per job.
@@ -602,12 +537,6 @@ const jobErrorText = computed(() => {
 const localUnfit = ref(null);
 const attemptedLocalJobs = new Set();
 const trialSlugs = new Set()
-const localZonePhase = ref(null);
-// Job local en file (cap tier atteint) : affiché dans la ligne d'état.
-const localQueued = computed(() => {
-    const p = progressFor(unref(pageSlug));
-    return p?.phase === 'queued';
-});
 // Registre GLOBAL des solves locaux (survit à la navigation entre projets —
 // la page ne possède plus les calculs, elle s'abonne : ensureJob est
 // idempotent, refresh/re-navigation = no-op ; le 409 concurrent_limit sert
@@ -618,95 +547,33 @@ watch(
     async (job) => {
         if (!job || !isLocalComputeEnabled() || attemptedLocalJobs.has(job.slug) || trialSlugs.has(job.slug)) return;
         attemptedLocalJobs.add(job.slug);
-        // Garde anti-rejoue : un résultat déjà livré dans CE navigateur
-        // (refresh après complétion, quota posté en retard) ne repart pas.
+        // Une fermeture entre sauvegarde et confirmation laisse une entrée
+        // provisoire. Seul le registre sous verrou peut tenter de la reprendre.
+        const owner = currentOrderOwner();
+        let pending;
         try {
             const { getLocalResult } = await import('~/composables/localResultsStore');
-            if (await getLocalResult(job.slug)) return;
+            const record = await getLocalResult(job.slug);
+            if (record) {
+                if (record.quotaPending !== true || record.copies || !owner || record.ownerId !== owner
+                    || record.slug !== job.slug || record.projectSlug !== job.projectSlug
+                    || !Number.isFinite(record.createdAt)) return;
+                pending = { ownerId: owner, createdAt: record.createdAt };
+            }
         } catch { /* store indisponible : on solve (comportement historique) */ }
         const { ensureJob } = await import('~/composables/localSolverRegistry');
         const { maxParallelLocalNests } = await import('~/utils/entitlementUi');
+        if (owner !== currentOrderOwner() || (pending && !window.navigator?.locks?.request)) return;
         const user = useNuxtData('user').value;
         activeLocalSlug.value = job.slug;
         ensureJob(job, {
             projectSlug: job.projectSlug || unref(pageSlug),
+            pending,
             reuseTerminal: trialSlugs.has(job.slug),
             maxConcurrent: maxParallelLocalNests(user),
         });
     },
     { immediate: true }
-);
-// Progression réactive : le registre continue de vivre même quand la page
-// est démontée — en y revenant, l'état (frame live, compteur, phase zones)
-// est déjà là, sans redémarrer le calcul.
-watch(
-    () => progressFor(unref(pageSlug)),
-    async (p) => {
-        // Do NOT wipe live on a missed beat (p null while SSE reconnects):
-        // that unmounts LiveNestingView (v-if), drops the champion lock,
-        // and the next mid-search frame paints as a new −X (constat:
-        // compact 92 % → tas 85 %). Isolation clear is on pageSlug change.
-        if (!p) return;
-        localComputeError.value = p.phase === 'error'
-            ? (p.error === 'memory_cap' ? 'memory_cap'
-              : p.error === 'entity_limit' ? 'entity_limit'
-              : p.error === 'geometry_missing' ? 'geometry_missing'
-              : p.error === 'sheet_shape_missing' ? 'sheet_shape_missing'
-              : p.error === 'sheet_shape_unreadable' ? 'sheet_shape_unreadable'
-              : p.error === 'all_alternatives_invalid' ? 'all_alternatives_invalid'
-              : p.error === 'cut_geometry_unverified' ? 'cut_geometry_unverified'
-              : p.error === 'capacity_exceeded' ? 'capacity_exceeded'
-              : p.error === 'item_geometry' ? 'item_geometry'
-              : p.error === 'item_unplaceable' ? 'item_unplaceable'
-              : p.error === 'part_too_large' ? 'part_too_large'
-              : p.error === 'spacing_too_large' ? 'spacing_too_large'
-              : p.error === 'max_fill_unlimited' ? 'max_fill_unlimited'
-              : p.error === 'max_fill_invalid' ? 'max_fill_invalid'
-              : p.error === 'max_fill_none' ? 'max_fill_none'
-              : p.error === 'strip_height' ? 'strip_height'
-              : p.error === 'edge_overhang_too_large' ? 'edge_overhang_too_large'
-              : p.error === 'edge_too_large' ? 'edge_too_large'
-              : p.error === 'edge_offset_failed' ? 'edge_offset_failed'
-              : p.error === 'cancelled' ? null
-              : 'crash')
-            : null;
-        localUnfit.value = p.phase === 'error' ? (p.unfit || null) : null;
-        localGeom.value = p.phase === 'error' ? (p.geom || null) : null;
-        localTooLarge.value = p.phase === 'error' ? (p.tooLarge || null) : null;
-        localSpacingTooLarge.value = p.phase === 'error' ? (p.spacingTooLarge || null) : null;
-        localEdgeDetail.value = p.phase === 'error' ? (p.edgeDetail || null) : null;
-        if (p.phase === 'queued' || p.phase === 'running' || p.phase === 'finalizing') {
-            if (!localComputeRunning.value) {
-                localComputeRunning.value = true;
-                localModeCtl.startTimer();
-            }
-        } else {
-            localModeCtl.stopTimer();
-            localComputeRunning.value = false;
-        }
-        localWalks.value = p.walks || 1;
-        localEvals.value = p.evals ?? null;
-        localMaxFill.value = p.maxFill ?? null;
-        localHolesLive.value = p.holesLive === true;
-        localZonePhase.value = p.zone ?? null;
-        localLiveFrame.value = p.frame
-            ? {
-                slug: p.slug,
-                itemMap: p.itemMap || [],
-                liveLayout: p.frame,
-            }
-            : localLiveFrame.value;
-        if (p.phase === 'done' && p.result?.liveLayout) {
-            localReveal.value = {
-                slug: p.slug,
-                itemMap: p.result.itemMap || p.itemMap || [],
-                liveLayout: p.result.liveLayout,
-                compute: { vcores: p.walks || 1 },
-                progress: { evals: p.evals ?? null },
-            };
-        }
-    },
-    { deep: true, immediate: true }
 );
 const { getters: filesGetters, actions } = filesStore;
 const params = computed(() => filesGetters.params);
@@ -744,14 +611,18 @@ const preflightReport = computed(() => {
     if (!unref(filesCount) || !files.length) return null
     const model = unref(preflightSheets)
     // Tôle importée : pas un seul chiffre tant que sa forme n'est pas lue (en attente,
-    // absente ou illisible). Sans tôle importée : les chiffres d'avant, inchangés.
+    // absente ou illisible).
     if (model.imported && model.state !== 'ready') return null
-    const parts = preflightParts(files, model.imported)
     const p = unref(params)
     // Espacement du calcul : demandé + marge de courbes (0 pour des rectangles, un
     // espacement 0, ou une fiche de projet « cet appareil », qui n'a pas d'anneaux).
     const spaceMm = displayToMm(Number(String(p.space ?? '0').replace(',', '.')) || 0)
     const curveMargin = computeSpacingMargin(files.filter((f) => Number(f.count) > 0), spaceMm)
+    const estimate = openingDemand(files, {
+        fillHoles: p.fillHoles, rotationCount: p.rotationCount, space: spaceMm + curveMargin,
+        imported: model.imported, maxFill: unref(maxFillOn),
+    })
+    const parts = estimate || preflightParts(files, model.imported)
     // Bord réglé : même marge de courbes que l'espacement (elle s'ajoute aux deux).
     // Non réglé : l'appel d'avant, à trois arguments.
     const edgeMm = unref(edgeRequestedMm)
@@ -759,12 +630,14 @@ const preflightReport = computed(() => {
     const report = edgeMm === null
         ? capacityReport(parts, model.sheets, spaceMm + curveMargin)
         : capacityReport(parts, model.sheets, spaceMm + curveMargin, edge)
+    // Un refus réel du solveur conserve ses propres leviers de correction.
+    if (estimate && report) report.openingEstimate = true
     // Tôle illimitée : « ≈ n tôles » remplit le stock d'abord ; sans elle, le
     // rapport tel quel.
     return stockFirstEstimate(report, parts, model.sheets, spaceMm + curveMargin, edge)
 })
-// Le chiffre « ≈ n tôles » : sans tôle importée toujours, comme avant ; avec une
-// tôle importée seulement si la forme est lue et que le rapport existe.
+// Les autres vues conservent le repli de sheetFigure à une tôle sur rectangle.
+// Le bandeau et le bouton n'affichent une estimation qu'en présence du rapport.
 const sheetCountFigure = computed(() => sheetFigure({
     imported: unref(preflightSheets).imported,
     state: unref(preflightSheets).state,
@@ -810,7 +683,7 @@ const preflightLine = computed(() => {
     if (!nParts || !files.length) return ''
     const report = preflightReport.value
     const figure = unref(sheetCountFigure)
-    const nSheets = figure.n
+    const maximum = unref(maxFillOn)
     // Lot J11-bis (R6) : le MÊME compte que l'en-tête — fichiers
     // DÉPOSÉS, pas fiches (un .job à N sections = 1 fichier déposé).
     const jobNames = new Set()
@@ -826,15 +699,12 @@ const preflightLine = computed(() => {
         ...partsBits(nParts),
         nFiles === files.length ? tp('unit.file', nFiles) : tp('unit.depositedFile', nFiles),
     ]
-    if (report?.totalInflatedMm2 > 0) {
-        bits.push(t('project.preflightArea', { area: fmtNumber(report.totalInflatedMm2 / 1e6, 2) }))
-    }
-    // Ni nombre de tôles ni densité tant que le chiffre n'est pas juste (forme
-    // pas lue ou illisible). Sous remplissage maximum, le nombre de tôles est celui
-    // qui est déclaré : aucune estimation.
-    if (figure.show && !unref(maxFillOn)) {
-        bits.push(tp('project.preflightSheets', nSheets))
-        bits.push(t('project.preflightDensity', { pct: Math.round((REFERENCE_PACKING || 0.85) * 100) }))
+    const area = fmtPreflightArea(report?.totalInflatedMm2, unit.value, locale.value)
+    // En mode maximum, preflightReport exclut les fiches à proportion.
+    if (area) bits.push(t(maximum ? 'project.preflightFixedFootprint' : 'project.preflightFootprint', { area }))
+    if (!maximum && figure.show && report?.sheetsNeeded > 0) {
+        bits.push(tp('project.preflightSheets', figure.n))
+        bits.push(t('project.preflightDensity', { pct: Math.round(REFERENCE_PACKING * 100) }).replace(/ +%/g, '\u00a0%'))
     }
     return bits.join(' · ')
 })
@@ -851,7 +721,7 @@ const ctaHint = computed(() => {
         return unref(declaredSheetCount) > 0 ? tp('project.maxFillLine', unref(declaredSheetCount)) : ''
     }
     const figure = unref(sheetCountFigure)
-    if (!figure.show) return ''
+    if (!figure.show || !(preflightReport.value?.sheetsNeeded > 0)) return ''
     const n = figure.n
     const modeKey = PRIVACY_CHIP_KEY[privacyMode.value]
     const mode = modeKey ? t(modeKey) : ''
@@ -1006,10 +876,46 @@ const openLastOrder = () => {
     globalStore.actions.setModalResultData(lastOrder.value)
     resultDialog.value = true
 }
-const stageLive = computed(() => {
-    if (unref(localComputeRunning) && unref(localLive)) return unref(localLive)
-    return unref(liveResult) || (orderChanged.value ? null : unref(localReveal)) || null
-});
+const {
+    localComputeRunning, localQueued, localZonePhase, localHolesLive, localWalks,
+    localLive, localReveal, stageLive, localFailure,
+} = useLocalLiveStage({
+    pageSlug, currentOwner: currentOrderOwner, progressFor, localModeCtl, liveResult, orderChanged,
+    awaitingLocalJob, localSubmission: () => filesGetters.localSubmission,
+})
+
+watch(localFailure, (p) => {
+    localComputeError.value = p
+        ? (p.error === 'memory_cap' ? 'memory_cap'
+          : p.error === 'entity_limit' ? 'entity_limit'
+          : p.error === 'geometry_missing' ? 'geometry_missing'
+          : p.error === 'sheet_shape_missing' ? 'sheet_shape_missing'
+          : p.error === 'sheet_shape_unreadable' ? 'sheet_shape_unreadable'
+          : p.error === 'publication_unconfirmed' ? 'publication_unconfirmed'
+          : p.error === 'local_storage_failed' ? 'local_storage_failed'
+          : p.error === 'all_alternatives_invalid' ? 'all_alternatives_invalid'
+          : p.error === 'cut_geometry_unverified' ? 'cut_geometry_unverified'
+          : p.error === 'capacity_exceeded' ? 'capacity_exceeded'
+          : p.error === 'item_geometry' ? 'item_geometry'
+          : p.error === 'item_unplaceable' ? 'item_unplaceable'
+          : p.error === 'part_too_large' ? 'part_too_large'
+          : p.error === 'spacing_too_large' ? 'spacing_too_large'
+          : p.error === 'max_fill_unlimited' ? 'max_fill_unlimited'
+          : p.error === 'max_fill_invalid' ? 'max_fill_invalid'
+          : p.error === 'max_fill_none' ? 'max_fill_none'
+          : p.error === 'strip_height' ? 'strip_height'
+          : p.error === 'edge_overhang_too_large' ? 'edge_overhang_too_large'
+          : p.error === 'edge_too_large' ? 'edge_too_large'
+          : p.error === 'edge_offset_failed' ? 'edge_offset_failed'
+          : p.error === 'cancelled' ? null
+          : 'crash')
+        : null;
+    localUnfit.value = p ? (p.unfit || null) : null;
+    localGeom.value = p ? (p.geom || null) : null;
+    localTooLarge.value = p ? (p.tooLarge || null) : null;
+    localSpacingTooLarge.value = p ? (p.spacingTooLarge || null) : null;
+    localEdgeDetail.value = p ? (p.edgeDetail || null) : null;
+}, { immediate: true })
 
 // Le job entier est fini : sur l'appareil, plus aucun calcul en cours, le bouton
 // est libéré (job du serveur reçu) ET le résultat reçu est ce que la scène
@@ -1275,39 +1181,18 @@ watch(pageSlug, async (s, prev, onCleanup) => {
     if (!s) return
     if (import.meta.client) onCleanup(() => actions.leaveProject(API_ROUTES.PROJECT(s)))
     if (prev && prev !== s) {
-        localModeCtl.stopTimer()
-        localComputeRunning.value = false
-        localComputeError.value = null
-        localUnfit.value = null
-        localGeom.value = null
-        localWalks.value = 1
-        localEvals.value = null
-        localHolesLive.value = false
-        localZonePhase.value = null
-        localLiveFrame.value = null
-        localReveal.value = null
+        jobSwitchedInfo.value = false
     }
-    await getProject(
+    const loaded = await getProject(
         API_ROUTES.PROJECT(s),
         import.meta.server ? { headers: projectReqHeaders } : {},
     )
     if (s !== unref(pageSlug)) return
-    const pending = consumePendingLocalFiles()
-    // Lot J8-e : les fichiers en attente se consomment dans les DEUX modes —
-    // au-delà du premier lot, la création serveur reporte le reste ici, et
-    // `addFiles` route par mode (serveur : envoi par lots automatiques).
-    if (pending.length) {
-        await actions.addFiles(pending, s)
+    const pending = consumePendingLocalFiles(s, loaded)
+    if (pending) {
+        if (pending.switchedForJob) jobSwitchedInfo.value = true
+        await actions.addFiles(pending.files, s)
     }
-    // Lot J8-bis (point 22) : l'information de bascule posée par l'écran de
-    // création survit à la navigation — affichée UNE fois, puis oubliée
-    // (sessionStorage : rien de persistant, rien ne quitte la machine).
-    try {
-        if (sessionStorage.getItem('nestorcut-job-switched') === '1') {
-            sessionStorage.removeItem('nestorcut-job-switched')
-            jobSwitchedInfo.value = true
-        }
-    } catch { /* pas de session : pas d'info, pas de panne */ }
     trackEvent("page_view", {
         page: "project",
         projectSlug: s,
@@ -1646,6 +1531,7 @@ const startsNest = () => {
     &__preflight {
         margin: 0 0 12px;
         padding: 10px 14px;
+        text-wrap: balance;
         font-size: var(--fs-13);
         line-height: 1.45;
         color: var(--label-secondary);

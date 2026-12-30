@@ -5,31 +5,45 @@
  * Les URLs servies sont des data:/blob: URLs construites depuis le record —
  * aucune requête géométrie sortante.
  */
-import { listLocalResults } from './localResultsStore'
+import { confirmLocalResult, discardUnconfirmedResult, listLocalResults, readLocalResults } from './localResultsStore'
 import { isLocalComputeEnabled } from './localCompute'
 import { verifyStoredCircles } from '../utils/circleVerification.js'
 import { unsafeStoredCut } from '../utils/storedCutSafety.js'
 
-/** Cache par session : slug → record (les artefacts sont lourds, une seule
- * lecture IndexedDB par slug ; les records ne changent qu'au solve). */
+/** Cache par session : slug → record. Les artefacts sont lourds, ne relire
+ * que les clés manquantes à la publication depuis un autre onglet. */
 let recordsBySlug = null
 let loadPromise = null
+let lastRead = 0
 
 export async function loadLocalRecords(force = false) {
     if (recordsBySlug && !force) return recordsBySlug
     if (loadPromise) return loadPromise
+    // Pendant un rechargement, ne plus servir les anciennes copies.
+    recordsBySlug = null
+    return readRecords(true)
+}
+
+function readRecords(canRetry) {
+    const id = ++lastRead
+    const owner = viewerId()
     const pending = listLocalResults()
-        .catch(() => []) // IndexedDB indisponible, rien à hydrater.
+        .catch(() => null) // Une panne ne prouve pas que le store est vide.
         .then((records) => {
             // Une sauvegarde a pu invalider cette lecture pendant la transaction.
-            // Rejoindre la lecture actuelle sans écraser son cache ni sa promesse.
-            if (pending !== loadPromise) return loadLocalRecords()
+            // Une lecture plus récente prime, même si elle a déjà échoué.
+            if (pending !== loadPromise) {
+                if (loadPromise || recordsBySlug) return loadPromise || recordsBySlug
+                if (canRetry && records != null && id === lastRead && owner === viewerId()) return readRecords(false)
+                return {}
+            }
+            loadPromise = null
+            if (records == null) return {}
             const map = {}
-            for (const r of records || []) {
+            for (const r of records) {
                 if (r?.slug) map[r.slug] = r
             }
             recordsBySlug = map
-            loadPromise = null
             return map
         })
     loadPromise = pending
@@ -105,6 +119,36 @@ export function dxfToBlobUrl(content) {
     return url
 }
 
+// local-quota publie ensemble le statut et le marqueur localOnly. projectLocal
+// décrit seulement le projet, y compris pendant le calcul ou après un refus.
+function published(item) {
+    return item?.localOnly === true && (item.status === 'done' || item.status === 'completed')
+        && !item.wasCancelled && !item.purgedAt && Boolean(item.slug)
+}
+
+function rejected(item) {
+    return item?.localOnly === false && !item.isInProgress && Boolean(item.slug && item.projectSlug)
+        && ['failed', 'error', 'cancelled'].includes(item.status)
+}
+
+function viewerId() {
+    const id = typeof authStore !== 'undefined' && authStore.getters.user?.id
+    return id ? String(id) : null
+}
+
+function scopedRecord(item, record = getLocalRecord(item.slug)) {
+    if (!record || record.slug !== item.slug || (record.projectSlug ?? null) !== (item.projectSlug ?? null)) return null
+    // Le flux est filtré par compte côté serveur. Les anciens enregistrements
+    // locaux n'ont pas d'instantané. Quand il existe, vérifier les trois clés.
+    const owner = viewerId()
+    if (!owner || (item.ownerId != null && item.ownerId !== owner)
+        || (record.ownerId != null && record.ownerId !== owner)) return null
+    const snapshot = record.orderSnapshot
+    if (snapshot && (snapshot.ownerId !== owner || snapshot.jobSlug !== item.slug
+        || snapshot.projectSlug !== item.projectSlug)) return null
+    return record
+}
+
 /**
  * Fusionne un item de la liste SSE avec son record IndexedDB quand il existe
  * (job `localOnly`). Renvoie l'item inchangé sinon. Forme produite = celle
@@ -112,7 +156,8 @@ export function dxfToBlobUrl(content) {
  */
 export function hydrateLocalItem(item, record = null) {
     if (!item) return item
-    const rec = record ?? getLocalRecord(item.slug)
+    // Une copie explicite vient du rapport déjà ouvert et vérifié.
+    const rec = record ?? (published(item) ? scopedRecord(item) : null)
     // Hydratable seulement si le record porte de vraies alternatives — un
     // vieux record v1 (sans artefacts) laisse le job serveur faire foi.
     if (!rec || !Array.isArray(rec.alternatives) || !rec.alternatives.length) return item
@@ -176,22 +221,83 @@ export function hydrateLocalItem(item, record = null) {
     }
 }
 
-/** Hydrate une liste entière (SSE initial/update). Le mapper SSE ne porte
- * pas de marqueur local (contrat serveur inchangé) : la source de vérité
- * est le record IndexedDB — un record n'existe qu'après un solve local
- * réussi de CE slug. C05 (lot 3) : un job localOnly SANS record sur CET
- * appareil a été calculé ailleurs — marqué `localElsewhere` pour que la
- * carte dise « autre appareil » au lieu de « 0 tôles + Download All ». */
+// Le POST comme le flux SSE peuvent déclencher la rétention. Respecter les
+// invalidations intervenues pendant l'écriture et ne pas réinstaller une
+// ancienne version du plan ou d'une copie.
+export async function confirmPublishedResult(record) {
+    const removed = await confirmLocalResult(record)
+    if (removed?.length && loadPromise) invalidateLocalRecords()
+    for (const old of removed || []) {
+        const cached = getLocalRecord(old.slug)
+        if (cached && cached.projectSlug === record.projectSlug && cached.createdAt === old.createdAt) {
+            delete recordsBySlug[old.slug]
+        }
+    }
+    if (getLocalRecord(record.slug) === record) {
+        if (removed === null) delete recordsBySlug[record.slug]
+        else recordsBySlug[record.slug] = { ...record, quotaPending: false }
+    }
+}
+
+async function loadMissingResults(items, records, owner) {
+    const missing = new Map()
+    for (const item of items) {
+        if ((!published(item) && !rejected(item)) || records[item.slug]
+            || (item.ownerId != null && item.ownerId !== owner)) continue
+        missing.set(item.slug, item)
+    }
+    if (!missing.size) return
+    const id = lastRead
+    const slugs = [...missing.keys()]
+    const found = await readLocalResults(slugs).catch(() => null)
+    if (owner !== viewerId()) return
+    if (records !== recordsBySlug) {
+        // Même reprise bornée qu'après un balayage invalidé. Respecter aussi
+        // l'échec éventuel d'une lecture plus récente.
+        if (loadPromise) return loadPromise
+        if (!recordsBySlug && found && id === lastRead) return readRecords(false)
+        return
+    }
+    // Ni une absence ni une panne ne ferment la prochaine tentative.
+    found?.forEach((record, i) => {
+        const slug = slugs[i]
+        if (!records[slug] && scopedRecord(missing.get(slug), record)) records[slug] = record
+    })
+}
+
+/** L'écriture IndexedDB précède la confirmation du serveur. Aucun aperçu
+ * ni lien de téléchargement ne doit devancer cette confirmation. */
 export async function hydrateLocalItems(items) {
     if (!Array.isArray(items) || !items.length) return items
-    if (!isLocalComputeEnabled()) return items
-    await loadLocalRecords()
-    if (!recordsBySlug || !Object.keys(recordsBySlug).length) {
-        return items.map((i) => (i?.localOnly ? { ...i, localElsewhere: true } : i))
+    if (!isLocalComputeEnabled() || !items.some(i => published(i) || rejected(i))) return items
+    const owner = viewerId()
+    // Un autre onglet peut avoir livré le plan depuis le début du balayage.
+    // Une lecture lancée pour ce message inclut déjà ses résultats.
+    const reuse = recordsBySlug || loadPromise
+    const records = await loadLocalRecords()
+    if (reuse && records === recordsBySlug && owner && owner === viewerId()) {
+        await loadMissingResults(items, records, owner)
     }
-    return items.map((i) => {
-        if (!i) return i
-        if (getLocalRecord(i.slug)) return hydrateLocalItem(i)
-        return i.localOnly ? { ...i, localElsewhere: true } : i
+    if (owner !== viewerId()) return []
+    return items.map(item => {
+        if (rejected(item)) {
+            const record = scopedRecord(item)
+            if (record?.quotaPending && record.ownerId === owner && !record.copies) {
+                discardUnconfirmedResult(record).then(removed => {
+                    if (removed && getLocalRecord(record.slug) === record) delete recordsBySlug[record.slug]
+                }).catch(() => {})
+            }
+            return item
+        }
+        if (!published(item)) return item
+        const hydrated = hydrateLocalItem(item)
+        if (hydrated === item) return { ...item, localElsewhere: true }
+        const record = hydrated.localRecord
+        if (record?.quotaPending) {
+            // Le flux de la session confirme la livraison même si la
+            // réponse du POST est perdue. Ne pas retarder l'ouverture du plan.
+            confirmPublishedResult(record).catch(() => {})
+        }
+        return hydrated
     })
 }

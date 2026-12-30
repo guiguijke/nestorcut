@@ -1,13 +1,15 @@
 import { engineBinShape, perimeterSplitOf } from './sheetShape'
 import { effectiveSheets, isUnlimitedSheet } from './sheetStock'
+import { buildRotationAngles, readPieceRotation } from './rotationChoice'
+import { inflatedArea, REFERENCE_PACKING } from '../composables/capacityClient'
 
 /**
  * Modèle PUR de l'estimation « ≈ n tôles » de la page projet : les tôles et les
  * pièces que `capacityReport` doit voir. Aucune lecture du navigateur ici : la
  * page lit IndexedDB et passe `shapeStats`.
  *
- * Sans tôle importée active, tout est EXACTEMENT ce que la page calculait avant
- * (rectangles, boîtes des pièces). Avec une tôle importée, l'estimation prend
+ * Sur rectangles, l'estimation part des boîtes des pièces sauf en présence
+ * d'ouvertures réutilisables. Avec une tôle importée, l'estimation prend
  * l'aire utile de son contour et l'aire des contours des pièces.
  *
  * shapeStats : { [shapeId]: { widthMm, heightMm, usableAreaMm2, perimeterMm }   lue
@@ -157,6 +159,74 @@ export function preflightParts(files, imported) {
     return parts
 }
 
+function fitsOpening(hole, host, guest, space) {
+    const width = hole.width - 2 * space
+    const height = hole.height - 2 * space
+    const p = guest.part
+    if (hole.round) {
+        const round = 4 * Math.PI * p.outlineAreaMm2 / (p.outlinePerimeterMm ** 2) > 0.995
+        return (round ? Math.max(p.width, p.height) : Math.hypot(p.width, p.height)) <= Math.min(width, height)
+    }
+    // Les angles sont relatifs à la pièce porteuse. Ne retenir que les
+    // orientations où les dimensions de la boîte sont connues.
+    return guest.angles.some(a =>
+        (p.width <= width && p.height <= height && host.directions.has(a % 180))
+        || (p.height <= width && p.width <= height && host.directions.has((a + 90) % 180)))
+}
+
+/**
+ * Demande d'aire indicative pour l'affichage seul. Une pièce compatible déjà
+ * décomptée ne peut plus remplir une autre ouverture. Aucune pose n'est imposée
+ * au calcul et les pièces de la commande d'origine restent intactes.
+ */
+export function openingDemand(files, { fillHoles, imported, maxFill, space = 0, rotationCount } = {}) {
+    if (fillHoles !== true || imported || maxFill || !(space >= 0)) return null
+    const active = files.filter(f => Number(f.count) > 0)
+    if (active.length < 2 || !active.some(f => f.parts?.[0]?.openings?.length)) return null
+    const defaults = buildRotationAngles(rotationCount)
+    const items = []
+    const holes = []
+    for (const f of active) {
+        const part = f.parts?.[0]
+        if (f.block || f.parts?.length !== 1 || f.ratio != null || !Number.isSafeInteger(Number(f.count))
+            || !(part?.outlineAreaMm2 > 0 && part.outlinePerimeterMm > 0 && part.width > 0 && part.height > 0)) return null
+        const angles = f.rotation == null ? defaults : readPieceRotation(f.rotation)
+        if (!angles) return null
+        const item = { part, angles, directions: new Set(angles.map(a => a % 180)),
+            area: inflatedArea(part, space), count: Number(f.count) }
+        items.push(item)
+        for (const hole of part.openings || []) {
+            const area = hole.area - hole.perimeter * space / 2 + (hole.round ? Math.PI / 4 : 1) * space ** 2
+            if (area > 0 && area < item.area) holes.push({ host: item, hole, area, copies: item.count })
+        }
+    }
+    // Petites ouvertures d'abord. Budget d'aire à la densité de référence,
+    // sauf pour une pièce unique dont la boîte entre à elle seule.
+    items.sort((a, b) => b.area - a.area)
+    holes.sort((a, b) => a.area - b.area)
+    let matched = false
+    for (const { host, hole, area, copies } of holes) {
+        const budget = area * REFERENCE_PACKING
+        let remaining = copies * budget
+        let singles = copies
+        for (const guest of items) {
+            if (!guest.count || guest === host || guest.area > area || !fitsOpening(hole, host, guest, space)) continue
+            const large = guest.area > area / 2
+            const cost = Math.min(guest.area, budget)
+            const used = Math.min(guest.count, Math.floor(remaining / cost), large ? singles : Infinity)
+            if (!used) continue
+            guest.count -= used
+            if (large) singles -= used
+            remaining -= used * cost
+            matched = true
+            if (remaining <= 0) break
+        }
+    }
+    return matched ? items.filter(i => i.count).map(({ part, count }) => ({
+        coords: partCoords(part), count, outlineAreaMm2: part.outlineAreaMm2, outlinePerimeterMm: part.outlinePerimeterMm,
+    })) : null
+}
+
 /**
  * Le chiffre « ≈ n tôles » : sans tôle importée, toujours dit (repli à 1 d'avant).
  * Avec une tôle importée : seulement si toutes les formes sont lues ET que
@@ -165,7 +235,7 @@ export function preflightParts(files, imported) {
  */
 export function sheetFigure({ imported, state, report }) {
     if (state === 'inactive') return { show: false, n: 1, panelSheets: null }
-    if (!imported) return { show: true, n: report?.sheetsNeeded ?? 1, panelSheets: report?.sheetsNeeded ?? null }
+    if (!imported) return { show: true, n: report?.sheetsNeeded ?? 1, panelSheets: report?.openingEstimate ? null : report?.sheetsNeeded ?? null }
     const show = state === 'ready' && Boolean(report)
     return { show, n: report?.sheetsNeeded ?? 1, panelSheets: show ? report.sheetsNeeded : null }
 }

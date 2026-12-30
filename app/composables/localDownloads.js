@@ -2,8 +2,8 @@
  * PR5 (Phase 5, J-082) : téléchargements 100 % navigateur depuis le record
  * IndexedDB — contenus PERSISTÉS au solve (aucune régénération, aucun
  * réseau : relecture et téléchargements hors-ligne). Parité des noms avec le
- * chemin serveur : DXF `{slug}_alt{r}_part_{n}.dxf`, ZIP `nesting-{slug}.zip`
- * contenant les DXF de la meilleure alternative (comme la route zip serveur).
+ * chemin serveur pour les DXF et le ZIP de la carte. Depuis le rapport,
+ * le ZIP porte le numéro de l’option affichée et ne contient que ses DXF.
  *
  * O2/d4 (02/11) : POINT D'ÉTRANGLEMENT du verrou des tôles côté navigateur.
  * Chaque export prend un dernier paramètre `{ maxSheet }` (numéro de tôle le
@@ -108,22 +108,20 @@ export function downloadLocalDxf(record, altId = 0, sheetIndex = 0, { maxSheet =
     download(text(dxf.content, 'image/vnd.dxf'), name)
 }
 
-/** ZIP de la meilleure alternative (DXF combinés par tôle) — mêmes fichiers
- * et même nom d'archive que la route zip serveur (dxf_files de la best).
- * D4/D5 (02/11) : toujours l'alternative 0 ; les tôles au-delà de `maxSheet`
- * sont écartées et l'archive partielle s'appelle
- * `nesting-{slug}-sheets-1-{maxSheet}.zip` (même nom que la route serveur). */
-export function downloadLocalZip(record, filename = null, { maxSheet = Infinity, origin = 'corner' } = {}) {
-    const best = (record?.alternatives || [])[0]
+/** Le rapport choisit son option. La carte conserve la première par défaut.
+ * Les droits se vérifient sur le résultat complet, même pour une seule option. */
+export function downloadLocalZip(record, filename = null, { altId = 0, maxSheet = Infinity, origin = 'corner' } = {}) {
+    const alt = Number.isInteger(altId) && altId >= 0 ? record?.alternatives?.[altId] : null
     const cap = capFor(record, maxSheet)
     if (cap <= 0) throw new Error('sheet_locked')
-    requireSafeStoredCut(best)
+    if (!alt) throw new Error('cut_geometry_unverified')
+    requireSafeStoredCut(alt)
     const center = isCenter(origin)
     const files = {}
     let skipped = 0
     const sheets = new Set()
     let lastSheet = 0
-    for (const dxf of best?.dxfs || []) {
+    for (const dxf of alt.dxfs || []) {
         const number = sheetNumberFromFileName(dxf?.fileName)
         if (number) lastSheet = Math.max(lastSheet, number)
         if (!isSheetFileAllowed(dxf?.fileName, cap)) {
@@ -136,15 +134,15 @@ export function downloadLocalZip(record, filename = null, { maxSheet = Infinity,
         if (number) sheets.add(number)
         // Centre demandé : TOUS les fichiers de l'archive sont recentrés avant
         // qu'elle parte (un seul qui échoue, et rien n'est livré).
-        if (center) files[centerName(dxf.fileName)] = centeredContent(best, dxf)
+        if (center) files[centerName(dxf.fileName)] = centeredContent(alt, dxf)
         else files[dxf.fileName] = dxf.content
     }
     if (!Object.keys(files).length) {
-        throw new Error(best?.layoutCount > 0 ? 'cut_geometry_unverified' : 'zip_empty')
+        throw new Error(alt.layoutCount > 0 ? 'cut_geometry_unverified' : 'zip_empty')
     }
     // Older records could omit a failed sheet. Verify all authorized sheet
     // numbers before constructing the ZIP; higher locked sheets stay excluded.
-    const expected = Math.min(cap, best.layoutCount ?? lastSheet)
+    const expected = Math.min(cap, alt.layoutCount ?? lastSheet)
     if (Object.keys(files).length < expected ||
         (sheets.size && (sheets.size !== expected || [...sheets].some(n => n > expected)))) {
         throw new Error('cut_geometry_unverified')
@@ -155,7 +153,7 @@ export function downloadLocalZip(record, filename = null, { maxSheet = Infinity,
     }
     const zipped = zipSync(data, { level: 6 })
     const suffix = center ? '-center' : ''
-    const defaultName = skipped > 0 || best.layoutCount > cap
+    const defaultName = skipped > 0 || alt.layoutCount > cap
         ? `nesting-${record.slug}-sheets-1-${cap}${suffix}.zip`
         : `nesting-${record.slug}${suffix}.zip`
     download(new Blob([zipped], { type: 'application/zip' }), filename || defaultName)
@@ -184,7 +182,7 @@ export function downloadLocalJob(record, altId = 0, sheetIndex = 0, { maxSheet =
 }
 
 /**
- * Lot J8-a — TOUS les `.job` de la meilleure alternative, un par tôle, en
+ * Lot J8-a — TOUS les `.job` de l’option affichée, un par tôle, en
  * un seul clic. L'asymétrie mesurée (§9.73) : le DXF avait son « tout
  * télécharger » (zip) et le `.job` exigeait de changer d'onglet et de
  * recliquer une fois par tôle. Chaque fichier garde SON nom (`…_toleK.job`)
@@ -221,7 +219,7 @@ export function downloadLocalResult(record, altId = 0, { maxSheet = Infinity, or
     const alt = (record?.alternatives || [])[altId]
     if (!alt) throw new Error('result_unavailable')
     if ((alt.layoutCount ?? (alt.dxfs?.length || 0)) > 1) {
-        downloadLocalZip(record, null, { maxSheet, origin })
+        downloadLocalZip(record, null, { altId, maxSheet, origin })
     } else {
         downloadLocalDxf(record, altId, 0, { maxSheet, origin })
     }

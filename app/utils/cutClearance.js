@@ -5,7 +5,7 @@ import { meetsCutLimit } from './cutLimit.js'
 // L'écrivain regroupe les poses par fichier dans l'ordre de première apparition.
 // Compter APRÈS extraction des faces, jamais à partir des poignées d'origine.
 // Un dessin rigide reste une pose, même s'il contient plusieurs contours.
-function decodeSheet(dxf, transforms, scale, original) {
+function decodeSheet(dxf, transforms, scale, original, checkRings) {
     const { cutCounts, content } = dxf
     if (!cutCounts || cutCounts.length !== transforms.length || !transforms.length) return null
     const index = readDxfEntities(content)
@@ -25,7 +25,7 @@ function decodeSheet(dxf, transforms, scale, original) {
     for (const poses of files.values()) for (const i of poses) {
         const n = cutCounts[i]
         if (!Number.isSafeInteger(n) || n <= 0 || start + n >= entities.length) return null
-        const profile = cutProfile(entities.slice(start, start + n), scale)
+        const profile = cutProfile(entities.slice(start, start + n), scale, checkRings)
         if (profile) items.push({ profile, item: i + 1 })
         start += n
     }
@@ -88,11 +88,19 @@ function measureSheet(c, { items, frame, rectangle, forbidden }, sheet) {
         for (let j = i + 1; j < items.length; j++) {
             const other = items[j]
             const limit = c.gapMm ?? Infinity
-            if (other.profile.bounds[0] - r > limit + profile.roundoff + other.profile.roundoff || limit === 0) break
-            const d = profileDistance(profile, other.profile, limit)
-            if (d && d.mm < limit) {
+            const bounds = other.profile.bounds
+            if (bounds[0] - r > limit + profile.roundoff + other.profile.roundoff) break
+            // Un contact fixe le minimum à zéro, mais une autre paire peut
+            // encore se traverser. Écarter les boîtes simplement adjacentes.
+            if (limit === 0 && (!profile.hasRings || c.reason || bounds[0] >= r)) break
+            const checkCrossings = profile.hasRings && other.profile.hasRings
+                && bounds[0] < r && bounds[2] > l && bounds[1] < t && bounds[3] > b
+            if (limit === 0 && !checkCrossings) continue
+            const d = profileDistance(profile, other.profile, limit, checkCrossings)
+            if (d && (d.mm < limit || d.reason)) {
                 c.gapMm = d.mm
                 c.pair = { sheet, first: item, second: other.item, a: d.a, b: d.b }
+                if (d.reason) c.reason = d.reason
             }
         }
     }
@@ -113,12 +121,16 @@ export function checkCutClearance(report, dxfs, containers, payload, shapes = nu
     if (!dxfs.length || dxfs.length !== containers.length) c.status = 'unavailable'
     for (const [i, dxf] of dxfs.entries()) {
         const transforms = containers[i]?.transforms ?? []
-        const sheet = decodeSheet(dxf, transforms, scale, shapes?.[i]?.engineShape)
+        const sheet = decodeSheet(dxf, transforms, scale, shapes?.[i]?.engineShape, requestedMm === 0)
         if (!sheet || sheet.items.length !== transforms.length) c.status = 'unavailable'
         // La distance à une courbe traversée vaut zéro, elle ne donne pas
         // la profondeur du dépassement. Conserver alors le contrôle signé.
         if (requestedEdgeMm < 0 && !sheet?.rectangle) signedEdgeKnown = false
         if (sheet) measureSheet(c, sheet, i + 1)
+    }
+    if (c.reason) {
+        report.cutClearance = { ...c, status: 'rejected' }
+        return false
     }
     if ((c.gapMm !== null && !meetsCutLimit(c.gapMm, requestedMm))
         || (c.zoneMm !== null && !meetsCutLimit(c.zoneMm, requestedMm))

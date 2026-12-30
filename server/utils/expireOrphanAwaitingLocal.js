@@ -1,4 +1,20 @@
 import { connectDB } from '~~/server/db/mongo'
+import { closeLocalJob, resumeLocalRefunds } from './localQuotaRefund'
+import { resumeLocalReservations } from './localQuotaReservation'
+
+const REFUND_FIELDS = { _id: 1, ownerId: 1, slug: 1, createdAt: 1, charge: 1 }
+
+function orphanGuards(ttlMin, now) {
+    return {
+        takenAt: { $exists: false },
+        createdAt: { $lt: new Date(now - ttlMin * 60_000) },
+        'charge.refunded': { $ne: true },
+    }
+}
+
+function staleGuards(staleMin, now) {
+    return { takenAt: { $lt: new Date(now - staleMin * 60_000) } }
+}
 
 /**
  * A3/AH2/AH3 (lot 4, AF5) — expire les jobs `awaiting_local` ORPHELINS :
@@ -15,53 +31,24 @@ import { connectDB } from '~~/server/db/mongo'
  * runtimeConfig.awaitingLocalTtlMin (AH5).
  */
 export async function expireOrphanAwaitingLocal(db, userId, { ttlMin = 10, now = Date.now() } = {}) {
-    const cutoff = new Date(now - ttlMin * 60_000)
+    const guards = orphanGuards(ttlMin, now)
     const jobs = await db.collection('nesting_jobs').find({
-        ownerId: userId,
-        status: 'awaiting_local',
-        takenAt: { $exists: false },
-        createdAt: { $lt: cutoff },
-        'charge.refunded': { $ne: true },
-    }).project({ slug: 1, 'charge.type': 1, 'charge.skippedQuota': 1 }).toArray()
+        ownerId: userId, status: 'awaiting_local', ...guards,
+    }).project(REFUND_FIELDS).toArray()
 
     const expired = []
     for (const job of jobs) {
-        // Transition atomique D'ABORD — verrou Mongo : seul l'appel qui
-        // fait basculer le statut rembourse.
-        const res = await db.collection('nesting_jobs').updateOne(
-            {
-                slug: job.slug,
-                status: 'awaiting_local',
-                takenAt: { $exists: false },
-                'charge.refunded': { $ne: true },
+        const closed = await closeLocalJob(db, job, {
+            $set: {
+                status: 'cancelled',
+                placed: 0,
+                information: 'awaiting_local_expired',
+                finishedAt: new Date(now),
+                update_ts: new Date(now),
             },
-            {
-                $set: {
-                    status: 'cancelled',
-                    placed: 0,
-                    // Carte dédiée : « non pris en charge par cet appareil ».
-                    information: 'awaiting_local_expired',
-                    finishedAt: new Date(),
-                    update_ts: new Date(),
-                    'charge.refunded': true,
-                },
-                $unset: { progress: '', compute: '', localPayload: '' },
-            },
-        )
-        if (res?.matchedCount !== 1) continue
-        expired.push(job.slug)
-        const chargeType = job.charge?.type
-        if (chargeType === 'free') {
-            await db.collection('users').updateOne(
-                { id: userId, freeNestingUsed: { $gt: 0 } },
-                { $inc: { freeNestingUsed: -1 } },
-            )
-        } else if (chargeType === 'demo' && !job.charge?.skippedQuota) {
-            await db.collection('users').updateOne(
-                { id: userId, demoNestingUsed: { $gt: 0 } },
-                { $inc: { demoNestingUsed: -1 } },
-            )
-        }
+            $unset: { progress: '', compute: '', localPayload: '' },
+        }, guards)
+        if (closed) expired.push(job.slug)
     }
     return expired
 }
@@ -81,59 +68,78 @@ export async function expireOrphanAwaitingLocal(db, userId, { ttlMin = 10, now =
  * remboursé une seule fois.
  */
 export async function expireStaleTakenAwaitingLocal(db, userId, { staleMin = 120, now = Date.now() } = {}) {
-    const cutoff = new Date(now - staleMin * 60_000)
+    const guards = staleGuards(staleMin, now)
     const jobs = await db.collection('nesting_jobs').find({
-        ownerId: userId,
-        status: 'awaiting_local',
-        takenAt: { $lt: cutoff },
-    }).project({ slug: 1, 'charge.type': 1, 'charge.skippedQuota': 1, 'charge.refunded': 1 }).toArray()
+        ownerId: userId, status: 'awaiting_local', ...guards,
+    }).project(REFUND_FIELDS).toArray()
 
     const expired = []
     for (const job of jobs) {
-        const alreadyRefunded = Boolean(job.charge?.refunded)
-        const res = await db.collection('nesting_jobs').updateOne(
-            { slug: job.slug, status: 'awaiting_local', takenAt: { $lt: cutoff } },
-            {
-                $set: {
-                    status: 'error',
-                    placed: 0,
-                    error: 'local_interrupted',
-                    errorCode: 'local_interrupted',
-                    information: 'local_interrupted',
-                    finishedAt: new Date(now),
-                    update_ts: new Date(now),
-                    ...(alreadyRefunded ? {} : { 'charge.refunded': true }),
-                },
-                $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
+        const closed = await closeLocalJob(db, job, {
+            $set: {
+                status: 'error',
+                placed: 0,
+                error: 'local_interrupted',
+                errorCode: 'local_interrupted',
+                information: 'local_interrupted',
+                finishedAt: new Date(now),
+                update_ts: new Date(now),
             },
-        )
-        if (res?.matchedCount !== 1) continue
-        expired.push(job.slug)
-        if (alreadyRefunded) continue
-        const chargeType = job.charge?.type
-        if (chargeType === 'free') {
-            await db.collection('users').updateOne(
-                { id: userId, freeNestingUsed: { $gt: 0 } },
-                { $inc: { freeNestingUsed: -1 } },
-            )
-        } else if (chargeType === 'demo' && !job.charge?.skippedQuota) {
-            await db.collection('users').updateOne(
-                { id: userId, demoNestingUsed: { $gt: 0 } },
-                { $inc: { demoNestingUsed: -1 } },
-            )
-        }
+            $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
+        }, guards)
+        if (closed) expired.push(job.slug)
     }
     return expired
 }
 
-/** Variante route : db implicite + TTL depuis runtimeConfig. Les deux
- * passes (orphelins non pris, pris mais jamais livrés) tournent ensemble. */
-export async function expireOrphanAwaitingLocalForEvent(event, userId) {
-    const cfg = useRuntimeConfig(event)
-    const ttlMin = Number(cfg?.awaitingLocalTtlMin) || 10
-    const staleMin = Number(cfg?.awaitingLocalStaleMin) || 120
-    const db = await connectDB()
-    const orphans = await expireOrphanAwaitingLocal(db, userId, { ttlMin })
-    const stale = await expireStaleTakenAwaitingLocal(db, userId, { staleMin })
+function limits(cfg) {
+    return {
+        ttlMin: Number(cfg?.awaitingLocalTtlMin) || 10,
+        staleMin: Number(cfg?.awaitingLocalStaleMin) || 120,
+        now: Date.now(),
+    }
+}
+
+async function sweep(db, userId, options) {
+    await resumeLocalReservations(db, userId)
+    const orphans = await expireOrphanAwaitingLocal(db, userId, options)
+    const stale = await expireStaleTakenAwaitingLocal(db, userId, options)
+    // Une autre requête peut avoir remporté la transition sans avoir encore
+    // rendu le crédit. Reprendre son intention avant de relire le solde.
+    await resumeLocalRefunds(db, userId)
     return [...orphans, ...stale]
+}
+
+/** Avant lecture du solde ou débit local, une seule sonde sans géométrie
+ * dans le cas courant. La sonde n'autorise jamais elle-même un remboursement. */
+export async function refreshLocalQuota(db, user, cfg) {
+    const options = limits(cfg)
+    if (!Object.keys(user.freeNestingPending ?? {}).length) {
+        const { ttlMin, staleMin, now } = options
+        const pending = await db.collection('nesting_jobs').find({
+            ownerId: user.id,
+            $or: [
+                { status: 'awaiting_local', ...orphanGuards(ttlMin, now) },
+                { status: 'awaiting_local', ...staleGuards(staleMin, now) },
+                { status: { $in: ['reserving_local', 'cancelled', 'error'] }, 'charge.refundPending': true },
+            ],
+        }).project({ _id: 1 }).limit(1).toArray()
+        if (!pending.length) return
+    }
+    await sweep(db, user.id, options)
+}
+
+// Une panne de maintenance ne doit pas masquer le profil. Le solde vient
+// toujours du compte en base, avec reprise à la prochaine lecture. Le POST
+// de calcul appelle directement refreshLocalQuota et reste strict.
+export async function refreshLocalQuotaForPlan(db, user, cfg) {
+    if (!(user?.freeNestingUsed > 0)) return
+    try {
+        await refreshLocalQuota(db, user, cfg)
+    } catch { /* comme à l'ouverture du flux, poursuivre la lecture */ }
+}
+
+export async function expireOrphanAwaitingLocalForEvent(event, userId) {
+    const options = limits(useRuntimeConfig(event))
+    return sweep(await connectDB(), userId, options)
 }

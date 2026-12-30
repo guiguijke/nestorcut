@@ -52,7 +52,8 @@ export async function getResults(userId, projectSlug) {
     const queueList = await db
         .collection("nesting_jobs")
         .find(
-            { ownerId: userId, ...(projectSlug && { projectSlug }) },
+            // Une réservation n'est pas encore un résultat. Exclure avant la limite.
+            { ownerId: userId, status: { $ne: 'reserving_local' }, ...(projectSlug && { projectSlug }) },
             { projection: RESULT_PROJECTION, sort: { createdAt: -1 }, limit: RESULTS_LIMIT },
         )
         .toArray();

@@ -28,6 +28,7 @@ vi.mock('~~/server/features/payment/stripe', () => ({
 }))
 
 import nestHandler from '~~/server/api/project/[slug]/nest.post.js'
+import { trackEvent } from '~~/server/tracking/add'
 import { browserDemoFiles } from '~~/server/core/project/browserDemo'
 import createProject from '~~/server/api/project/index.post.js'
 import addFiles from '~~/server/api/project/[slug]/addfiles.post.js'
@@ -140,6 +141,42 @@ describe('Source files for a server-prepared project', () => {
 })
 
 describe('Browser-only deployment', () => {
+    it.each(['p1', 'demo'])('rejects a stale account for %s before any project, quota or tracking work', async slug => {
+        const user = freeUser({ demoNestingUsed: 0 })
+        state.db = baseDb([user], { projects: [{ slug: 'p1', ownerId: 'u1', local: true }] })
+        const read = vi.spyOn(state.db, 'collection')
+        const body = nestBody([[1500, 3000, 3]])
+        body.files = slug === 'demo'
+            ? browserDemoFiles.map(({ slug, demoQuantity }) => ({ slug, count: demoQuantity }))
+            : [{ slug: 'f-aabbccddeeff.dxf', count: 1 }]
+        const event = ev('u1', slug, body)
+        event.node.req.headers['x-nestorcut-expected-owner'] = 'u2'
+        await expect(nestHandler(event)).rejects.toMatchObject({ statusCode: 409, statusMessage: 'project_account_changed' })
+        expect(read).not.toHaveBeenCalled()
+        expect(trackEvent).not.toHaveBeenCalled()
+        expect(state.enqueued).toHaveLength(0)
+        expect([user.freeNestingUsed, user.demoNestingUsed]).toEqual([0, 0])
+    })
+
+    it('checks the encoded account on a demo without granting a session or access to another project', async () => {
+        const id = 'a / é'
+        state.db = baseDb([freeUser({ id })])
+        const body = nestBody([[1500, 3000, 3]])
+        body.files = browserDemoFiles.map(({ slug, demoQuantity }) => ({ slug, count: demoQuantity }))
+        const submit = (userId, slug) => {
+            const event = ev(userId, slug, body)
+            event.node.req.headers['x-nestorcut-expected-owner'] = encodeURIComponent(id)
+            return nestHandler(event)
+        }
+        await expect(submit(null, 'demo')).rejects.toMatchObject({ statusCode: 401 })
+        await expect(submit(id, 'p1')).rejects.toMatchObject({ statusCode: 404 })
+        await submit(id, 'demo')
+        expect(state.enqueued).toHaveLength(1)
+        expect(state.enqueued[0]).toMatchObject({
+            userId: id, projectSlug: 'demo', initialStatus: 'awaiting_local', charge: { type: 'demo', skippedQuota: true },
+        })
+    })
+
     it('never queries source files for a local project', async () => {
         state.db = baseDb([freeUser()], {
             projects: [{ slug: 'p1', ownerId: 'u1', local: true }],
@@ -435,6 +472,7 @@ describe('POST nest — computeLocation written server-side (P3)', () => {
 
 describe('local-payload / local-result / local-fail routes (flag-gated)', () => {
     const localJob = (overrides = {}) => ({
+        _id: 'local-job-1', createdAt: new Date(),
         slug: 'job-1',
         ownerId: 'u1',
         projectSlug: 'p1',
@@ -477,6 +515,49 @@ describe('local-payload / local-result / local-fail routes (flag-gated)', () => 
 
         state.db = fakeDb({ nesting_jobs: [localJob({ status: 'done', localPayload: null })] })
         await expect(payloadHandler(ev('u1', 'job-1', null, 'GET'))).rejects.toMatchObject({ statusCode: 409 })
+    })
+
+    it('local-payload: missing input is a 422 before claim, only for the owner of a pending job', async () => {
+        state.config = { public: { browserOnly: true } }
+        const job = localJob({ localPayload: null })
+        state.db = fakeDb({ nesting_jobs: [job] })
+        const claim = vi.spyOn(state.db.collection('nesting_jobs'), 'updateOne')
+        const get = owner => payloadHandler(ev(owner, job.slug, null, 'GET'))
+        await expect(get('u2')).rejects.toMatchObject({ statusCode: 404 })
+        await expect(get('u1')).rejects.toMatchObject({ statusCode: 422, statusMessage: 'local_payload_missing' })
+        expect(claim).not.toHaveBeenCalled()
+        expect(job.takenAt).toBeUndefined()
+        expect(job.status).toBe('awaiting_local')
+    })
+
+    it('the local runner reports missing input once and returns the Free slot', async () => {
+        const { ensureJob } = await import('~~/app/composables/localSolverRegistry')
+        const user = freeUser({ freeNestingUsed: 2 })
+        const job = localJob()
+        delete job.localPayload
+        state.config = { public: { browserOnly: true } }
+        state.db = fakeDb({ nesting_jobs: [job], users: [user] })
+        const fetch = vi.fn(async (path, options) => {
+            if (path === '/api/results/job-1/local-payload') return payloadHandler(ev('u1', job.slug, null, 'GET'))
+            if (path === '/api/results/job-1/local-fail') return failHandler(ev('u1', job.slug, options.body))
+            throw new Error('Unexpected request')
+        })
+        vi.stubGlobal('$fetch', fetch)
+        try {
+            const entry = ensureJob({ slug: job.slug }, { projectSlug: job.projectSlug })
+            await vi.waitFor(() => expect(entry.finishedAt).not.toBeNull(), { timeout: 3000 })
+            expect(entry).toMatchObject({ phase: 'error', ok: false, error: 'crash' })
+            expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+                '/api/results/job-1/local-payload', '/api/results/job-1/local-fail',
+            ])
+            expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'POST', body: { error: 'crash' } })
+            expect(job).toMatchObject({ status: 'error', errorCode: 'crash', charge: { refunded: true } })
+            expect(job.takenAt).toBeUndefined()
+            await expect(failHandler(ev('u1', job.slug, { error: 'crash' }))).rejects.toMatchObject({ statusCode: 409 })
+            expect(user.freeNestingUsed).toBe(1)
+        } finally {
+            vi.unstubAllGlobals()
+        }
     })
 
     it('browser-only keeps an in-flight hybrid job readable and refundable exactly once', async () => {
@@ -592,6 +673,24 @@ describe('local-payload / local-result / local-fail routes (flag-gated)', () => 
         }
     })
 
+    it('local-fail: two storage failures leave one stable code and refund exactly one slot', async () => {
+        state.config = { public: { browserOnly: true } }
+        const job = localJob()
+        const user = freeUser({ freeNestingUsed: 3 })
+        state.db = fakeDb({ nesting_jobs: [job], users: [user] })
+        const error = 'local_storage_failed'
+        const fail = owner => failHandler(ev(owner, 'job-1', { error, detail: 'QuotaExceededError: private-file.dxf' }))
+        await expect(fail('u2')).rejects.toMatchObject({ statusCode: 404 })
+        expect(user.freeNestingUsed).toBe(3)
+        const attempts = await Promise.allSettled([fail('u1'), fail('u1')])
+        expect(attempts.filter(a => a.status === 'fulfilled')).toHaveLength(1)
+        expect(attempts.find(a => a.status === 'rejected')?.reason).toMatchObject({ statusCode: 409 })
+        expect(job).toMatchObject({ status: 'error', information: error, errorCode: error, error,
+            placed: 0, charge: { refunded: true } })
+        expect(JSON.stringify(job)).not.toContain('private-file')
+        expect(user.freeNestingUsed).toBe(2)
+    })
+
     it('local-fail: job already done -> 409, no refund, status stays done', async () => {
         state.config = { public: { localComputeEnabled: true } }
         const userDoc = freeUser({ freeNestingUsed: 3 })
@@ -651,7 +750,7 @@ describe('local-payload / local-result / local-fail routes (flag-gated)', () => 
     })
 
     it('local-fail: demo charge refunds the demo slot ; grant refunds nothing', async () => {
-        const userDoc = freeUser({ demoNestingUsed: 4 })
+        const userDoc = freeUser({ demoNestingUsed: 4, demoNestingPeriod: currentPeriod() })
         const demoJob = localJob({ projectSlug: 'demo', charge: { type: 'demo' } })
         state.config = { public: { localComputeEnabled: true } }
         state.db = fakeDb({ nesting_jobs: [demoJob], users: [userDoc] })
@@ -790,6 +889,7 @@ describe('POST local-quota — comptabilité seule, zéro géométrie (PR5, J-07
 
 describe('cancel / local-result — transitions atomiques (courses de remboursement)', () => {
     const localJob = (overrides = {}) => ({
+        _id: 'local-job-1', createdAt: new Date(),
         slug: 'job-1',
         ownerId: 'u1',
         projectSlug: 'p1',
@@ -936,6 +1036,7 @@ describe('cancel / local-result — transitions atomiques (courses de remboursem
 
 describe('local-quota — écriture conditionnelle (filtre status awaiting_local)', () => {
     const localJob = (overrides = {}) => ({
+        _id: 'local-job-1', createdAt: new Date(),
         slug: 'job-1',
         ownerId: 'u1',
         projectSlug: 'p1',
@@ -960,7 +1061,7 @@ describe('local-quota — écriture conditionnelle (filtre status awaiting_local
         expect(userDoc.freeNestingUsed).toBe(2)
         expect(job.charge.refunded).toBeUndefined()
         expect(state.db.collection('nesting_jobs').calls.updateOne.at(-1).filter)
-            .toEqual({ slug: 'job-1', ownerId: 'u1', status: 'awaiting_local' })
+            .toEqual({ _id: job._id, slug: 'job-1', ownerId: 'u1', status: 'awaiting_local' })
     })
 
     it('job déjà error/cancelled (remboursé) à la lecture: 409, statut et remboursement intacts, aucun done', async () => {

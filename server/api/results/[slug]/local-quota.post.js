@@ -31,7 +31,9 @@ export default defineEventHandler(async (event) => {
 
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
-    const job = await db.collection('nesting_jobs').findOne({ slug })
+    const job = await db.collection('nesting_jobs').findOne({
+        slug, ownerId: userId, status: { $ne: 'reserving_local' },
+    })
     if (!job || job.ownerId !== userId) {
         throw createError({ statusCode: 404, statusMessage: 'Job not found' })
     }
@@ -95,7 +97,7 @@ export default defineEventHandler(async (event) => {
     // statut, ce `done` écrasait l'état final et l'utilisateur gardait le
     // résultat ET le remboursement.
     const res = await db.collection('nesting_jobs').updateOne(
-        { slug, ownerId: userId, status: 'awaiting_local' },
+        { _id: job._id, slug, ownerId: userId, status: 'awaiting_local' },
         {
             $set: {
                 status: 'done',
@@ -111,7 +113,7 @@ export default defineEventHandler(async (event) => {
                 finishedAt: new Date(),
                 update_ts: new Date(),
             },
-            $unset: { progress: '', compute: '', localPayload: '', liveLayout: '' },
+            $unset: { localSessionRef: '', progress: '', compute: '', localPayload: '', liveLayout: '' },
         },
     )
     if (res.matchedCount !== 1) {

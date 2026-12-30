@@ -4,49 +4,175 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
-## V0.9.47
+## V0.9.50
 
 *FR*
 
-- Comparez la même commande sur deux ou trois formats de tôles. Ajustez les prix pour voir le coût total et les achats à prévoir sans relancer le calcul.
-- Sur une copie du plan, déplacez des pièces entre les tôles et réoptimisez le placement autour des pièces verrouillées.
-- À l’import DXF, vérifiez les calques de découpe, de marquage et d’information. Les marquages suivent les pièces jusqu’à l’export. Les annotations classées comme informations restent hors du DXF livré.
-- NestorCut renforce les contrôles d’accès aux fichiers de chaque projet et limite la taille des données reçues par le serveur.
+- Comparez la même commande sur deux ou trois formats de tôles rectangulaires. Ajustez les prix sans relancer les calculs et voyez combien de tôles acheter.
+- Pour chaque format, ouvrez l’option chiffrée et lisez l’écart au coût minimal au centime près.
+- Le comparateur distingue le temps accordé à la recherche du temps écoulé, attente et préparation comprises. Il ne classe pas les formats si les temps accordés diffèrent.
+- L’estimation du nombre de tôles indique l’emprise avec jeu et le remplissage supposé de 85 %. Si le remplissage des trous est activé, elle peut tenir compte des petites pièces qui entrent dans les ouvertures.
+- Au démarrage, le bouton **Choisir des fichiers** reste désactivé jusqu’à ce que l’import soit prêt.
+- Après l’import, le titre du projet et le volet des projets affichent le même nom. Le nom du fichier SheetCam `.job` est prioritaire.
+- Après un nouveau calcul, chaque `.job` SheetCam reprend les dimensions de sa tôle rectangulaire si le fichier source utilise l’origine 6, avec `X1=0`, `Y1=0`, des axes positifs et `isPolygon=0`.
+- À l’import d’un `.job`, NestorCut vous avertit si l’une des coordonnées d’un coin de la zone d’exclusion est différente de zéro. Le calcul ne réserve pas cette zone. Vérifiez-la dans SheetCam avant de couper.
+- Sur une copie du plan, déplacez des pièces entre tôles et réoptimisez autour des pièces verrouillées.
+- Le ZIP téléchargé depuis le rapport regroupe les DXF de l’option affichée, même pour une copie retouchée. Les limites de téléchargement restent les mêmes.
+- À l’import DXF, vérifiez les calques de découpe, de marquage et d’information. Les marquages suivent les pièces à l’export. Les calques d’information sont exclus du DXF.
+- À l’export DXF en millimètres, le positionnement des rectangles gagne en précision pour les décalages par pas de 0,001 mm et les rotations par quarts de tour.
+- À jeu nul, NestorCut préserve mieux les pointes des pièces et les bords des trous. Le contrôle du DXF distingue mieux les simples contacts des recouvrements entre pièces polygonales.
+- Sur tôle rectangulaire, les nouveaux rapports corrigent des estimations de chute trop grandes ou trop petites. Le signe ≈ indique que les dimensions sont approximatives.
+- Le fichier `.nestorcut` conserve les dessins et les réglages, sans les verrous de placement. Téléchargez les résultats séparément avant de vous déconnecter.
+- À l’ouverture d’un fichier `.nestorcut`, NestorCut vérifie que le navigateur a bien enregistré les tôles importées.
+- NestorCut renforce le contrôle d’accès aux fichiers de chaque projet et signale les échecs d’enregistrement local. Seuls les plans confirmés peuvent servir de référence ou être retouchés sur une copie.
+- Si la réponse du serveur se perd, NestorCut vérifie si le plan confirmé est disponible dans ce navigateur.
+- Si le lancement s’interrompt avant la création du calcul, une unité du quota Free peut rester réservée pendant 10 minutes. Passé ce délai, rouvrez les résultats du projet ou lancez un nouveau calcul pour la récupérer.
+- Les aperçus des résultats archivés se rechargent après déverrouillage, même si le navigateur n’a pas pu mémoriser la clé.
+- La déconnexion s’applique à tous les onglets de la même session. Un message vous avertit si elle n’est pas confirmée.
+- NestorCut redemande le solde Free au lancement d’un calcul, après une annulation ou un échec. Si le serveur ne répond pas, le compteur conserve la dernière valeur connue.
+- NestorCut limite les nouvelles tentatives en cas de blocage et conserve le plan déjà vérifié si un essai supplémentaire échoue.
+- Sur les navigateurs compatibles, les onglets se coordonnent pour éviter les calculs en double et relayer les annulations confirmées.
+- Fermer la vue DXF pendant le chargement ne déclenche plus de fausse alerte de lecture.
 
 *EN*
 
-- Compare the same order across two or three sheet sizes. Adjust prices to see the total cost and what to buy without rerunning the nesting calculation.
-- On a copy of the layout, move parts between sheets and optimise placement around locked parts.
-- Review cutting, marking and information layers when importing a DXF. Marks follow each part through to export. The exported DXF excludes annotations classified as information.
-- NestorCut strengthens access checks for each project’s files and limits the size of data sent to the server.
+- Compare the same order across two or three rectangular sheet sizes. Adjust prices without rerunning the calculations and see how many sheets to buy.
+- Open the layout option used to price each size and see the difference from the lowest cost to the nearest cent.
+- The comparison shows the time allowed for the search and the elapsed time, including waiting and preparation. Sheet sizes are left unranked if the time limits differ.
+- The sheet count estimate shows the footprint with spacing and assumes 85% sheet utilization. With hole filling enabled, it can account for small parts that fit inside openings.
+- On startup, the **Choose files** button stays disabled until the importer is ready.
+- After import, the project title and the project list show the same name. The SheetCam `.job` filename takes priority.
+- After a new nesting run, each SheetCam `.job` uses the dimensions of its rectangular sheet if the source file uses origin 6, `X1=0`, `Y1=0`, positive axes and `isPolygon=0`.
+- When you import a `.job`, NestorCut warns you if any keepout corner coordinate is nonzero. Nesting ignores this zone. Check it in SheetCam before cutting.
+- Move parts between sheets on a copy of the layout and optimise around locked parts.
+- The ZIP you download from the report contains the DXF files for the option on screen, even when you’re viewing an edited copy. The same download limits apply.
+- Review cut, mark and information layers when importing a DXF. Marks follow each part through to export. Information layers are omitted from the DXF.
+- DXF exports in millimetres preserve rectangle coordinates more accurately when you move parts in 0.001 mm increments and rotate them in quarter turns.
+- With zero spacing, NestorCut preserves sharp tips and hole edges more accurately. The DXF check is better at distinguishing contact from overlap between polygonal parts.
+- For rectangular sheets, new reports correct cases where the offcut was overestimated or underestimated. The ≈ symbol marks approximate dimensions.
+- The `.nestorcut` file saves drawings and settings without placement locks. Download results separately before signing out.
+- When you open a `.nestorcut` file, NestorCut checks that your browser has saved the imported sheets.
+- NestorCut tightens access checks on each project’s files and reports local save failures. Only confirmed layouts can be used as a reference or edited on a copy.
+- If the server’s reply is lost, NestorCut checks whether a confirmed layout is available in this browser.
+- An interrupted start can reserve one run from your Free allowance for 10 minutes even if no job was created. After that, reopen the project’s results or start a new job to reclaim it.
+- Archived result previews reload when you unlock the archive, even if your browser couldn’t save the key.
+- Signing out ends your session in every tab that uses it. NestorCut warns you if it can’t confirm that you’ve signed out.
+- NestorCut checks your remaining Free allowance when you start a calculation and after a cancellation or failure. If the server doesn’t respond, the counter keeps showing the last known value.
+- NestorCut limits retries if a calculation stalls and keeps the verified layout if an additional attempt fails.
+- In supported browsers, tabs coordinate to avoid running the same job twice and to share confirmed cancellations.
+- Closing the DXF viewer while it loads no longer triggers a false error message.
 
 *PT*
 
-- Compare a mesma encomenda em dois ou três formatos de chapa. Ajuste os preços para ver o custo total e as compras necessárias sem repetir o cálculo.
-- Numa cópia do plano, mova peças entre chapas e volte a otimizar a disposição em torno das peças bloqueadas.
-- Ao importar um DXF, verifique as camadas de corte, marcação e informação. As marcações acompanham as peças até à exportação. O DXF exportado exclui as anotações classificadas como informação.
-- O NestorCut reforça os controlos de acesso aos ficheiros de cada projeto e limita o volume de dados recebidos pelo servidor.
+- Compare o mesmo pedido em dois ou três formatos de chapa retangular. Ajuste os preços sem refazer os cálculos e veja quantas chapas comprar.
+- Abra a opção usada no cálculo do custo de cada formato e confira a diferença em relação ao menor custo, com precisão de centavos.
+- A comparação mostra o tempo reservado para a busca e o tempo decorrido, incluindo espera e preparação. Se os tempos reservados forem diferentes, os formatos ficam sem classificação.
+- A estimativa do número de chapas mostra a área com espaçamento e adota um aproveitamento de 85%. Com o preenchimento de furos ativado, pode considerar peças pequenas que cabem nas aberturas.
+- Na inicialização, o botão **Escolher arquivos** fica desativado até que seja possível importar os desenhos.
+- Após a importação, o título do projeto e a lista de projetos mostram o mesmo nome. O nome do arquivo `.job` do SheetCam tem prioridade.
+- Após um novo cálculo, cada `.job` do SheetCam usa as dimensões da respectiva chapa retangular se o arquivo original tiver origem 6, `X1=0`, `Y1=0`, eixos positivos e `isPolygon=0`.
+- Ao importar um `.job`, o NestorCut avisa se alguma coordenada dos cantos da zona de exclusão for diferente de zero. O cálculo não reserva essa área. Confira a zona no SheetCam antes de cortar.
+- Em uma cópia do plano, mova peças entre chapas e otimize o encaixe ao redor das peças bloqueadas.
+- O ZIP baixado pelo relatório reúne os arquivos DXF da opção exibida, mesmo quando você visualiza uma cópia editada. Os limites de download continuam os mesmos.
+- Ao importar um DXF, confira as camadas de corte, marcação e informação. As marcações acompanham cada peça na exportação. As camadas de informação ficam fora do DXF.
+- A exportação DXF em milímetros preserva melhor a posição dos retângulos deslocados em passos de 0,001 mm e girados em intervalos de 90°.
+- Com espaçamento zero, o NestorCut preserva melhor as pontas das peças e as bordas dos furos. A verificação do DXF distingue melhor o simples contato da sobreposição entre peças poligonais.
+- Em chapas retangulares, os novos relatórios corrigem casos em que o tamanho do retalho era superestimado ou subestimado. O símbolo ≈ indica medidas aproximadas.
+- O arquivo `.nestorcut` salva desenhos e configurações sem os bloqueios de posição. Baixe os resultados separadamente antes de sair da conta.
+- Ao abrir um arquivo `.nestorcut`, o NestorCut verifica se o navegador salvou as chapas importadas.
+- O NestorCut reforça o controle de acesso aos arquivos de cada projeto e avisa se não conseguir salvar os dados no navegador. Só planos confirmados podem servir de referência ou ser editados em uma cópia.
+- Se a resposta do servidor se perder, o NestorCut verifica se o plano confirmado está disponível neste navegador.
+- Se o processo for interrompido antes da criação do cálculo, uma unidade da cota do plano Free pode ficar reservada por 10 minutos. Depois desse prazo, reabra os resultados do projeto ou inicie um novo cálculo para recuperá-la.
+- Ao desbloquear os resultados arquivados, as prévias são recarregadas mesmo que o navegador não tenha conseguido salvar a chave.
+- Ao sair da conta, você encerra a mesma sessão em todas as abas. O NestorCut avisa se não conseguir confirmar a saída.
+- O NestorCut consulta o saldo do plano Free ao iniciar um cálculo e após um cancelamento ou uma falha. Se o servidor não responder, o contador mantém o último valor conhecido.
+- O NestorCut limita as novas tentativas se o cálculo travar e mantém o plano já verificado se uma tentativa adicional falhar.
+- Nos navegadores compatíveis, as abas se coordenam para evitar cálculos em duplicidade e comunicar cancelamentos confirmados.
+- Fechar o visualizador DXF durante o carregamento não gera mais um falso alerta de leitura.
 
 *IT*
 
-- Confronta lo stesso ordine su due o tre formati di lamiera. Modifica i prezzi per vedere il costo totale e gli acquisti necessari senza ripetere il calcolo.
-- Su una copia del piano, sposta i pezzi tra le lamiere e ottimizza di nuovo la disposizione attorno ai pezzi bloccati.
-- Quando importi un DXF, verifica i livelli di taglio, marcatura e informazione. Le marcature seguono i pezzi fino all’esportazione. Il DXF esportato esclude le annotazioni classificate come informazioni.
-- NestorCut rafforza i controlli di accesso ai file di ciascun progetto e limita la quantità di dati ricevuti dal server.
+- Confronta lo stesso ordine su due o tre formati di lamiera rettangolare. Modifica i prezzi senza ripetere i calcoli e verifica quante lamiere acquistare.
+- Apri la variante usata per calcolare il costo di ogni formato e verifica la differenza rispetto al costo minimo al centesimo.
+- Il confronto mostra il tempo assegnato alla ricerca e il tempo trascorso, compresi attesa e preparazione. Se i tempi assegnati sono diversi, i formati non vengono classificati.
+- La stima del numero di lamiere mostra l’ingombro con spaziatura e ipotizza un riempimento dell’85%. Con il riempimento dei fori attivo, può tenere conto dei pezzi piccoli che entrano nelle aperture.
+- All’avvio, il pulsante **Scegli file** resta disattivato finché non è possibile importare i disegni.
+- Dopo l’importazione, il titolo del progetto e l’elenco dei progetti mostrano lo stesso nome. Ha la precedenza il nome del file `.job` di SheetCam.
+- Dopo un nuovo calcolo, ogni `.job` di SheetCam riporta le dimensioni della relativa lamiera rettangolare se il file originale usa l’origine 6, `X1=0`, `Y1=0`, assi positivi e `isPolygon=0`.
+- Quando importi un `.job`, NestorCut ti avvisa se una coordinata dei vertici della zona di esclusione è diversa da zero. Il calcolo non tiene conto di questa zona. Controllala in SheetCam prima di tagliare.
+- Su una copia del piano, sposta i pezzi tra le lamiere e ottimizza il piazzamento attorno ai pezzi bloccati.
+- Lo ZIP scaricato dal rapporto contiene i file DXF dell’opzione visualizzata, anche quando si tratta di una copia modificata. I limiti di download restano invariati.
+- Quando importi un DXF, verifica i livelli di taglio, marcatura e informazione. Le marcature seguono ogni pezzo all’esportazione. I livelli informativi sono esclusi dal DXF.
+- L’esportazione DXF in millimetri conserva con maggiore precisione la posizione dei rettangoli spostati a passi di 0,001 mm e ruotati di multipli di 90°.
+- Con distanza zero, NestorCut conserva meglio le punte dei pezzi e i bordi dei fori. Il controllo del DXF distingue meglio il semplice contatto dalla sovrapposizione tra pezzi poligonali.
+- Per le lamiere rettangolari, i nuovi rapporti correggono i casi in cui le dimensioni del ritaglio erano sovrastimate o sottostimate. Il simbolo ≈ indica misure approssimative.
+- Il file `.nestorcut` salva disegni e impostazioni senza i blocchi di posizione. Scarica i risultati separatamente prima di uscire dall’account.
+- Quando apri un file `.nestorcut`, NestorCut verifica che il browser abbia salvato le lamiere importate.
+- NestorCut rafforza i controlli di accesso ai file di ogni progetto e segnala gli errori di salvataggio locale. Solo i piani confermati possono servire da riferimento o essere modificati su una copia.
+- Se la risposta del server va persa, NestorCut verifica se il piano confermato è disponibile in questo browser.
+- Se l’avvio si interrompe prima che venga creato il calcolo, un’unità della quota del piano Free può restare riservata per 10 minuti. Trascorso questo tempo, riapri i risultati del progetto o avvia un nuovo calcolo per recuperarla.
+- Quando sblocchi i risultati archiviati, le anteprime si ricaricano anche se il browser non ha potuto memorizzare la chiave.
+- La disconnessione vale per tutte le schede della stessa sessione. NestorCut ti avvisa se non riesce a confermarla.
+- NestorCut verifica quanti calcoli restano nel piano Free all’avvio di un calcolo e dopo un annullamento o un errore. Se il server non risponde, il contatore mostra l’ultimo valore noto.
+- NestorCut limita i tentativi in caso di blocco e conserva il piano già verificato se un ulteriore tentativo non riesce.
+- Nei browser compatibili, le schede si coordinano per evitare di eseguire due volte lo stesso calcolo e per comunicare gli annullamenti confermati.
+- La chiusura del visualizzatore DXF durante il caricamento non genera più un falso errore di lettura.
 
 *DE*
 
-- Vergleichen Sie denselben Auftrag auf zwei oder drei Blechformaten. Passen Sie die Preise an, um die Gesamtkosten und den Einkaufsbedarf ohne erneute Verschachtelung zu sehen.
-- Verschieben Sie in einer Kopie des Plans Teile zwischen Blechen und optimieren Sie die Anordnung um gesperrte Teile herum.
-- Prüfen Sie beim DXF-Import die Ebenen für Schnitt, Markierung und Information. Markierungen bleiben bis zum Export beim jeweiligen Teil. Als Information eingestufte Anmerkungen entfallen in der exportierten DXF-Datei.
-- NestorCut prüft den Zugriff auf die Dateien jedes Projekts strenger und begrenzt die Datenmenge, die der Server empfängt.
+- Vergleichen Sie denselben Auftrag auf zwei oder drei rechteckigen Blechformaten. Ändern Sie Preise ohne erneute Berechnung der Verschachtelung und prüfen Sie, wie viele Bleche Sie zukaufen müssen.
+- Öffnen Sie für jedes Format die kalkulierte Variante. Der Vergleich zeigt den Abstand zu den niedrigsten Kosten auf den Cent genau.
+- Sie sehen die vorgesehene Suchzeit und die verstrichene Zeit einschließlich Wartezeit und Vorbereitung. Bei unterschiedlichen Zeitvorgaben entfällt die Rangfolge.
+- Die Schätzung des Blechbedarfs zeigt den Flächenbedarf mit Abstand und geht von 85 % Auslastung aus. Wenn Sie das Belegen von Aussparungen aktivieren, kann sie kleine Teile berücksichtigen, die in diese Öffnungen passen.
+- Beim Start bleibt **Dateien auswählen** deaktiviert, bis der Import bereit ist.
+- Nach dem Import zeigen Projekttitel und Projektliste denselben Namen an. Der Name der SheetCam-Datei (`.job`) hat Vorrang.
+- Nach einer neuen Berechnung übernimmt jede SheetCam-Datei (`.job`) die Maße des jeweiligen rechteckigen Blechs, wenn die Quelldatei Ursprung 6, `X1=0`, `Y1=0`, positive Achsen und `isPolygon=0` verwendet.
+- Beim Import einer `.job`-Datei warnt NestorCut, wenn eine Eckkoordinate der Sperrzone von null abweicht. Die Berechnung berücksichtigt diese Zone nicht. Prüfen Sie sie vor dem Schneiden in SheetCam.
+- Verschieben Sie in einer Plankopie Teile zwischen Blechen und optimieren Sie die Anordnung um gesperrte Teile herum.
+- Die ZIP-Datei aus dem Bericht enthält die DXF-Dateien der angezeigten Variante, auch wenn Sie eine bearbeitete Kopie ansehen. Die Downloadbeschränkungen bleiben unverändert.
+- Prüfen Sie beim DXF-Import die Layer für Schnitt, Markierung und Information. Markierungen folgen beim Export dem jeweiligen Teil. Informationslayer entfallen in der DXF-Datei.
+- Beim DXF-Export in Millimetern bleiben die Koordinaten von Rechtecken genauer erhalten, wenn Sie die Teile in Schritten von 0,001 mm verschieben und in 90°-Schritten drehen.
+- Bei einem Abstand von 0 mm bleiben Spitzen und Lochränder besser erhalten. Die DXF-Prüfung unterscheidet bei polygonalen Teilen genauer zwischen Berührung und Überlappung.
+- Bei rechteckigen Blechen wurde das Restblech teils zu groß, teils zu klein angegeben. Die neuen Berichte korrigieren diese Schätzungen. Das Zeichen ≈ kennzeichnet ungefähre Maße.
+- Die `.nestorcut`-Datei speichert Zeichnungen und Einstellungen ohne Positionssperren. Laden Sie die Ergebnisse vor dem Abmelden separat herunter.
+- Beim Öffnen einer `.nestorcut`-Datei prüft NestorCut, ob der Browser die importierten Bleche gespeichert hat.
+- NestorCut prüft den Zugriff auf die Projektdateien strenger und meldet Fehler beim lokalen Speichern. Nur bestätigte Pläne lassen sich als Vorlage nutzen oder in einer Kopie bearbeiten.
+- Geht die Serverantwort verloren, prüft NestorCut, ob der bestätigte Plan in diesem Browser verfügbar ist.
+- Wird der Start unterbrochen, bevor die Berechnung angelegt ist, kann eine Einheit Ihres Free-Kontingents 10 Minuten lang reserviert bleiben. Öffnen Sie danach die Projektergebnisse erneut oder starten Sie eine neue Berechnung, um die Einheit zurückzuerhalten.
+- Nach dem Entsperren werden die Vorschaubilder der archivierten Ergebnisse neu geladen, auch wenn der Browser den Schlüssel nicht speichern konnte.
+- Die Abmeldung gilt für alle Tabs derselben Sitzung. NestorCut weist Sie darauf hin, wenn die Abmeldung nicht bestätigt werden kann.
+- NestorCut fragt beim Start einer Berechnung und nach einem Abbruch oder Fehler das verbleibende Free-Kontingent ab. Antwortet der Server nicht, zeigt der Zähler weiterhin den letzten bekannten Wert an.
+- Wenn eine Berechnung hängen bleibt, begrenzt NestorCut die Zahl der Versuche. Scheitert ein weiterer Versuch, bleibt der bereits geprüfte Plan erhalten.
+- In unterstützten Browsern stimmen sich die Tabs ab, um doppelte Berechnungen zu vermeiden und bestätigte Abbrüche weiterzugeben.
+- Wenn Sie die DXF-Ansicht während des Ladens schließen, erscheint keine falsche Fehlermeldung mehr.
 
 *ES*
 
-- Compara el mismo pedido en dos o tres formatos de chapa. Ajusta los precios para ver el coste total y las compras necesarias sin repetir el cálculo.
-- En una copia del plano, mueve piezas entre chapas y vuelve a optimizar la distribución alrededor de las piezas bloqueadas.
-- Al importar un DXF, revisa las capas de corte, marcado e información. Las marcas acompañan a las piezas hasta la exportación. El DXF exportado excluye las anotaciones clasificadas como información.
-- NestorCut refuerza los controles de acceso a los archivos de cada proyecto y limita el volumen de datos recibidos por el servidor.
+- Compara el mismo pedido en dos o tres formatos de chapa rectangular. Ajusta los precios sin repetir los cálculos y consulta cuántas chapas comprar.
+- Abre la opción utilizada para calcular el coste de cada formato y consulta la diferencia respecto al coste mínimo con precisión de un céntimo.
+- La comparación muestra el tiempo asignado a la búsqueda y el tiempo transcurrido, incluidas la espera y la preparación. Si los tiempos asignados son distintos, los formatos quedan sin clasificar.
+- La estimación del número de chapas muestra la superficie con separación y toma como referencia un aprovechamiento del 85 %. Si activas el relleno de agujeros, puede tener en cuenta las piezas pequeñas que caben en las aberturas.
+- Al iniciar la aplicación, el botón **Elegir archivos** permanece desactivado hasta que la importación esté lista.
+- Tras la importación, el título del proyecto y la lista de proyectos muestran el mismo nombre. Tiene prioridad el nombre del archivo `.job` de SheetCam.
+- Tras un nuevo cálculo, cada `.job` de SheetCam recoge las dimensiones de su chapa rectangular si el archivo original usa el origen 6, `X1=0`, `Y1=0`, ejes positivos e `isPolygon=0`.
+- Al importar un `.job`, NestorCut te avisa si alguna coordenada de las esquinas de la zona de exclusión es distinta de cero. El cálculo no reserva esa zona. Revísala en SheetCam antes de cortar.
+- En una copia del plano, mueve piezas entre chapas y optimiza la distribución alrededor de las piezas bloqueadas.
+- El ZIP que descargas desde el informe contiene los archivos DXF de la opción visible, incluso cuando estás viendo una copia editada. Se mantienen los mismos límites de descarga.
+- Al importar un DXF, revisa las capas de corte, marcado e información. Las marcas acompañan a cada pieza al exportar. Las capas de información quedan fuera del DXF.
+- Al exportar un DXF en milímetros, se conservan con mayor precisión las coordenadas de los rectángulos desplazados en pasos de 0,001 mm y girados en incrementos de 90°.
+- Con separación cero, NestorCut conserva mejor las puntas de las piezas y los bordes de los agujeros. La comprobación del DXF distingue mejor el simple contacto del solapamiento entre piezas poligonales.
+- En chapas rectangulares, los nuevos informes corrigen casos en los que se sobreestimaba o subestimaba el tamaño del sobrante. El signo ≈ indica medidas aproximadas.
+- El archivo `.nestorcut` guarda los dibujos y ajustes sin los bloqueos de posición. Descarga los resultados por separado antes de cerrar sesión.
+- Al abrir un archivo `.nestorcut`, NestorCut comprueba que el navegador haya guardado las chapas importadas.
+- NestorCut refuerza el control de acceso a los archivos de cada proyecto y avisa si falla el guardado local. Solo los planos confirmados pueden servir de referencia o editarse en una copia.
+- Si se pierde la respuesta del servidor, NestorCut comprueba si el plano confirmado está disponible en este navegador.
+- Si el proceso se interrumpe antes de crear el cálculo, puede quedar reservada una unidad del cupo del plan Free durante 10 minutos. Pasado ese tiempo, vuelve a abrir los resultados del proyecto o inicia otro cálculo para recuperarla.
+- Al desbloquear los resultados archivados, las vistas previas se vuelven a cargar aunque el navegador no haya podido guardar la clave.
+- El cierre de sesión se aplica a todas las pestañas de la misma sesión. NestorCut te avisa si no puede confirmarlo.
+- NestorCut consulta el saldo del plan Free al iniciar un cálculo y tras una cancelación o un fallo. Si el servidor no responde, el contador sigue mostrando el último valor conocido.
+- NestorCut limita los reintentos si el cálculo se bloquea y conserva el plano ya verificado si falla un intento adicional.
+- En los navegadores compatibles, las pestañas se coordinan para evitar cálculos duplicados y comunicar las cancelaciones confirmadas.
+- Cerrar el visor DXF durante la carga ya no provoca falsas alertas de lectura.
 
 ## V0.9.46
 

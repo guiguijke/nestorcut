@@ -28,8 +28,8 @@ export default defineEventHandler(async (event) => {
     const slug = getRouterParam(event, 'slug')
     const db = await connectDB()
     const job = await db.collection('nesting_jobs').findOne(
-        { slug },
-        { projection: { ownerId: 1, projectSlug: 1, status: 1, localPayload: 1, localConfig: 1, files: 1, params: 1 } }
+        { slug, ownerId: userId, status: { $ne: 'reserving_local' } },
+        { projection: { _id: 1, ownerId: 1, projectSlug: 1, status: 1, localPayload: 1, localConfig: 1, files: 1, params: 1 } }
     )
     // Owner-only, demo included (same rule as local-result/local-fail).
     if (!job || job.ownerId !== userId) {
@@ -38,14 +38,21 @@ export default defineEventHandler(async (event) => {
     if (job.status !== 'awaiting_local') {
         throw createError({ statusCode: 409, statusMessage: 'Job is not awaiting local compute' })
     }
-    // A3 (lot 4) : prise en charge tracée — un awaiting_local SANS takenAt
-    // depuis plus de 10 min est un orphelin (appareil fermé avant prise) et
-    // est expiré au POST suivant ; AVEC takenAt, jamais expiré (le calcul
-    // navigateur est légitimement en cours).
-    db.collection('nesting_jobs').updateOne(
-        { slug },
+    // Le navigateur traite un 409 comme une commande déjà close. Sans
+    // données de calcul, il doit signaler l'échec via local-fail avant
+    // toute prise pour permettre la restitution du quota.
+    if (!job.localConfig && !job.localPayload) {
+        throw createError({ statusCode: 422, statusMessage: 'local_payload_missing' })
+    }
+    // N'envoyer le travail que si la prise a précédé l'expiration ou
+    // l'annulation. Le slug seul ne désigne pas un document unique.
+    const claimed = await db.collection('nesting_jobs').updateOne(
+        { _id: job._id, slug, ownerId: userId, status: 'awaiting_local' },
         { $set: { takenAt: new Date() } },
-    ).catch(() => {})
+    )
+    if (claimed.matchedCount !== 1) {
+        throw createError({ statusCode: 409, statusMessage: 'Job is not awaiting local compute' })
+    }
 
     // J-090 — voie 100 % client : métadonnées + profil imposé, zéro géométrie.
     if (job.localConfig) {
@@ -98,9 +105,6 @@ export default defineEventHandler(async (event) => {
         }
     }
 
-    if (!job.localPayload) {
-        throw createError({ statusCode: 409, statusMessage: 'Job is not awaiting local compute' })
-    }
     const payload = job.localPayload
     // Seed Mongo = BSON Int64: serialize toString(), otherwise the JSON
     // shows {low, high, unsigned} (AGENTS.md #16).

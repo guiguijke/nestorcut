@@ -53,6 +53,7 @@ const containerRef = ref(null)
 const isLoading = ref(false)
 const error = ref(null)
 let dxfViewer = null
+let disposed = false
 
 const waitForSize = async () => {
     const el = containerRef.value
@@ -82,12 +83,14 @@ const loadDxf = async (url) => {
 
     try {
         await waitForSize()
+        if (disposed) return
         await dxfViewer.Load({ url })
     } catch (err) {
+        if (disposed) return
         console.error('DXF loading error:', err)
         error.value = String(err?.message || err)
     } finally {
-        isLoading.value = false
+        if (!disposed) isLoading.value = false
     }
 }
 
@@ -104,26 +107,28 @@ const containerClasses = computed(() => ({
 
 onMounted(async () => {
     await nextTick()
-    
-    if (process.client && containerRef.value) {
-        const [{ DxfViewer }, THREE] = await Promise.all([
-            import('dxf-viewer'),
-            import('three')
-        ])
-        const viewerOptions = {
-            ...props.options
-        }
-        if (props.options.clearColor !== undefined) {
-            viewerOptions.clearColor = new THREE.Color(props.options.clearColor)
+    if (!process.client || disposed || !containerRef.value) return
+
+    try {
+        const { DxfViewer } = await import('dxf-viewer')
+        if (disposed || !containerRef.value) return
+        const viewerOptions = { ...props.options }
+        if (viewerOptions.clearColor !== undefined) {
+            // Utiliser la couleur de la visionneuse sans modifier son défaut partagé.
+            // Comme new Color(value), partir du blanc si la valeur est ignorée.
+            viewerOptions.clearColor = DxfViewer.DefaultOptions.clearColor.clone()
+                .setRGB(1, 1, 1).set(viewerOptions.clearColor)
         }
         dxfViewer = new DxfViewer(containerRef.value, viewerOptions)
-        if (props.dxfUrl) {
-            await loadDxf(props.dxfUrl)
-        }
+    } catch {
+        if (!disposed) error.value = t('error.generic')
+        return
     }
+    if (props.dxfUrl) await loadDxf(props.dxfUrl)
 })
 
 onBeforeUnmount(() => {
+    disposed = true
     if (dxfViewer) {
         dxfViewer.Destroy()
         dxfViewer = null

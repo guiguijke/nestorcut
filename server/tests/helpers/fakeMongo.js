@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 /**
  * Minimal in-memory MongoDB fake for server unit tests. Supports exactly the
  * query/update operators used by entitlement.js and promo.js — no more.
@@ -35,6 +37,7 @@ export function matches(doc, filter) {
         if (cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond)) {
             return Object.entries(cond).every(([op, arg]) => {
                 if (op === '$gt') return value != null && value > arg
+                if (op === '$eq') return isDeepStrictEqual(value, arg)
                 if (op === '$gte') return value != null && value >= arg
                 if (op === '$lt') return value != null && value < arg
                 if (op === '$lte') return value != null && value <= arg
@@ -64,7 +67,10 @@ function applyUpdate(doc, update) {
     }
     if (update.$unset) {
         for (const k of Object.keys(update.$unset)) {
-            delete doc[k]
+            const parts = k.split('.')
+            const last = parts.pop()
+            const parent = parts.reduce((obj, key) => obj?.[key], doc)
+            if (parent) delete parent[last]
         }
     }
 }
@@ -101,7 +107,11 @@ function makeCollection(docs) {
                               return out
                           })
                         : matched
-                    return { sort() { return this }, toArray: async () => projected }
+                    return {
+                        sort() { return this },
+                        limit(n) { return { toArray: async () => projected.slice(0, n) } },
+                        toArray: async () => projected,
+                    }
                 },
                 sort() { return this },
                 toArray: async () => matched,

@@ -82,14 +82,16 @@ export function quoteSheets(input, results) {
     valid.sort((a, b) => a[metric] - b[metric] || a.area - b.area || a.sheets - b.sheets)
     const [best, next] = valid
     // A stopped batch can show individual results, never a global winner.
-    const finished = rows.every(row => row.result)
-    const ranked = finished && valid.length > 1
+    const finished = rows.every(row => row.result && row.result.reason !== 'interrupted')
+    const differentBudgets = new Set(valid.map(row => row.result.budgetSec)).size > 1
+    const ranked = finished && !differentBudgets && valid.length > 1
     const saving = ranked && money ? next.total - best.total : null
     return {
-        load, money, finished, ranked, saving,
+        load, money, finished, differentBudgets, ranked, saving,
         savingPct: saving != null && next.total > 0 ? 100 * saving / next.total : null,
         rows: [...valid, ...rows.filter(r => !r.complete)].map(row => ({
             ...row, winner: ranked && row.complete && row[metric] === best[metric],
+            difference: ranked && money && row.complete ? row.total - best.total : null,
         })),
     }
 }

@@ -139,21 +139,14 @@
 <script setup>
 import { sizeType } from '~~/constants/size.constants'
 import { themeType } from '~~/constants/theme.constants'
+import { useInitialProjects } from '~/composables/index'
 import { canDeleteProject, deleteProjects } from '~/composables/projects'
 
 const route = useRoute();
 const router = useRouter();
 const { t, tp } = useLocale()
 
-const { getters, actions} = globalStore;
-const { setProjects } = actions;
-
-const $apiFetch = useApiFetch();
-const data = getters.projectsList || await $apiFetch(API_ROUTES.PROJECTS);
-
-const projectsList = computed(() => {
-    return getters.projectsList || data.projects
-});
+const projectsList = await useInitialProjects(globalStore, useApiFetch())
 
 const search = ref('')
 
@@ -264,13 +257,6 @@ async function confirmDeleteMany() {
         deleting.value = false
     }
 }
-
-onMounted(async () => {
-    if(!getters.projectsList) {
-        const { overlayLocalProjectTitles } = await import('~/composables/projects')
-        setProjects(await overlayLocalProjectTitles(data.projects))
-    }
-})
 
 const btnLabelValue = computed(() => {
     return route.name === 'home' ? '' : t('project.new')

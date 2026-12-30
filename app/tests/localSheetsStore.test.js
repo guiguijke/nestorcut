@@ -12,7 +12,7 @@ function createFakeIndexedDB() {
     const calls = []
     const handles = []
     const makeRequest = () => ({})
-    const makeStoreHandle = (store) => {
+    const makeStoreHandle = (store, writes) => {
         const wrap = (fn) => {
             const req = makeRequest()
             queueMicrotask(() => {
@@ -26,10 +26,11 @@ function createFakeIndexedDB() {
             })
             return req
         }
+        const change = fn => wrap(() => { if (writes) writes.push(fn); else fn() })
         return {
-            put: (record) => wrap(() => { store.data.set(record[store.keyPath], record) }),
+            put: (record) => change(() => { store.data.set(record[store.keyPath], record) }),
             get: (key) => wrap(() => store.data.get(key)),
-            delete: (key) => wrap(() => { store.data.delete(key) }),
+            delete: (key) => change(() => { store.data.delete(key) }),
             getAll: () => wrap(() => [...store.data.values()]),
             index: (indexName) => ({
                 getAll: (key) => wrap(() => {
@@ -49,9 +50,22 @@ function createFakeIndexedDB() {
                 db.stores.set(name, store)
                 return { createIndex: (indexName, keyPath) => { store.indexes.set(indexName, keyPath) } }
             },
-            transaction: () => {
-                const transaction = { objectStore: (name) => makeStoreHandle(db.stores.get(name)) }
-                setTimeout(() => transaction.oncomplete?.(), 0)
+            transaction: (name, mode) => {
+                if (handle.closed) throw new Error('InvalidStateError')
+                // Une requête réussie peut encore être annulée à la validation.
+                const finish = name === 'sheets' && mode === 'readwrite' && open._sheetWrites.shift()
+                const writes = finish ? [] : null
+                const transaction = { objectStore: key => makeStoreHandle(db.stores.get(key), writes) }
+                const commit = error => {
+                    if (error !== undefined) {
+                        transaction.error = error
+                        transaction.onabort?.()
+                        return
+                    }
+                    writes?.forEach(apply => apply())
+                    transaction.oncomplete?.()
+                }
+                setTimeout(() => finish ? finish(commit) : commit(), 0)
                 return transaction
             },
         }
@@ -61,11 +75,7 @@ function createFakeIndexedDB() {
     const open = (name, version) => {
         const req = makeRequest()
         calls.push([name, version])
-        queueMicrotask(() => {
-            if (open._blocked) {
-                req.onblocked?.()
-                return
-            }
+        req.succeed = () => {
             let db = dbs.get(name)
             if (!db) {
                 db = { version: 0, stores: new Map() }
@@ -77,7 +87,9 @@ function createFakeIndexedDB() {
                 db.version = version
             }
             req.onsuccess?.()
-        })
+        }
+        if (open._hold) open._held.push(req)
+        else queueMicrotask(req.succeed)
         return req
     }
     open._seed = (name, version, storesWithRecords) => {
@@ -93,6 +105,8 @@ function createFakeIndexedDB() {
     }
     open._dbs = dbs
     open._calls = calls
+    open._held = []
+    open._sheetWrites = []
     open._handles = handles
     return { open }
 }
@@ -125,6 +139,104 @@ beforeEach(async () => {
     sheetsStore = await import('../composables/localSheetsStore')
     filesStore = await import('../composables/localFilesStore')
     resultsStore = await import('../composables/localResultsStore')
+})
+
+describe.each([
+    ['nestorcut-local', 3, 'files', () => filesStore.getLocalFile('x')],
+    ['nestorcut-sheets', 1, 'sheets', () => sheetsStore.getSheet('x')],
+])('ouverture de %s', (name, version, store, read) => {
+    const saved = { slug: 'x', projectSlug: 'p', name: 'rect.dxf' }
+    const plan = { slug: 'j', projectSlug: 'p', copies: [{ version: 2 }] }
+    let open
+    beforeEach(() => {
+        open = indexedDB.open
+        open._seed(name, version, store === 'files' ? { files: [saved], results: [plan] } : { sheets: [saved] })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    it.each(['close', 'versionchange'])('rouvre après %s et ignore les anciens rappels', async event => {
+        expect(await Promise.all([read(), read()])).toEqual([saved, saved])
+        expect(open._calls).toEqual([[name, version]])
+        const first = open._handles[0]
+        if (event === 'close') first.closed = true
+        first['on' + event]()
+        if (event === 'versionchange') expect(first.closed).toBe(true)
+        expect(open._calls).toHaveLength(1)
+        expect(await read()).toEqual(saved)
+        first.onclose()
+        expect(await read()).toEqual(saved)
+        if (store === 'files') expect(await resultsStore.getLocalResult('j')).toEqual(plan)
+        expect(open._handles).toHaveLength(2)
+        expect(open._handles[1].closed).toBe(false)
+    })
+
+    it.each(['success', 'error'])('blocked puis %s tardif, sans empiler les ouvertures', async event => {
+        vi.useFakeTimers()
+        open._hold = true
+        const failures = vi.fn()
+        read().catch(failures)
+        read().catch(failures)
+        const req = open._held[0]
+        req.onblocked?.()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(failures).toHaveBeenCalledTimes(2)
+        expect(failures).toHaveBeenCalledWith(expect.objectContaining({ message: 'indexeddb_blocked' }))
+        await vi.advanceTimersByTimeAsync(60_000)
+        read().catch(failures)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(open._calls).toHaveLength(1)
+        expect(failures).toHaveBeenCalledTimes(3)
+        expect(vi.getTimerCount()).toBe(0)
+        if (event === 'success') {
+            req.succeed()
+            expect(req.result.closed).toBe(true)
+        } else {
+            req.error = new Error('AbortError')
+            req.onerror()
+        }
+        open._hold = false
+        expect(await read()).toEqual(saved)
+        expect(open._calls).toHaveLength(2)
+    })
+
+    it.each(['success', 'error'])('borne une ouverture muette et isole un %s tardif de la nouvelle connexion', async event => {
+        vi.useFakeTimers()
+        open._hold = true
+        const failure = vi.fn()
+        read().catch(failure)
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(failure).toHaveBeenCalledWith(expect.objectContaining({ message: 'indexeddb_blocked' }))
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(open._calls).toHaveLength(1)
+        open._hold = false
+        expect(await read()).toEqual(saved)
+        const late = open._held[0]
+        if (event === 'success') {
+            late.succeed()
+            expect(late.result.closed).toBe(true)
+        } else {
+            late.error = new Error('AbortError')
+            late.onerror()
+        }
+        expect(await read()).toEqual(saved)
+        expect(open._calls).toHaveLength(2)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('un refus synchrone ou asynchrone ne bloque pas une lecture ultérieure', async () => {
+        indexedDB.open = () => { throw new Error('SecurityError') }
+        await expect(read()).rejects.toThrow('SecurityError')
+        indexedDB.open = open
+        open._hold = true
+        const pending = read()
+        const req = open._held[0]
+        req.error = new Error('VersionError')
+        req.onerror()
+        await expect(pending).rejects.toThrow('VersionError')
+        open._hold = false
+        expect(await read()).toEqual(saved)
+    })
 })
 
 describe('base dediee nestorcut-sheets', () => {
@@ -184,10 +296,16 @@ describe('base dediee nestorcut-sheets', () => {
         expect(typeof handles[1].onclose).toBe('function')
     })
 
-    it('onblocked : rejette indexeddb_blocked, puis retente au prochain appel', async () => {
-        globalThis.indexedDB.open._blocked = true
-        await expect(sheetsStore.saveSheet(makeRecord())).rejects.toThrow('indexeddb_blocked')
-        globalThis.indexedDB.open._blocked = false
+    it('après blocked, la même demande peut créer le store puis aboutir sans écrire la tôle', async () => {
+        const { open } = indexedDB
+        open._hold = true
+        const save = sheetsStore.saveSheet(makeRecord())
+        open._held[0].onblocked()
+        await expect(save).rejects.toThrow('indexeddb_blocked')
+        open._held[0].succeed()
+        expect(open._handles[0].closed).toBe(true)
+        expect(open._dbs.get('nestorcut-sheets').stores.get('sheets').data.size).toBe(0)
+        open._hold = false
         await sheetsStore.saveSheet(makeRecord())
         expect((await sheetsStore.getSheet('sheet-1'))?.name).toBe('Chute')
         expect(globalThis.indexedDB.open._calls).toHaveLength(2)
@@ -215,6 +333,106 @@ describe('listings existants inchanges', () => {
         expect(await filesStore.listLocalFiles(null)).toEqual(filesAllBefore)
         expect(filesAllBefore.map((f) => f.slug)).toEqual(['f-1.dxf'])
         expect(await resultsStore.listLocalResults('proj-1')).toEqual(resultsBefore)
+    })
+})
+
+describe('Validation des écritures de tôles', () => {
+    const quota = () => new DOMException('storage full', 'QuotaExceededError')
+    afterEach(() => {
+        vi.unstubAllGlobals()
+        vi.doUnmock('../composables/index')
+    })
+
+    it('ne confirme la tôle qu’après validation de la transaction', async () => {
+        const held = Promise.withResolvers()
+        indexedDB.open._sheetWrites.push(held.resolve)
+        const saved = vi.fn()
+        const pending = sheetsStore.saveSheet(makeRecord()).then(saved)
+        const commit = await held.promise
+        expect(saved).not.toHaveBeenCalled()
+        commit()
+        await pending
+        expect(saved).toHaveBeenCalledOnce()
+        expect(await sheetsStore.getSheet('sheet-1')).toEqual(makeRecord())
+    })
+
+    it('un abandon tardif conserve la version précédente, y compris sans erreur fournie', async () => {
+        const original = makeRecord()
+        await sheetsStore.saveSheet(original)
+        const error = quota()
+        indexedDB.open._sheetWrites.push(commit => commit(error), commit => commit(null))
+        await expect(sheetsStore.saveSheet(makeRecord({ name: 'modifiée' }))).rejects.toBe(error)
+        await expect(sheetsStore.deleteSheet(original.slug)).rejects.toBeInstanceOf(Error)
+        expect(await sheetsStore.getSheet(original.slug)).toEqual(original)
+    })
+
+    it('une copie non validée ne supprime pas la précédente de la bibliothèque', async () => {
+        const record = { ...makeRecord(), drawn: [{ id: 'd1' }] }
+        const first = await sheetsStore.rememberRecentSheet(record, 1)
+        const error = quota()
+        indexedDB.open._sheetWrites.push(commit => commit(error))
+        const changed = { ...record, geometryKey: 'changed', drawn: [{ id: 'd2' }] }
+        await expect(sheetsStore.rememberRecentSheet(changed, 2)).rejects.toBe(error)
+        expect(await sheetsStore.listRecentSheets()).toEqual([first])
+    })
+
+    it('la purge au mieux attend aussi les suppressions abandonnées sans toucher aux autres tôles', async () => {
+        const saved = makeRecord()
+        const other = makeRecord({ id: 'other', projectSlug: 'other' })
+        await sheetsStore.saveSheet(saved)
+        await sheetsStore.saveSheet(other)
+        const recent = await sheetsStore.rememberRecentSheet(saved, 1)
+        const held = Promise.withResolvers()
+        indexedDB.open._sheetWrites.push(held.resolve)
+        const done = vi.fn()
+        const pending = sheetsStore.deleteProjectSheets(saved.projectSlug).then(done)
+        const finish = await held.promise
+        expect(done).not.toHaveBeenCalled()
+        finish(null)
+        await pending
+        expect(await sheetsStore.getSheet(saved.slug)).toEqual(saved)
+        await sheetsStore.deleteProjectSheets(saved.projectSlug)
+        expect(await sheetsStore.getSheet(saved.slug)).toBeNull()
+        expect(await sheetsStore.getSheet(other.slug)).toEqual(other)
+        expect(await sheetsStore.listRecentSheets()).toEqual([recent])
+    })
+
+    it('revient sur la restauration si la deuxième tôle échoue avant de publier ses références', async () => {
+        vi.doMock('../composables/index', () => ({ globalStore: { getters: {} } }))
+        const { writeProjectFile } = await import('../utils/projectFile')
+        const { openProjectFile } = await import('../composables/projectFileClient')
+        const sheets = [makeRecord(), makeRecord({ id: 'sheet-2' }, 1)]
+        const record = {
+            name: 'a.dxf', dxfBytes: new TextEncoder().encode('0\nEOF\n'),
+            parts: [{ width: 10, height: 10, coordinates: rect(0, 0, 10, 10), holes: [], handles: ['1A'] }],
+        }
+        const bytes = await writeProjectFile({
+            sheets, pieces: [{ record, count: 1, rotation: null }], unit: 'mm', paramsUnit: 'mm',
+            params: { sheets: sheets.map((s, i) => ({ shapeId: s.slug, width: String(100 + i), height: '60', count: '1' })) },
+        })
+        await sheetsStore.saveSheet(sheets[0])
+        const recent = await sheetsStore.rememberRecentSheet(sheets[1], 1)
+        const post = vi.fn(async () => ({ slug: 'restored' }))
+        vi.stubGlobal('$fetch', post)
+        const seedProjectSnapshot = vi.fn()
+        const error = quota()
+        indexedDB.open._sheetWrites.push(commit => commit(), commit => commit(error))
+        const reopen = () => openProjectFile(new Blob([bytes]), { seedProjectSnapshot })
+        await expect(reopen()).rejects.toBe(error)
+        expect(seedProjectSnapshot).not.toHaveBeenCalled()
+        expect(post.mock.calls).toEqual([
+            [API_ROUTES.PROJECT(), { method: 'POST', body: { local: true } }],
+            [API_ROUTES.PROJECT('restored'), { method: 'DELETE' }],
+        ])
+        expect(await sheetsStore.listProjectSheets('restored')).toEqual([])
+        expect(await filesStore.listLocalFiles('restored')).toEqual([])
+        expect(await sheetsStore.getSheet(sheets[0].slug)).toEqual(sheets[0])
+        expect(await sheetsStore.listRecentSheets()).toEqual([recent])
+        await expect(reopen()).resolves.toEqual({ slug: 'restored' })
+        expect(seedProjectSnapshot).toHaveBeenCalledOnce()
+        const ids = seedProjectSnapshot.mock.calls[0][1].params.sheets.map(s => s.shapeId)
+        expect(ids).toHaveLength(2)
+        expect(ids.sort()).toEqual((await sheetsStore.listProjectSheets('restored')).map(s => s.slug).sort())
     })
 })
 

@@ -155,9 +155,11 @@ describe('modèle : coupe fiable, blocs, formats', () => {
         expect(m.partsTable.rows).toEqual([{ ref: '1', name: 'f-blk', placed: '1', requested: '1', missing: '0', sheets: '1' }])
     })
 
-    it('chute « au moins » comme à l’écran ; densité de l’option si totals n’en a pas', () => {
-        const m = buildReportPdfModel(base({ previews: [parseSheetSvg(good)], totals: { sheetCount: 1 }, densityPct: 12.5 }))
-        expect(m.figures.find((f) => f.label.startsWith('reportPdf.fig.offcut')).label).toContain('report.offcut.atLeast')
+    it('chute estimée comme à l’écran et densité de l’option si totals n’en a pas', () => {
+        const offcut = { widthMm: 49.977, heightMm: 100, areaMm2: 4997.7, reusable: false }
+        const m = buildReportPdfModel(base({ locale: 'fr', report: { offcut }, previews: [parseSheetSvg(good)], totals: { sheetCount: 1 }, densityPct: 12.5 }))
+        const figure = m.figures.find((f) => f.label === 'reportPdf.fig.offcut (report.offcut.scrap)')
+        expect(figure.value).toBe('~ 49,977 × 100 mm')
         expect(m.figures.find((f) => f.label === 'result.densityFull').value).toBe('12.5 %')
     })
 })

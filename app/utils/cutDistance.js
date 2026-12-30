@@ -69,7 +69,7 @@ function tree(edges) {
 }
 
 /** Entités de readDxfEntities. Refuser toute la mesure si une courbe manque. */
-export function cutProfile(entities, scale = 1) {
+export function cutProfile(entities, scale = 1, checkRings = false) {
     if (!Array.isArray(entities) || !entities.length || !finite(scale) || scale <= 0) return null
     const edges = []
     const scaled = (p) => [p[0] * scale, p[1] * scale]
@@ -88,8 +88,17 @@ export function cutProfile(entities, scale = 1) {
         } else if (e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') {
             if (!Array.isArray(e.verts) || e.verts.length < 2 || !e.verts.every(point) || hasPolylineArc(e)) return null
             const pts = e.verts.map(scaled)
+            const start = edges.length
             for (let i = 1; i < pts.length; i++) if (!line(pts[i - 1], pts[i])) return null
             if (e.closed && dist(pts.at(-1), pts[0]) > 0 && !line(pts.at(-1), pts[0])) return null
+            // Seul un anneau fermé délimite de la matière. Conserver les
+            // coordonnées du fichier avant conversion en mm pour le test de côté.
+            if (checkRings && edges.length - start >= 3 && (e.closed || dist(pts.at(-1), pts[0]) === 0)) {
+                for (let i = start; i < edges.length; i++) {
+                    const k = i - start
+                    edges[i].ring = scale === 1 ? edges[i].ends : [e.verts[k], e.verts[(k + 1) % pts.length]]
+                }
+            }
         } else if (e.type === 'ARC' || e.type === 'CIRCLE') {
             const arc = makeArc(e, scale)
             if (!arc || !(arc.r > 0) || !arc.bounds.every(finite)) return null
@@ -97,6 +106,10 @@ export function cutProfile(entities, scale = 1) {
         } else return null
     }
     const profile = tree(edges)
+    if (checkRings) {
+        profile.hasRings = edges.some(edge => edge.ring)
+        profile.onlyRings = profile.hasRings && edges.every(edge => edge.ring)
+    }
     // Deux bornes centre ± rayon peuvent s'arrondir en sens opposés.
     // Cette marge ne sert qu'au rejet des boîtes, jamais au verdict.
     profile.roundoff = 8 * Number.EPSILON * Math.max(...profile.bounds.map(Math.abs))
@@ -117,20 +130,89 @@ function nearest(p, edge) {
     return dist(p, a) <= dist(p, b) ? a : b
 }
 
-function segments(a, b, take) {
+// Une rotation peut laisser un sommet sur une diagonale commune. Si les
+// produits s'annulent presque, recalculer sur les décimales du DXF plutôt
+// que de décider avec un seuil de distance ou de surface.
+function side([a, b], p) {
+    const u = (b[0] - a[0]) * (p[1] - a[1])
+    const v = (b[1] - a[1]) * (p[0] - a[0])
+    if (!u || !v || (p[0] === b[0] && p[1] === b[1])) return u - v
+    const magnitude = Math.max(Math.abs(a[0]), Math.abs(a[1]), Math.abs(b[0]), Math.abs(b[1]), Math.abs(p[0]), Math.abs(p[1]))
+    if (Math.abs(u - v) > 16 * Number.EPSILON * magnitude * magnitude) return u - v
+    const parts = [a[0], a[1], b[0], b[1], p[0], p[1]].map(n => {
+        const [digits, power] = n.toExponential().split('e')
+        return [BigInt(digits.replace('.', '')), Number(power) - (digits.split('.')[1]?.length ?? 0)]
+    })
+    const exponent = Math.min(...parts.map(([, e]) => e))
+    const [x, y, X, Y, px, py] = parts.map(([n, e]) => n * BigInt(10) ** BigInt(e - exponent))
+    return Number(`${(X - x) * (py - y) - (Y - y) * (px - x)}e${2 * exponent}`)
+}
+
+// Parité à gauche du trajet, trous compris, quel que soit le sens des anneaux.
+// Sans direction, tester le point seul : null sur la frontière. Les boîtes
+// sont en mm, le test de côté porte sur les coordonnées d'origine.
+function onLeft(node, mm, p, axis = 0, forward = null) {
+    if (node.bounds[axis] > mm[axis] || node.bounds[axis + 2] < mm[axis]) return false
+    if (node.left) {
+        const left = onLeft(node.left, mm, p, axis, forward)
+        if (left === null) return null
+        const right = onLeft(node.right, mm, p, axis, forward)
+        return right === null ? null : left !== right
+    }
+    let inside = false
+    for (const e of node.edges) {
+        const s = e.ring[0][axis] < e.ring[1][axis] ? 0 : 1
+        const u = e.ring[s], v = e.ring[1 - s]
+        if (u[axis] > p[axis] || v[axis] < p[axis]) continue
+        const turn = side([u, v], p)
+        const other = 1 - axis
+        if (!forward && turn === 0 && p[other] >= Math.min(u[other], v[other]) && p[other] <= Math.max(u[other], v[other])) return null
+        // Au sommet même, la branche qui repart à gauche traverse le
+        // rayon. Ne déplacer le point d'aucun epsilon géométrique.
+        if (v[axis] > p[axis] && (turn < 0 || (turn === 0 && forward && side(forward, v) > 0))) inside = !inside
+    }
+    return inside
+}
+
+// Un sommet peut dépasser le bout d'un bord partagé et mordre sur la
+// matière sans que les deux segments ne se traversent en leur intérieur.
+function hasInteriorVertex(node, other) {
+    if (boxGap2(node.bounds, other.bounds) > 0) return false
+    if (node.left) return hasInteriorVertex(node.left, other) || hasInteriorVertex(node.right, other)
+    return node.edges.some(e => onLeft(other, e.ends[0], e.ring[0]))
+}
+
+// Deux segments colinéaires sur une longueur non nulle. Comparer les
+// côtés matière juste après le début du segment commun.
+function sharedMaterial(a, b, first, second) {
+    const axis = a.ring[0][0] === a.ring[1][0] ? 1 : 0
+    const start = edge => edge.ring[0][axis] < edge.ring[1][axis] ? 0 : 1
+    const i = start(a), j = start(b)
+    const [edge, k] = a.ring[i][axis] >= b.ring[j][axis] ? [a, i] : [b, j]
+    const p = edge.ring[k]
+    if (p[axis] >= Math.min(a.ring[1 - i][axis], b.ring[1 - j][axis])) return
+    const forward = [p, edge.ring[1 - k]]
+    const mm = edge.ends[k]
+    const same = onLeft(first, mm, p, axis, forward) === onLeft(second, mm, p, axis, forward)
+    return { point: mm, reason: same ? 'segment_overlap' : null }
+}
+
+function segments(a, b, strict, first, second) {
     // Deux diagonales quasi colinéaires peuvent donner deux paramètres
     // nuls par annulation numérique, même si leurs boîtes sont disjointes.
     // Tester le franchissement de chaque droite avant toute division.
     // Les projections des extrémités traitent les contacts et les parallèles.
     if (boxGap2(a.bounds, b.bounds) > 0) return
-    const u = cross(a.v, sub(b.ends[0], a.ends[0]))
-    const v = cross(a.v, sub(b.ends[1], a.ends[0]))
+    const u = strict ? side(a.ring, b.ring[0]) : cross(a.v, sub(b.ends[0], a.ends[0]))
+    const v = strict ? side(a.ring, b.ring[1]) : cross(a.v, sub(b.ends[1], a.ends[0]))
+    if (strict && u === 0 && v === 0 && first.onlyRings && second.onlyRings) {
+        return sharedMaterial(a, b, first, second)
+    }
     if (!u || !v || (u > 0) === (v > 0)) return
-    const s = cross(b.v, sub(a.ends[0], b.ends[0]))
-    const t = cross(b.v, sub(a.ends[1], b.ends[0]))
+    const s = strict ? side(b.ring, a.ring[0]) : cross(b.v, sub(a.ends[0], b.ends[0]))
+    const t = strict ? side(b.ring, a.ring[1]) : cross(b.v, sub(a.ends[1], b.ends[0]))
     if (!s || !t || (s > 0) === (t > 0)) return
-    const p = along(a.ends[0], a.v, s / (s - t))
-    take(p, p)
+    return { point: along(a.ends[0], a.v, s / (s - t)), reason: 'segment_crossing' }
 }
 
 function segmentArc(line, arc, take) {
@@ -193,8 +275,9 @@ function boxGap2(a, b) {
 }
 
 /** Minimum entre deux profils en mm, avec les deux points dans l'ordre des
- * arguments. null si le minimum dépasse la limite (inclusive). */
-export function profileDistance(a, b, limit = Infinity) {
+ * arguments. null si le minimum dépasse la limite (inclusive). Pour deux
+ * profils préparés avec checkRings, distinguer la traversée du contact. */
+export function profileDistance(a, b, limit = Infinity, checkCrossings = false) {
     let best = null
     let bound = limit
     const pad = a.roundoff + b.roundoff
@@ -209,7 +292,7 @@ export function profileDistance(a, b, limit = Infinity) {
     const reversed = (q, p, mm) => take(p, q, mm)
     const far = (u, v) => boxGap2(u.bounds, v.bounds) > (bound + pad) ** 2
     function visit(u, v) {
-        if (bound < 0 || best?.mm === 0 || far(u, v)) return
+        if (bound < 0 || (best?.mm === 0 && (!checkCrossings || best.reason)) || far(u, v)) return
         if (u.left) {
             visit(u.left, v)
             visit(u.right, v)
@@ -223,19 +306,35 @@ export function profileDistance(a, b, limit = Infinity) {
         for (const e of u.edges) {
             for (const f of v.edges) {
                 if (far(e, f)) continue
+                const strict = checkCrossings && !!e.ring && !!f.ring
+                if (best?.mm === 0 && !strict) continue
                 // Minimum intérieur : intersection ou normale commune aux deux
                 // courbes. Au bord du domaine, projeter les extrémités dans les
                 // deux sens (aussi pour un segment entièrement dans un cercle).
                 if (e.c && f.c) arcs(e, f, take)
                 else if (f.c) segmentArc(e, f, take)
                 else if (e.c) segmentArc(f, e, reversed)
-                else segments(e, f, take)
-                if (best?.mm === 0) return
+                else {
+                    const hit = segments(e, f, strict, a, b)
+                    if (hit?.reason && strict) {
+                        best = { mm: 0, a: hit.point, b: hit.point, reason: hit.reason }
+                        return
+                    }
+                    if (hit) take(hit.point, hit.point)
+                }
+                if (best?.mm === 0) {
+                    if (!checkCrossings) return
+                    continue
+                }
                 if (e.sweep !== TAU) for (const p of e.ends) take(p, nearest(p, f))
                 if (f.sweep !== TAU) for (const q of f.ends) take(nearest(q, e), q)
+                if (best?.mm === 0 && !checkCrossings) return
             }
         }
     }
     visit(a, b)
+    if (checkCrossings && best?.mm === 0 && !best.reason && a.onlyRings && b.onlyRings) {
+        if (hasInteriorVertex(a, b) || hasInteriorVertex(b, a)) best.reason = 'segment_overlap'
+    }
     return best
 }

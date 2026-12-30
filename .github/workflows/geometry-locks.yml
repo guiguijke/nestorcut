@@ -67,7 +67,7 @@ jobs:
           workspaces: workers/geometry
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "24.11.0"
+          node-version: "24.24.0"
       - name: Build CLI natif
         working-directory: workers/geometry
         run: cargo build --release
@@ -130,7 +130,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "24.11.0"
+          node-version: "24.24.0"
       - name: Dépendances Python
         run: pip install ezdxf==1.4.4 shapely==2.0.7 svgelements==1.9.6 numpy==2.1.3
       - name: Build bundle géométrie wasm (wasm-bindgen épinglé J-063)

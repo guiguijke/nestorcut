@@ -15,6 +15,9 @@ export default defineEventHandler(async (event) => {
     {
       projection: {
         passwordHash: 0,
+        freeNestingPending: 0,
+        freeNestingRefunds: 0,
+        demoNestingRefunds: 0,
         // sessions: keep so we can show a count, but never expose tokens.
       },
     },
@@ -24,7 +27,7 @@ export default defineEventHandler(async (event) => {
   // Parallel activity counts.
   const [projects, jobsTotal, jobsFailed, dxfFiles, trackingEvents] = await Promise.all([
     db.collection(COL.projects).countDocuments({ ownerId: id }),
-    db.collection(COL.nestingJobs).countDocuments({ ownerId: id }),
+    db.collection(COL.nestingJobs).countDocuments({ ownerId: id, status: { $ne: 'reserving_local' } }),
     db.collection(COL.nestingJobs).countDocuments({ ownerId: id, status: 'error' }),
     db.collection('user_dxf_files').countDocuments({ ownerId: id }),
     db.collection(COL.tracking).countDocuments({ userId: id }),

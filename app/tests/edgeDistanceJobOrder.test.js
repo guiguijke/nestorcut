@@ -150,11 +150,13 @@ describe('`.job` SheetCam : celui de l’alternative affichée, poses de SES con
         for (let k = 0; k < 3; k++) {
             const ref = buildNestedJobs(parseSheetCamJob(JOB_BYTES), {
                 sheets: jobSheetsOfContainers(expected.get(out.alternatives[k].strategy)),
+                sheetSizes: [[1000, 2000]],
                 ringsByFileSlug: RINGS,
                 fileNamesBySlug: NAMES,
                 baseName: 'essai',
             })
             expect(withSheets[k].jobs).toHaveLength(1)
+            expect(parseSheetCamJob(withSheets[k].jobs[0].bytes).work).toMatchObject({ x2: 1000, y2: 2000 })
             expect(bytesOf(withSheets, k)).toEqual(Array.from(ref[0].bytes))
             expect(bytesOf(fallback, k)).toEqual(Array.from(ref[0].bytes))
         }

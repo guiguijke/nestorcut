@@ -21,6 +21,7 @@ export default defineEventHandler(async (event) => {
   const baseQuery: any = {}
   if (q.status) baseQuery.status = String(q.status)
   else baseQuery.status = { $in: ['pending', 'processing', 'awaiting_local', 'error'] }
+  if (baseQuery.status === 'reserving_local') return { items: [], page, limit, counts: { classic: 0 } }
   if (q.ownerId) baseQuery.ownerId = String(q.ownerId)
 
   // `information` : avant le 23/10, local-fail n'écrivait la cause d'un échec

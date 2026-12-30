@@ -12,6 +12,7 @@
  * Imports dynamiques relatifs, comme projects.js : IndexedDB et fflate ne se
  * chargent qu'au clic, jamais au rendu serveur.
  */
+import { withRestoreContext } from './restoreContext'
 import { API_ROUTES } from './apiRoutes'
 
 /** Clé i18n d'un refus à l'ouverture, selon le code de ProjectFileError (sinon échec générique). */
@@ -91,24 +92,36 @@ export async function saveProjectFile({ slug, title, unit, appVersion, settings 
 /**
  * Ouvre un fichier `.nestorcut` en nouveau projet « Cet appareil ». Tout est
  * lu et contrôlé AVANT de créer le projet ; si l'écriture dans le navigateur
- * échoue ensuite, le projet créé est supprimé (jamais de projet à moitié).
+ * échoue ensuite, on nettoie le nouveau projet, dans la limite des droits
+ * du compte encore connecté.
  *
  * @param {File|Blob} file
- * @param {{ seedProjectSnapshot: (path: string, snap: object) => void, copyFrom?: string, isCurrent?: () => boolean }} deps
+ * @param {{ seedProjectSnapshot: (path: string, snap: object) => void, copyFrom?: string, isCurrent?: () => boolean, restore?: object }} deps
  *        filesStore.actions.seedProjectSnapshot
  * @returns {Promise<{ slug: string }>}
  * @throws {ProjectFileError|Error}
  */
-export async function openProjectFile(file, { seedProjectSnapshot, copyFrom, isCurrent }) {
+export async function openProjectFile(file, options) {
+    return withRestoreContext(options, restore => restoreProjectFile(file, options, restore))
+}
+
+async function restoreProjectFile(file, { seedProjectSnapshot, copyFrom }, restore) {
     const { readProjectFile, materializeProject, PROJECT_FILE_LIMITS, ProjectFileError } = await import('../utils/projectFile')
     const { makeSheetRecord } = await import('../utils/sheetShape')
     const { newSheetSlug } = await import('../utils/sheetImportModel')
     const { SNAPSHOT_VERSION } = await import('../utils/projectSnapshot')
     const { makeLocalFileSlug } = await import('./localFilesStore')
 
+    function checkCurrent() {
+        if (!restore.isCurrent()) throw new ProjectFileError('invalid', 'project_changed')
+    }
+    checkCurrent()
     // La taille avant la lecture : un fichier énorme n'est jamais chargé en mémoire.
     if (Number(file.size) > PROJECT_FILE_LIMITS.fileBytes) throw new ProjectFileError('too_large', 'file')
-    const project = await readProjectFile(new Uint8Array(await file.arrayBuffer()))
+    const bytes = await file.arrayBuffer()
+    checkCurrent()
+    const project = await readProjectFile(new Uint8Array(bytes))
+    checkCurrent()
     // Contrôle complet (tôles reconstruites comprises) avant toute requête :
     // un fichier refusé ne crée rien, même pas un projet vide.
     const out = materializeProject(project, {
@@ -121,46 +134,58 @@ export async function openProjectFile(file, { seedProjectSnapshot, copyFrom, isC
 
     // Jamais lu dans le fichier : seul le parcours de copie d'une archive
     // indique au serveur quel propriétaire revérifier.
-    if (isCurrent && !isCurrent()) throw new ProjectFileError('invalid', 'project_changed')
+    checkCurrent()
     const body = copyFrom ? { local: true, copyFrom } : { local: true }
-    const data = await $fetch(API_ROUTES.PROJECT(), { method: 'POST', body })
+    const data = await $fetch(API_ROUTES.PROJECT(), { method: 'POST', body, ...restore.request })
     if (!data?.slug || data.slug === copyFrom) throw new ProjectFileError('invalid', 'project_slug')
+    let writing = false
     try {
+        checkCurrent()
         const { saveLocalFile } = await import('./localFilesStore')
         const { saveSheet } = await import('./localSheetsStore')
-        for (const record of out.sheetRecords) await saveSheet({ ...record, projectSlug: data.slug })
-        for (const record of out.fileRecords) {
-            if (copyFrom) {
-                // A fresh tab has no session snapshot. Store the original
-                // selections and sheet settings with each drawing so removal
-                // of any one drawing cannot reset the others.
-                const { v, params, paramsUnit, countBySlug, rotationBySlug, ratioBySlug, priorityBySlug } = out.snapshot
-                record.archiveSelection = {
-                    count: countBySlug[record.slug], rotation: rotationBySlug[record.slug],
-                    ratio: ratioBySlug?.[record.slug], priority: priorityBySlug?.[record.slug],
-                }
-                record.archiveSettings = { v, params, paramsUnit }
-            }
-            await saveLocalFile({ ...record, projectSlug: data.slug })
+        for (const record of out.sheetRecords) {
+            checkCurrent()
+            writing = true
+            await saveSheet({ ...record, projectSlug: data.slug })
         }
+        // A fresh tab has no session snapshot. Keep the imported settings on
+        // each drawing so deleting one file never resets the remaining files.
+        const { v, params, paramsUnit, countBySlug, rotationBySlug, ratioBySlug, priorityBySlug } = out.snapshot
+        for (const record of out.fileRecords) {
+            const archiveSelection = {
+                count: countBySlug[record.slug], rotation: rotationBySlug[record.slug],
+                ratio: ratioBySlug?.[record.slug], priority: priorityBySlug?.[record.slug],
+            }
+            checkCurrent()
+            writing = true
+            await saveLocalFile({
+                ...record, projectSlug: data.slug, archiveSelection, archiveSettings: { v, params, paramsUnit },
+            })
+        }
+        checkCurrent()
         seedProjectSnapshot(API_ROUTES.PROJECT(data.slug), out.snapshot)
     } catch (err) {
-        // Retour arrière : le projet serveur, puis ce que le navigateur a reçu.
-        // deleteProject ne purge le navigateur qu'après un 200 : la purge est
-        // refaite ici, quoi que réponde le serveur.
+        // Les deux bases sont indépendantes. Les nettoyer même si le
+        // serveur refuse le retour arrière ou si une purge échoue.
+        if (writing) {
+            try {
+                const { purgeProjectFiles } = await import('./localFilesStore')
+                await purgeProjectFiles(data.slug)
+            } catch { /* stockage indisponible */ }
+            try {
+                const { deleteProjectSheets } = await import('./localSheetsStore')
+                await deleteProjectSheets(data.slug)
+            } catch { /* stockage indisponible */ }
+        }
+        // Seule la destination incomplète est concernée. Après une bascule
+        // de compte, aucun DELETE, même si le premier compte revient.
         try {
             const { deleteProject } = await import('./projects')
-            await deleteProject({ slug: data.slug, local: true })
+            const target = { slug: data.slug, local: true }
+            if (restore.owner && restore.sameOwner()) await deleteProject(target, { restore })
+            else if (!restore.owner && restore.isCurrent()) await deleteProject(target)
         } catch {
-            // Le projet reste dans la liste ; l'utilisateur peut le supprimer.
-        }
-        try {
-            const { purgeProjectFiles } = await import('./localFilesStore')
-            const { deleteProjectSheets } = await import('./localSheetsStore')
-            await purgeProjectFiles(data.slug)
-            await deleteProjectSheets(data.slug)
-        } catch {
-            // Stockage indisponible : rien de plus à faire ici.
+            // Le projet peut rester dans la liste du propriétaire.
         }
         throw err
     }

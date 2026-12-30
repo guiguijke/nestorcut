@@ -57,12 +57,16 @@ function createFakeIndexedDB() {
             }),
             getAll: () => wrap(() => [...store.data.values()]),
             index: (indexName) => ({
+                count: key => wrap(() => [...store.data.values()].filter(r => r[store.indexes.get(indexName)] === key).length),
+                getAllKeys: (key) => wrap(() => [...store.data.values()]
+                    .filter(rec => rec[store.indexes.get(indexName)] === key)
+                    .map(rec => rec[store.keyPath])),
                 openCursor: (key) => {
                     const rows = [...store.data.values()].filter(r => r[store.indexes.get(indexName)] === key)
                     const req = makeRequest()
                     const advance = () => queueMicrotask(() => {
                         req.result = rows.length ? { value: rows.shift(), continue: advance } : null
-                        req.onsuccess?.()
+                        req.onsuccess?.({ target: req })
                     })
                     advance()
                     return req
@@ -251,6 +255,271 @@ describe('localFilesStore', () => {
 })
 
 describe('localResultsStore — regression apres refactor (openDb partage)', () => {
+    it('lit 200 clés dans une seule transaction en lecture seule et garde les absences à leur rang', async () => {
+        const slugs = Array.from({ length: 200 }, (_, i) => 'job' + i)
+        const known = [{ slug: 'job199' }, { slug: 'job0' }, { slug: 'unrelated' }]
+        indexedDB.open._seed(localDb.DB_NAME, 3, { results: known })
+        const db = await localDb.openDb()
+        const transaction = vi.spyOn(db, 'transaction')
+        const rows = await resultsStore.readLocalResults(slugs)
+        expect(rows).toEqual(slugs.map(slug => known.find(r => r.slug === slug) ?? null))
+        expect(transaction).toHaveBeenCalledExactlyOnceWith('results', 'readonly')
+    })
+
+    it('ne renvoie pas une lecture partielle si la transaction est interrompue', async () => {
+        indexedDB.open._seed(localDb.DB_NAME, 3, { results: [{ slug: 'j' }] })
+        const db = await localDb.openDb()
+        const open = db.transaction
+        vi.spyOn(db, 'transaction').mockImplementationOnce((...args) => {
+            const transaction = open(...args)
+            queueMicrotask(() => transaction.abort())
+            return transaction
+        })
+        await expect(resultsStore.readLocalResults(['j', 'other'])).rejects.toThrow()
+        expect(await resultsStore.readLocalResults(['j', 'other'])).toEqual([{ slug: 'j' }, null])
+    })
+
+    const identity = { slug: 'j', projectSlug: 'p', createdAt: 12, ownerId: 'owner', quotaPending: true }
+    const provisional = {
+        ...identity,
+        alternatives: [{ dxfs: [{ content: 'synthetic' }], svgs: ['<svg/>'] }],
+        liveLayout: { items: [[1, 2]] },
+        orderSnapshot: { ownerId: 'owner', projectSlug: 'p', jobSlug: 'j' },
+        manual: { input: { files: [{ slug: 'a' }] }, options: [{}] },
+        resumeSeed: { revisions: ['r'] },
+    }
+
+    it('conserve à plat le plan pour la 0.9.46 si le reçu HTTP se perd après publication serveur', async () => {
+        await resultsStore.saveLocalResult(provisional)
+        const db = await localDb.openDb()
+        const raw = await new Promise((resolve, reject) => {
+            const read = db.transaction('results', 'readonly').objectStore('results').get('j')
+            read.onsuccess = () => resolve(read.result)
+            read.onerror = () => reject(read.error)
+        })
+        expect(raw).toEqual(provisional)
+    })
+
+    it('garde le dernier plan livré comme référence tant que le suivant attend sa confirmation', async () => {
+        const previous = { slug: 'old', projectSlug: 'p', createdAt: 1 }
+        await resultsStore.saveLocalResult(previous)
+        await resultsStore.saveLocalResult(provisional)
+        const latest = () => resultsStore.latestLocalResult('p', () => true)
+        expect(await latest()).toEqual(previous)
+        await resultsStore.confirmLocalResult(identity)
+        expect(await latest()).toEqual({ ...provisional, quotaPending: false })
+    })
+
+    it('refuse la copie avant confirmation et autorise ensuite la retouche', async () => {
+        const file = makeFile({ slug: 'a', projectSlug: 'p', storageRevision: 'r' })
+        indexedDB.open._seed(localDb.DB_NAME, 3, { results: [provisional], files: [file] })
+        const record = await resultsStore.getLocalResult('j')
+        expect(record).toEqual(provisional)
+        const copy = () => resultsStore.saveManualCopy(record, 0, { placed: 1 }, () => true)
+        await expect(copy()).rejects.toThrow('conflict')
+        expect(await resultsStore.getLocalResult('j')).toEqual(provisional)
+        await resultsStore.confirmLocalResult(record)
+        expect((await copy()).copies[0]).toEqual({ placed: 1, version: 1 })
+    })
+
+    it('réserve vingt plans à chaque compte sur la même démo, sans évincer les anciens sans propriétaire', async () => {
+        const base = { projectSlug: 'demo' }
+        await resultsStore.saveLocalResult({ ...base, slug: 'legacy', createdAt: 0 })
+        for (let i = 1; i <= 20; i++) {
+            const owner = i === 1 ? { orderSnapshot: { ownerId: 'A' } } : { ownerId: 'A' }
+            await resultsStore.saveLocalResult({ ...base, ...owner, slug: 'a' + i, createdAt: i })
+        }
+        const other = { ...base, slug: 'b', ownerId: 'B', createdAt: 21, quotaPending: true }
+        await resultsStore.saveLocalResult(other)
+        expect(await resultsStore.confirmLocalResult(other)).toEqual([])
+        expect(await resultsStore.listLocalResults('demo')).toHaveLength(22)
+        const next = { ...base, slug: 'a21', ownerId: 'A', createdAt: 22, quotaPending: true }
+        await resultsStore.saveLocalResult(next)
+        expect(await resultsStore.confirmLocalResult(next)).toEqual([{ slug: 'a1', createdAt: 1 }])
+        expect(await resultsStore.getLocalResult('a1')).toBeNull()
+        expect(await resultsStore.getLocalResult('legacy')).toBeTruthy()
+        expect(await resultsStore.getLocalResult('b')).toBeTruthy()
+        expect(await resultsStore.listLocalResults('demo')).toHaveLength(22)
+    })
+
+    it.each([{ jobSlug: 'different' }, { projectSlug: 'different' }])(
+        'préserve un autre instantané écrit avant l’effacement %j', async patch => {
+            const orderSnapshot = { ownerId: 'owner', projectSlug: 'p', jobSlug: 'j' }
+            const pending = { slug: 'j', projectSlug: 'p', createdAt: 12, ownerId: 'owner', quotaPending: true, orderSnapshot }
+            const replacement = { ...pending, orderSnapshot: { ...orderSnapshot, ...patch } }
+            await resultsStore.saveLocalResult(replacement)
+            expect(await resultsStore.discardUnconfirmedResult(pending)).toBe(false)
+            expect(await resultsStore.getLocalResult('j')).toMatchObject(replacement)
+        })
+
+    it('écarte uniquement le plan provisoire visé par un échec définitif', async () => {
+        const pending = { slug: 'j', projectSlug: 'p', createdAt: 12, ownerId: 'owner', quotaPending: true }
+        await resultsStore.saveLocalResult(pending)
+        await resultsStore.saveLocalResult({ ...pending, slug: 'other' })
+        for (const patch of [{ ownerId: 'other' }, { projectSlug: 'q' }, { createdAt: 13 }, { quotaPending: false }]) {
+            expect(await resultsStore.discardUnconfirmedResult({ ...pending, ...patch })).toBe(false)
+        }
+        expect(await resultsStore.getLocalResult('j')).toBeTruthy()
+        expect(await resultsStore.discardUnconfirmedResult(pending)).toBe(true)
+        expect(await resultsStore.discardUnconfirmedResult(pending)).toBe(false)
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+        expect(await resultsStore.getLocalResult('other')).toBeTruthy()
+    })
+
+    it('ignore un échec tardif après confirmation ou création d’une copie', async () => {
+        const pending = { slug: 'j', projectSlug: 'p', createdAt: 12, ownerId: 'owner', quotaPending: true }
+        await resultsStore.saveLocalResult(pending)
+        await resultsStore.confirmLocalResult(pending)
+        expect(await resultsStore.discardUnconfirmedResult(pending)).toBe(false)
+        expect(await resultsStore.getLocalResult('j')).toMatchObject({ quotaPending: false })
+        const copy = { ...pending, slug: 'k' }
+        await resultsStore.saveLocalResult({ ...copy, copies: { 0: { version: 1 } } })
+        expect(await resultsStore.discardUnconfirmedResult(copy)).toBe(false)
+        expect((await resultsStore.getLocalResult('k')).copies[0].version).toBe(1)
+    })
+
+    it('attend la confirmation pour évincer un ancien résultat et ne compte pas les autres attentes', async () => {
+        const base = { projectSlug: 'p', ownerId: 'owner' }
+        for (let n = 1; n <= 20; n++) {
+            await resultsStore.saveLocalResult({ ...base, slug: 'old' + n, createdAt: n })
+        }
+        const pending = { ...base, slug: 'j', createdAt: 21, quotaPending: true }
+        await resultsStore.saveLocalResult(pending)
+        await resultsStore.saveLocalResult({ ...pending, slug: 'other', createdAt: 22 })
+        expect(await resultsStore.listLocalResults('p')).toHaveLength(22)
+        expect(await resultsStore.getLocalResult('old1')).toBeTruthy()
+        expect(await resultsStore.confirmLocalResult(pending)).toEqual([{ slug: 'old1', createdAt: 1 }])
+        expect(await resultsStore.getLocalResult('old1')).toBeNull()
+        expect(await resultsStore.getLocalResult('old2')).toBeTruthy()
+        expect(await resultsStore.getLocalResult('j')).toMatchObject({ quotaPending: false })
+        expect(await resultsStore.getLocalResult('other')).toMatchObject({ quotaPending: true })
+        expect(await resultsStore.listLocalResults('p')).toHaveLength(21)
+    })
+
+    it('confirme une fois, sans écraser une copie concurrente ni recréer un résultat purgé', async () => {
+        const pending = { slug: 'j', projectSlug: 'p', ownerId: 'owner', createdAt: 11, quotaPending: true }
+        const copies = { 0: { version: 2 } }
+        await resultsStore.saveLocalResult({ ...pending, copies })
+        for (const patch of [{ ownerId: 'other' }, { projectSlug: 'q' }, { createdAt: 91 }]) {
+            expect(await resultsStore.confirmLocalResult({ ...pending, ...patch })).toBeNull()
+        }
+        expect(await resultsStore.getLocalResult('j')).toMatchObject({ quotaPending: true, copies })
+        const db = await localDb.openDb()
+        const original = db.transaction.bind(db)
+        const written = vi.fn()
+        vi.spyOn(db, 'transaction').mockImplementation((...args) => {
+            const tx = original(...args)
+            const objectStore = tx.objectStore.bind(tx)
+            tx.objectStore = name => {
+                const store = objectStore(name)
+                const put = store.put
+                store.put = rec => { written(rec); return put(rec) }
+                return store
+            }
+            return tx
+        })
+        expect(await resultsStore.confirmLocalResult(pending)).toEqual([])
+        expect(await resultsStore.confirmLocalResult(pending)).toEqual([])
+        expect(written).toHaveBeenCalledOnce()
+        expect(await resultsStore.getLocalResult('j')).toMatchObject({ quotaPending: false, copies })
+        await resultsStore.purgeProject('p')
+        expect(await resultsStore.confirmLocalResult(pending)).toBeNull()
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+    })
+
+    it('attend la transaction et refuse un quota dépassé après succès du put', async () => {
+        const db = await localDb.openDb()
+        const cause = new DOMException('storage full', 'QuotaExceededError')
+        let finish
+        let success
+        const putDone = new Promise(resolve => { success = resolve })
+        const put = {}
+        const transaction = { objectStore: () => ({ put: () => put }) }
+        vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+            queueMicrotask(() => {
+                put.onsuccess?.()
+                success()
+            })
+            finish = () => {
+                transaction.error = cause
+                transaction.onabort?.()
+            }
+            return transaction
+        })
+        const saved = resultsStore.saveLocalResult({ slug: 'j', projectSlug: 'p' })
+        await putDone
+        const rejection = expect(saved).rejects.toBe(cause)
+        finish()
+        await rejection
+        expect(db.transaction).toHaveBeenCalledOnce()
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+    })
+
+    it('une panne de lecture du ménage ne perd pas le résultat déjà enregistré', async () => {
+        const db = await localDb.openDb()
+        const transaction = db.transaction.bind(db)
+        vi.spyOn(db, 'transaction').mockImplementationOnce(transaction)
+            .mockImplementationOnce(() => { throw new Error('index unavailable') })
+        await resultsStore.saveLocalResult({ slug: 'j', projectSlug: 'p' })
+        expect(db.transaction).toHaveBeenCalledTimes(2)
+        expect((await resultsStore.getLocalResult('j')).projectSlug).toBe('p')
+    })
+
+    it('refuse de publier si la source a été purgée ou appartient à un autre projet', async () => {
+        const record = { slug: 'j', projectSlug: 'p' }
+        const source = makeFile({ slug: 'a.dxf', projectSlug: 'p' })
+        const options = { sourceSlugs: [source.slug] }
+        await filesStore.saveLocalFile(source)
+        await resultsStore.saveLocalResult(record, options)
+        await filesStore.purgeProjectFiles('p')
+        await resultsStore.purgeProject('p')
+        await expect(resultsStore.saveLocalResult(record, options)).rejects.toThrow('local_geometry_missing')
+        await filesStore.saveLocalFile({ ...source, projectSlug: 'q' })
+        await expect(resultsStore.saveLocalResult(record, options)).rejects.toThrow('local_geometry_missing')
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+    })
+
+    it('ne publie pas une transaction annulée avant son écriture', async () => {
+        const save = resultsStore.saveLocalResult({ slug: 'j', projectSlug: 'p' }, { isCancelled: () => true })
+        await expect(save).rejects.toThrow('cancelled')
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+    })
+
+    it.each([{ slug: 'j', projectSlug: 'p', createdAt: 2 }, provisional])('retire uniquement le résultat annulé pendant la validation de la transaction (#%#)', async record => {
+        await resultsStore.saveLocalResult({ slug: 'previous', projectSlug: 'p', createdAt: 1 })
+        const db = await localDb.openDb()
+        const transaction = db.transaction.bind(db)
+        let cancelled = false
+        vi.spyOn(db, 'transaction').mockImplementationOnce((...args) => {
+            const write = transaction(...args)
+            // Le put a réussi. Le changement de compte arrive juste avant complete.
+            return new Proxy(write, {
+                set(target, key, value) {
+                    if (key !== 'oncomplete') return Reflect.set(target, key, value)
+                    target.oncomplete = () => {
+                        cancelled = true
+                        value()
+                    }
+                    return true
+                },
+            })
+        })
+        const save = resultsStore.saveLocalResult(record, { isCancelled: () => cancelled })
+        await expect(save).rejects.toThrow('cancelled')
+        expect(await resultsStore.getLocalResult('j')).toBeNull()
+        expect(await resultsStore.getLocalResult('previous')).toMatchObject({ createdAt: 1 })
+    })
+
+    it('conserve le plan fraîchement enregistré malgré une horloge reculée', async () => {
+        for (let i = 1; i <= 20; i++) {
+            await resultsStore.saveLocalResult({ slug: 'old' + i, projectSlug: 'p', createdAt: i })
+        }
+        await resultsStore.saveLocalResult({ slug: 'new', projectSlug: 'p', createdAt: 0 })
+        expect(await resultsStore.listLocalResults('p')).toHaveLength(20)
+        expect(await resultsStore.getLocalResult('new')).toBeTruthy()
+        expect(await resultsStore.getLocalResult('old1')).toBeNull()
+    })
+
     it('selects by result date within the given project and re-reads purges', async () => {
         for (const [slug, createdAt, projectSlug] of [
             ['a', 1, 'p'], ['b', 8, 'p'], ['c', 9, 'p'], ['d', 4, 'p'], ['e', 10, 'q'],
@@ -301,4 +570,74 @@ it('only the first split replaces the parent', async () => {
     await expect(filesStore.replaceLocalFileWithParts(parent, [makeFile({ slug: 'duplicate.dxf' })])).rejects.toThrow()
     expect(await filesStore.getLocalFile(parent.slug)).toBeNull()
     expect(await filesStore.getLocalFile(child.slug)).toMatchObject({ slug: child.slug })
+})
+
+describe('écriture dans le contexte du dépôt', () => {
+    it('vérifie encore le signal après ouverture de la base', async () => {
+        const abort = new AbortController()
+        const old = await filesStore.saveLocalFile(makeFile())
+        const operation = filesStore.saveLocalFile({ ...old, name: 'new.dxf' }, { signal: abort.signal, replace: old })
+        abort.abort()
+        await expect(operation).rejects.toBeTruthy()
+        expect(await filesStore.getLocalFile(old.slug)).toEqual(old)
+    })
+
+    it('interrompt la transaction en vol sans lancer de suppression', async () => {
+        const db = await localDb.openDb()
+        const abort = new AbortController()
+        const old = await filesStore.saveLocalFile(makeFile())
+        const put = vi.fn(() => queueMicrotask(() => abort.abort()))
+        const store = {
+            put, get() {
+                const read = { result: old }
+                queueMicrotask(() => read.onsuccess?.())
+                return read
+            },
+        }
+        const tx = {
+            objectStore: () => store,
+            abort: vi.fn(() => tx.onabort?.()),
+        }
+        const original = db.transaction
+        db.transaction = () => {
+            setTimeout(() => { if (!tx.abort.mock.calls.length) tx.oncomplete?.() }, 0)
+            return tx
+        }
+        try {
+            await expect(filesStore.saveLocalFile({ ...old, name: 'new' }, {
+                signal: abort.signal, replace: old,
+            })).rejects.toBeTruthy()
+            expect(put).toHaveBeenCalledOnce()
+            expect(tx.abort).toHaveBeenCalledOnce()
+        } finally {
+            db.transaction = original
+        }
+        expect(await filesStore.getLocalFile(old.slug)).toEqual(old)
+    })
+
+    it.each(['deleted', 'other', 'updated', 'new', 'ok'])('une ancienne fiche ne peut pas écraser la nouvelle (%s)', async mode => {
+        const old = await filesStore.saveLocalFile(makeFile())
+        const signal = new AbortController().signal
+        if (mode === 'deleted') await filesStore.deleteLocalFile(old.slug)
+        if (mode === 'updated') await filesStore.saveLocalFile({ ...old, name: 'fresh' })
+        const before = await filesStore.getLocalFile(old.slug)
+        const candidate = { ...old, projectSlug: mode === 'other' ? 'second' : old.projectSlug, name: 'changed' }
+        const operation = filesStore.saveLocalFile(candidate, { signal, replace: mode === 'new' ? null : old })
+        if (mode === 'ok') {
+            await expect(operation).resolves.toMatchObject({ name: 'changed' })
+            expect((await filesStore.getLocalFile(old.slug)).name).toBe('changed')
+        } else {
+            await expect(operation).rejects.toBeTruthy()
+            expect(await filesStore.getLocalFile(old.slug)).toEqual(before)
+        }
+    })
+
+    it('enregistre une nouvelle fiche puis sa mise à jour sans stocker le signal', async () => {
+        const signal = new AbortController().signal
+        const first = await filesStore.saveLocalFile(makeFile(), { signal })
+        const second = await filesStore.saveLocalFile({ ...first, name: 'new' }, { signal, replace: first })
+        expect(second.storageRevision).not.toBe(first.storageRevision)
+        expect(await filesStore.getLocalFile(first.slug)).toEqual(second)
+        expect(second).not.toHaveProperty('signal')
+    })
 })

@@ -122,6 +122,6 @@ describe('assertCanNest — porte e-mail (C1-a)', () => {
         state.db = fakeDb({
             users: [{ id: 'google:g', provider: 'google', freeNestingUsed: 0, freeNestingPeriod: currentPeriod() }],
         })
-        await expect(assertCanNest('google:g')).resolves.toEqual({ type: 'free' })
+        await expect(assertCanNest('google:g')).resolves.toEqual({ type: 'free', period: new Date().toISOString().slice(0, 7) })
     })
 })

@@ -45,9 +45,10 @@ function dedentedImports(file) {
 
 async function mountSettings({ local, sheets, demo = false }) {
     const setSheetUnlimited = vi.fn()
+    const unit = Vue.ref('mm')
     // Comme le magasin réel (readonly) : les getters rendent des valeurs.
     const getters = {
-        params: { sheets, space: '2', kerf: '0', safety: '2', directions: ['left'] },
+        params: Vue.reactive({ sheets, space: '2', kerf: '0', safety: '2', directions: ['left'] }),
         projectLocal: local,
         projectFiles: [],
         sheetFormatsAtLimit: false,
@@ -59,8 +60,10 @@ async function mountSettings({ local, sheets, demo = false }) {
         globals: {
             useLocale: () => ({ t, fmtNumber: (n) => String(n) }),
             useUnit: () => ({
-                unit: Vue.ref('mm'), unitLabel: Vue.ref('mm'), enabled: Vue.ref(false),
-                fmtLength: String, fmtLengthValue: String, fmtLengthMax: String, displayToMm: Number,
+                unit, unitLabel: Vue.computed(() => units.unitLabel(unit.value)), enabled: Vue.ref(false),
+                fmtLength: String, fmtLengthMax: String,
+                fmtLengthValue: (mm, digits) => units.fmtLengthValue(mm, unit.value, digits, 'en'),
+                displayToMm: value => units.displayToMm(value, unit.value),
             }),
             filesStore: { getters, actions },
             authStore: { getters: { user: Vue.ref(null) } },
@@ -106,11 +109,46 @@ async function mountSettings({ local, sheets, demo = false }) {
         visit(view.byTestId('settings-sheets'))
         return out
     }
-    return { view, all, inputs, setSheetUnlimited }
+    return { view, all, inputs, setSheetUnlimited, unit, params: getters.params }
 }
 const row = (count, extra = {}) => ({ width: '1000', height: '2000', count, ...extra })
 
 describe('panneau de réglages', () => {
+    it('compare le jeu en mm pour les deux avertissements sans modifier la saisie', async () => {
+        const { view, unit, params } = await mountSettings({ local: true, sheets: [row('1')] })
+        for (const [display, space, kerf, holes, fillHoles = true] of [
+            ['mm', '0', false, false],
+            ['mm', '0,0499', true, false],
+            ['mm', '0.05', false, false],
+            ['mm', '2.3799', false, false],
+            ['mm', '2,38', false, true],
+            ['mm', '2.38', false, false, false],
+            ['inch', '0,0019', true, false],
+            ['inch', '0.0019685', true, false],
+            ['inch', '0,0019686', false, false],
+            ['inch', '0.002', false, false], // 0,0508 mm
+            ['inch', String(units.mmToDisplay(0.05, 'inch')), false, false],
+            ['inch', '0,0499', false, false],
+            ['inch', '0.0937', false, false], // 2,37998 mm
+            ['inch', String(units.mmToDisplay(2.38, 'inch')), false, true],
+            ['inch', '0,0938', false, true],
+            ['inch', '0.1', false, false, false],
+            ['inch', '0.1', false, true],
+            ['mm', '0.1', false, false],
+        ]) {
+            unit.value = display
+            Object.assign(params, { space, safety: space, fillHoles })
+            await Vue.nextTick()
+            const label = `${space} ${display}, fillHoles=${fillHoles}`
+            expect.soft(view.text().includes('settings.spacingKerf'), label).toBe(kerf)
+            expect.soft(view.text().includes('settings.spacingHolesDisabled'), label).toBe(holes)
+            expect(params.space).toBe(space)
+            expect(view.text()).toContain(t('settings.spacingRule', {
+                kerf: '0', safety: space, v: space, unit: units.unitLabel(display),
+            }))
+        }
+    })
+
     it('projet « Cet appareil » : case par tôle ; cochée, quantité grisée « ∞ » et une phrase d\'aide', async () => {
         const { view, all, inputs, setSheetUnlimited } = await mountSettings({
             local: true,

@@ -25,6 +25,33 @@ describe('projectPrivacyMode', () => {
 })
 
 describe('i18n keys', () => {
+    it.each([
+        ['fr', /résultats séparément/i, /dessins et réglages uniquement/i,
+            /sans les verrous de placement/i, /déconnexion efface les données locales/i],
+        ['en', /results separately/i, /drawings and settings only/i,
+            /without placement locks/i, /signing out clears local data/i],
+        ['de', /Ergebnisse separat/i, /nur Zeichnungen und Einstellungen/i,
+            /ohne Positionssperren/i, /beim Abmelden werden die lokalen Daten gelöscht/i],
+        ['es', /resultados por separado/i, /solo dibujos y ajustes/i,
+            /sin los bloqueos de posición/i, /al cerrar sesión se borran los datos locales/i],
+        ['it', /risultati separatamente/i, /solo disegni e impostazioni/i,
+            /senza i blocchi di posizione/i, /esci dall[’']account, i dati locali vengono cancellati/i],
+        ['pt', /resultados separadamente/i, /apenas desenhos e configurações/i,
+            /sem os bloqueios de posição/i, /ao sair da conta, os dados locais são apagados/i],
+    ])('précise ce que la sauvegarde conserve et la déconnexion efface en %s', (locale, separate, contents, noLocks, signOut) => {
+        const home = translate('privacy.browserOnly', locale)
+        const project = translate(PRIVACY_STATUS_KEY.device, locale)
+        expect(home).toContain('.nestorcut')
+        expect(home).toMatch(contents)
+        expect(home).toContain('DWG')
+        expect(home).toContain('DXF')
+        expect(home).toMatch(separate)
+        expect(project).toContain(translate('projectFile.save', locale))
+        expect(project).toMatch(separate)
+        expect(project).toMatch(noLocks)
+        expect(project).toMatch(signOut)
+    })
+
     it('chaque mode visible a une pastille EN et FR', () => {
         expect(PRIVACY_CHIP_KEY.device).toBe('privacy.chip.device')
         expect(PRIVACY_CHIP_KEY.cloud).toBe('privacy.chip.cloud')

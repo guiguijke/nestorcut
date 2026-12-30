@@ -9,17 +9,20 @@
         <label
             class="upload__label"
             :class="labelClasses"
+            :aria-busy="!ready || undefined"
         >
             <input
                 type="file"
                 name="dxf"
                 :accept="pickerExtensions.join(',')"
+                :disabled="!ready"
                 multiple
                 @change="onDXFChange"
                 class="upload__input"
             />
             <MainButton
                 :label="t('upload.choose')"
+                :isDisable="!ready"
                 tag="div"
                 :theme="themeType.primary"
                 trackingTag="choose_files"
@@ -66,6 +69,11 @@ const props = defineProps({
 const emit = defineEmits(["files", "rejected", "oversize"]);
 
 const { extensions } = toRefs(props);
+// Le HTML serveur précède l'écoute de change. Ne jamais rejouer un fichier
+// choisi hors de la session montée.
+const ready = ref(false)
+onMounted(() => { ready.value = true })
+
 // In browser-only mode, inspect the entire drop before filtering by size
 // or extension. Otherwise the project could silently acquire a partial order.
 const { browserOnly } = computePolicy(useRuntimeConfig().public)
@@ -88,12 +96,13 @@ const limitLabel = computed(() => {
 })
 
 const updateDragStatus = (newValue = true) => {
-    isDragOver.value = newValue;
+    isDragOver.value = ready.value && newValue;
 };
 // Fichier de projet `.nestorcut` (accueil) : il porte plusieurs dessins, la
 // borne d'un dessin ne le vise pas ; sa lecture a ses propres bornes.
 const withinSize = (file) => fileExt(file.name) === '.nestorcut' || file.size <= MAX_UPLOAD_FILE_BYTES
 const setFiles = (newFiles) => {
+    if (!ready.value) return
     if (browserOnly) {
         const dwg = newFiles.filter(file => fileExt(file.name) === '.dwg')
         if (dwg.length) {
@@ -150,6 +159,10 @@ const labelClasses = computed(() => ({
         border-radius: var(--radius-l);
         transition: background-color 0.3s;
 
+        &[aria-busy='true'] {
+            cursor: wait;
+        }
+
         // Le vrai champ est masqué (0 × 0) : le repère de focus se dessine
         // sur la zone de dépôt dès que le champ reçoit le focus clavier.
         &:has(.upload__input:focus-visible) {
@@ -205,7 +218,7 @@ const labelClasses = computed(() => ({
 
     @media (hover:hover) {
         &:hover {
-            #{$self}__label {
+            #{$self}__label:not([aria-busy='true']) {
                 background-color: var(--fill-secondary);
             }
         }

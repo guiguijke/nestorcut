@@ -13,8 +13,10 @@
  * (scalaires) OU local-fail (échec = refund, jamais de quota consommé).
  */
 import { markRaw } from 'vue'
+import { createLocalDeadline } from '../utils/localDeadline'
+import { boundedAccounting, recoverPublication, reportLocalFailure } from './localAccounting'
 import { saveLocalResult } from './localResultsStore'
-import { invalidateLocalRecords } from './localHydrate'
+import { confirmPublishedResult, invalidateLocalRecords } from './localHydrate'
 import { currentOrderOwner, orderCompatibilityKey, orderResultFields, previousOrderResult } from './orderComparison'
 import { previousPlan, resumeSeedFor } from './resumeOrder'
 import { manualSeed } from '../utils/manualLayout'
@@ -85,8 +87,19 @@ export function attachSheetcamJobs(alternatives, { jobSheets, result, payload, s
                 : []
         }
         if (!sheets.length) continue
+        // La finalisation a déjà rétabli le repère réel et trié les options.
+        // Un contour importé ne se résume pas à sa boîte englobante.
+        const { dxfs, report } = alternatives[k]
+        const rows = Array.isArray(report?.sheets) ? report.sheets : []
+        const byIndex = new Map(rows.map(s => [s?.index, s]))
         const options = {
             sheets,
+            sheetSizes: sheets.map((_, i) => {
+                const row = byIndex.get(i)
+                if (row?.shaped || (!row && payload?.shapedSheets?.length)) return null
+                const box = dxfs?.length === sheets.length ? dxfs[i]?.box : null
+                return box ?? (row && [row.widthMm, row.heightMm])
+            }),
             ringsByFileSlug: sheetcamContext.ringsByFileSlug,
             fileNamesBySlug: sheetcamContext.fileNamesBySlug,
             startsByFileSlug: sheetcamContext.startsByFileSlug,
@@ -202,7 +215,8 @@ export function yieldForPaint(maxMs = 200) {
     })
 }
 
-async function buildGridAlternative(jobSlug, payload, result, { onZone, concurrency, cutSources } = {}) {
+async function buildGridAlternative(jobSlug, payload, result, { onZone, concurrency, cutSources, deadline } = {}) {
+    if (!deadline.searchMs()) return null
     // The global trial has intentionally dropped the hole plan. A grid
     // built without it could outrank the verified layout with empty frames.
     if (payload?.openStripTrial) return null
@@ -318,6 +332,7 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
     const smallId = caseInfo.small.id
     const smallRotations = rotationsByOrig.get(smallId) || [0, 90, 180, 270]
     const solveZone = async (count, stripH, maxW, budgetSec, transposed = false, seedIdx = 0) => {
+        if (!deadline.searchMs()) return null
         // P6 : sonde de mesure — combien de sous-solves moteur, et combien
         // de temps cumule/mur (le verrou du chantier est le rapport entre
         // les deux quand le pool s'elargit).
@@ -361,7 +376,7 @@ async function buildGridAlternative(jobSlug, payload, result, { onZone, concurre
             },
         }
         const outcome = await runPool(`${jobSlug}-zone${seedIdx + 1}`, zonePayload,
-            { walks: 1, concurrency: 1 })
+            { walks: 1, concurrency: 1, deadline })
         if (typeof window !== 'undefined' && window.__zoneDiag) {
             const d = window.__zoneDiag
             const now = (typeof performance !== 'undefined' ? performance.now() : Date.now())
@@ -647,10 +662,10 @@ export function jobContextFromRecords(records) {
 
 /** Remplissage maximum : l'orchestrateur, avec la marque d'annulation du pool
  * (lue avant chaque sous-calcul et avant la finalisation). */
-async function runMaxFillJob(jobSlug, payload, { runPool, onLive, walks, concurrency }) {
+async function runMaxFillJob(jobSlug, payload, { runPool, onLive, walks, concurrency, deadline }) {
     const [{ runMaxFill }, { isPoolCancelled }] = await Promise.all([import('./localMaxFill'), import('./localPool')])
     return runMaxFill(jobSlug, payload, {
-        runPool, onLive, walks, concurrency, isCancelled: () => isPoolCancelled(jobSlug),
+        runPool, onLive, walks, concurrency, deadline, isCancelled: () => isPoolCancelled(jobSlug),
     })
 }
 
@@ -693,15 +708,28 @@ export async function completeStripAlternatives(alternatives, payload, cutSource
         .map((d, rank) => ({ ...accepted.get(d), rank }))
 }
 
-export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap, isCancelled } = {}) {
+export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap: seedItemMap, isCancelled, stopSignal } = {}) {
+    const deadline = createLocalDeadline()
     const ownerId = currentOrderOwner()
+    // Figé pour cette tentative, hors de la publication écrite en IndexedDB.
+    const scope = ownerId ? authStore.getters.user?.resultsScope : undefined
+    const obsolete = () => stopSignal?.aborted || isCancelled?.() || ownerId !== currentOrderOwner()
     // §M.3 (audit 2026-08-29, durci 2026-08-31) : fetch SANS timeout — un
     // serveur qui ne répond jamais laissait le slot du registre occupé à vie
     // (running=1, bouton « Imbriquer » muet jusqu'au rechargement). Borné :
     // l'erreur remonte, le job passe en error (re-filable — R-5 registre).
-    const fetched = await $fetch(`/api/results/${jobSlug}/local-payload`, {
-        timeout: 60_000,
-    })
+    let fetched
+    try {
+        fetched = await $fetch(`/api/results/${jobSlug}/local-payload`, {
+            timeout: 60_000,
+        })
+    } catch (e) {
+        // Un autre onglet a déjà clos la commande. Ce 409 à la prise
+        // n'est ni un échec du moteur à signaler ni un reçu de publication.
+        if ((e?.response?.status ?? e?.statusCode ?? e?.status) === 409) return { ok: false, error: 'cancelled' }
+        throw e
+    }
+    if (obsolete()) return { ok: false, error: 'cancelled' }
     let payload
     let sources
     // J-090 : correspondance id moteur → {slug, part} — construite par le
@@ -724,6 +752,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     if (fetched?.mode === 'client-built') {
         try {
             const built = await buildClientPayload(fetched)
+            if (obsolete()) return { ok: false, error: 'cancelled' }
             payload = built.payload
             sources = built.sources
             localCutSources = built.cutSources
@@ -736,6 +765,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             fileNames = built.fileNames || null
             revisions = built.revisions
         } catch (e) {
+            if (obsolete()) return { ok: false, error: 'cancelled' }
             // Géométrie locale absente ou instance invalide : refund propre,
             // jamais de quota consommé sur un job qui n'a pas pu démarrer.
             // Plan 2026-09-05 §1.2a : refus de CAPACITÉ (espacement) —
@@ -765,16 +795,10 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
                 : maxFillCode ? maxFillCode
                 : edgeDetail ? e.message
                 : 'payload_build'
-            await $fetch(`/api/results/${jobSlug}/local-fail`, {
-                method: 'POST',
-                body: {
-                    error: errorCode,
-                    // Les refus nommés peuvent inclure des cotes et des slugs
-                    // dans leur message. Seul leur code sort du navigateur.
-                    ...(errorCode === 'payload_build' ? { detail: String(e?.message || e || '').slice(0, 300) } : {}),
-                    ...(isCapacity && e.__unfit ? { unfit: e.__unfit } : {}),
-                },
-            }).catch(() => {})
+            if (!await reportLocalFailure(jobSlug, {
+                error: errorCode,
+                ...(isCapacity && e.__unfit ? { unfit: e.__unfit } : {}),
+            })) return { ok: false, error: 'publication_unconfirmed' }
             return {
                 ok: false,
                 error: errorCode,
@@ -793,6 +817,9 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         sources = await fetchSources(payload)
     }
 
+    // Keep the configured budget before a single-sheet trial divides it
+    // between two searches. It is not the elapsed time of the whole job.
+    const searchBudgetSec = payload?.engineConfig?.time_budget_sec
     // J-093 : taille du pool imposée serveur (localConfig = projet 100 %
     // client ; payload.walks = préparé worker). Résolue ici pour les frames
     // live ; le swap runInWorker → runPool consomme la même valeur.
@@ -867,7 +894,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // Remplissage maximum : les sens tournent ensemble, une recherche chacun, au plus
     // effectiveWalks (2 sur téléphone) ; la vue affiche ce nombre, pas la concurrence du palier.
     if (payload?.maxFill) liveWalks = Math.max(1, Math.min(pool.dirBiases(payload?.engineConfig?.biases).length, pool.effectiveWalks(poolConc)))
-    const poolOptions = { onLive: liveHandler, walks: poolWalks, concurrency: poolConc }
+    const poolOptions = { onLive: liveHandler, walks: poolWalks, concurrency: poolConc, deadline }
     // Une seule lecture de l'historique, même après une tentative directe.
     // Les poses précédentes ne font partie ni du payload ni de sa graine.
     let previous = null
@@ -889,7 +916,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             withPositions: fetched?.mode === 'client-built',
             // §17.2 : état avant post-pass pour le harnais, hors graine.
             qa: { dumpPrePostPass: typeof window !== 'undefined' && window.__QA_DUMP_PRE_POSTPASS === true },
-        }, { fallbacks, requested, isCancelled })
+        }, { fallbacks, requested, isCancelled, deadline })
     }
     // Stock serré : le worker de finalisation cherche le motif et contrôle
     // ses coupes en une passe, sans envoyer une commande refusée au solveur.
@@ -964,7 +991,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             alternatives: [{ structural: true, selfContained: true, solution: { layouts: payload.touchingCircleLayouts } }],
         },
     } : payload?.maxFill
-        ? await runMaxFillJob(jobSlug, payload, { runPool, onLive: liveHandler, walks: poolWalks, concurrency: poolConc })
+        ? await runMaxFillJob(jobSlug, payload, { ...poolOptions, runPool })
         : await runPool(jobSlug, payload, { ...poolOptions, keepFallbacks: true }))
     if (!outcome.ok) {
         // J-093 : annulation — le serveur a déjà finalisé + refundé via
@@ -996,15 +1023,12 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
         const maxFillNone = outcome.error === 'max_fill_none'
         const code = geomHit ? 'item_geometry' : unplaceable ? 'item_unplaceable' : stripTooSmall ? 'strip_height'
             : maxFillNone ? 'max_fill_none' : null
-        await $fetch(`/api/results/${jobSlug}/local-fail`, {
-            method: 'POST',
-            body: {
-                error: outcome.error === 'memory_cap' ? 'memory_cap'
-                    : code || String(outcome.error),
-                ...(unfit ? { unfit } : {}),
-                ...(geom ? { geom } : {}),
-            },
-        })
+        if (obsolete()) return { ok: false, error: 'cancelled' }
+        if (!await reportLocalFailure(jobSlug, {
+            error: code || outcome.error,
+            ...(unfit ? { unfit } : {}),
+            ...(geom ? { geom } : {}),
+        })) return { ok: false, error: 'publication_unconfirmed' }
         // Le diagnostic reste dans le registre local. Le remboursement ne
         // dépend jamais de sa disponibilité.
         let diagnostic = null
@@ -1081,6 +1105,7 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // (drapeau jamais armé) était du code mort, supprimé (audit 2026-08-31).
     try {
         const struct = await buildGridAlternative(jobSlug, payload, result, {
+            deadline,
             onZone: (z) => onLive && onLive({ type: 'zone', ...z }),
             concurrency: poolConc,
             cutSources: localCutSources || payload.cutSources,
@@ -1119,19 +1144,15 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     let jobSheets = null
     {
         const assembled = directPlan ?? await assemble(result, requested, outcome.fallbacks)
-        if (assembled.cancelled) return { ok: false, error: 'cancelled' }
+        if (assembled.cancelled || obsolete()) return { ok: false, error: 'cancelled' }
         if (pendingCapacity && (assembled.allAlternativesInvalid || assembled.cutExportError
             || assembled.placed !== requested || !assembled.alternatives?.length)) {
             const refusal = { error: 'capacity_exceeded', unfit: pendingCapacity }
-            await $fetch(`/api/results/${jobSlug}/local-fail`, {
-                method: 'POST', body: refusal,
-            }).catch(() => {})
+            if (!await reportLocalFailure(jobSlug, refusal)) return { ok: false, error: 'publication_unconfirmed' }
             return { ok: false, ...refusal }
         }
         if (assembled.cutExportError) {
-            await $fetch(`/api/results/${jobSlug}/local-fail`, {
-                method: 'POST', body: { error: assembled.cutExportError },
-            })
+            if (!await reportLocalFailure(jobSlug, { error: assembled.cutExportError })) return { ok: false, error: 'publication_unconfirmed' }
             return { ok: false, error: assembled.cutExportError }
         }
         alternatives = assembled.alternatives || []
@@ -1164,10 +1185,8 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
     // V8 : toutes les alternatives rejetées par la garde physique →
     // local-fail (refund), message dédié — JAMAIS un job done à 0 pièce.
     if (allAlternativesInvalid) {
-        await $fetch(`/api/results/${jobSlug}/local-fail`, {
-            method: 'POST',
-            body: { error: 'all_alternatives_invalid' },
-        })
+        if (obsolete()) return { ok: false, error: 'cancelled' }
+        if (!await reportLocalFailure(jobSlug, { error: 'all_alternatives_invalid' })) return { ok: false, error: 'publication_unconfirmed' }
         return { ok: false, error: 'all_alternatives_invalid' }
     }
 
@@ -1301,12 +1320,20 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             }
         } catch { /* un échec du comparatif ne doit pas faire perdre les DXF */ }
     }
-    if (isCancelled?.()) return { ok: false, error: 'cancelled' }
+    if (obsolete()) return { ok: false, error: 'cancelled' }
+    // Préparer la comptabilité avant la transaction. Aucun import différé
+    // entre la validation locale et le POST de fin de calcul.
+    const { thinPartsSummary } = await import('./localGeomError')
+    const { parts: thinParts, count: thinCount } = thinPartsSummary(
+        result?.thin_items, itemMap || payload?.itemMap, payload?.meta?.idMap,
+    )
+    const publication = {
+        slug: jobSlug, projectSlug: projectSlug || null, createdAt: Date.now(),
+        ...(ownerId ? { ownerId } : {}), quotaPending: true,
+    }
     try {
         await saveLocalResult({
-            slug: jobSlug,
-            projectSlug: projectSlug || null,
-            createdAt: Date.now(),
+            ...publication,
             ...orderFields,
             ...(jobError ? { sheetcamJobError: jobError } : {}),
             // Lot J4-bis : les constats de reserve d'amorce (refus, trous
@@ -1342,29 +1369,27 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             // la garde physique restent tracées dans le record (compteur +
             // raisons), hydratées comme le champ serveur.
             ...(localDiscarded?.length ? { discardedAlternatives: localDiscarded } : {}),
-            meta: { memory: outcome.memory },
+            meta: { memory: outcome.memory, searchBudgetSec },
+        }, {
+            sourceSlugs: fetched?.mode === 'client-built' && projectSlug
+                ? fetched.files.map(file => file.slug) : [],
+            isCancelled: obsolete,
         })
-        // Le statut terminé peut arriver par SSE avant la réponse de local-quota.
+    } catch (cause) {
         invalidateLocalRecords()
-    } catch {
-        // IndexedDB indisponible (navigation privée) : le résultat reste
-        // affichable pour la session ; on continue (comptabilité d'abord).
+        if (obsolete()) return { ok: false, error: 'cancelled' }
+        // Ne pas transmettre le message IndexedDB, qui peut citer un fichier.
+        // Un échec du signalement ne doit pas provoquer un 2e POST du registre.
+        const error = cause?.message === 'local_geometry_missing' ? 'geometry_missing' : 'local_storage_failed'
+        if (!await reportLocalFailure(jobSlug, { error })) return { ok: false, error: 'publication_unconfirmed' }
+        return { ok: false, error }
     }
-
-    // Comptabilité seule — scalaires bornés côté serveur, zéro géométrie.
-    // Lot E2 : le moteur rend les items dont le gonflement d'import a pris
-    // le repli (pièces plus fines que l'espacement) — on les traduit en
-    // fichier + rang de pièce avec le même mapping que le lot E0.
-    const { thinPartsSummary } = await import('./localGeomError')
-    // Le moteur nomme des ids RÉDUITS quand la réduction J-085 a réindexé
-    // l'instance : on repasse par meta.idMap comme les refus nommés.
-    const { parts: thinParts, count: thinCount } = thinPartsSummary(
-        result?.thin_items, itemMap || payload?.itemMap, payload?.meta?.idMap,
-    )
+    // Le statut terminé peut arriver par SSE avant la réponse de local-quota.
+    invalidateLocalRecords()
     const best = alternatives[0] || {}
-    if (isCancelled?.()) return { ok: false, error: 'cancelled' }
-    await $fetch(`/api/results/${jobSlug}/local-quota`, {
-        method: 'POST',
+    if (obsolete()) return { ok: false, error: 'cancelled' }
+    const receipt = await boundedAccounting(signal => $fetch(`/api/results/${jobSlug}/local-quota`, {
+        method: 'POST', retry: 0, signal,
         body: {
             placed,
             // Lot E1 : le compte d'ITEMS demandés (quantité × pièces de
@@ -1386,7 +1411,21 @@ export async function runLocalJobPrivate(jobSlug, { projectSlug, onLive, itemMap
             density: best.density ?? null,
             ...(partialUnfit ? { unfit: partialUnfit } : {}),
         },
-    })
+    }), undefined, stopSignal).then(value => ({ value }), error => ({ error }))
+    if (obsolete()) return { ok: false, error: 'cancelled' }
+    if (receipt.value?.ok === true) {
+        // Une panne de ménage ne remet pas en cause un reçu valide.
+        await boundedAccounting(() => confirmPublishedResult(publication), 3000).catch(() => {})
+    } else {
+        const error = receipt.error
+        const conflict = (error?.response?.status ?? error?.statusCode ?? error?.status) === 409
+        const status = await recoverPublication(publication, {
+            placed, requested, layoutCount: best.layoutCount ?? 0,
+        }, obsolete, conflict, scope)
+        if (obsolete()) return { ok: false, error: 'cancelled' }
+        if (status !== 'confirmed') return { ok: false, error: status }
+    }
+    if (obsolete()) return { ok: false, error: 'cancelled' }
     // J1 : la révélation finale dessine chaque tôle avec SA forme (la frame
     // enregistrée dans le record, elle, ne porte aucun chemin de forme).
     return { ok: true, alternatives, liveLayout: withLiveShapes(liveLayout, payload), itemMap, discarded: localDiscarded }

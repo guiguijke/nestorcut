@@ -2,10 +2,12 @@ import { DOMAINS } from '~~/server/core/domains'
 import { getProjectFiles } from '~~/server/core/project/service'
 import { computePolicy } from '~~/app/utils/computePolicy'
 import { connectDB, getValidUserDxfBucket } from '~~/server/db/mongo'
+import { assertExpectedProjectOwner } from '~~/server/utils/projectOwner'
 
 // La copie explicite reprend les contours du projet et les poignées de son
 // DXF canonique, sans demander un nouvel import au worker.
 export default defineEventHandler(async (event) => {
+    assertExpectedProjectOwner(event)
     const userId = event.context?.auth?.userId
     if (!userId) throw createError({ statusCode: 401, message: 'Unauthorized' })
     if (!computePolicy(useRuntimeConfig(event).public).browserOnly) {

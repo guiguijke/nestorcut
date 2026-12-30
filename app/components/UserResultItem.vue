@@ -27,6 +27,7 @@
                 {{ t('results.nesting') }}
             </p>
             <UiButton
+                v-if="canCancel"
                 class="result__cancel"
                 variant="ghost"
                 size="s"
@@ -152,6 +153,7 @@
                 {{ t('results.importedLocked') }}
             </p>
             <UiButton
+                v-if="!isCancelled"
                 variant="ghost"
                 class="result__area"
                 data-testid="result-area"
@@ -169,7 +171,9 @@ import { statusType } from "~~/constants/status.constants";
 import { trackEvent } from '~/utils/track';
 import { altDensityPctOf } from '~/utils/resultQuality';
 import { degradedNoteKey, failureReasonKey, isLocalJob } from '~/utils/failureReason';
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, shallowRef, watchSyncEffect } from "vue";
+import { cancelJob, localPhaseFor } from '~/composables/localSolverRegistry'
+import { isOnJobProject } from '~/utils/resultNav'
 import { iconType } from '~~/constants/icon.constants'
 import { maxDownloadableSheet, sheetDownloadState } from '~/utils/sheetDownloadState'
 import { altLayoutCount, altSheetNames, lockedSheetsTrackData, resultHasImportedSheet, sheetGateModel } from '~/utils/sheetDownloadGate'
@@ -193,33 +197,6 @@ const props = defineProps({
 const emit = defineEmits(["openModal"]);
 
 const { t, fmtPercent } = useLocale();
-
-// Cancel a running nesting: asks the API to flag the job; the worker kills
-// the engine within ~2s and the SSE stream updates the card to failed with
-// the cancellation note.
-const cancelling = ref(false);
-const cancelNesting = async () => {
-    if (cancelling.value) return;
-    cancelling.value = true;
-    try {
-        // R-3 (audit 2026-08-31 §R-2) : passer par le REGISTRE de solves
-        // locaux — cancelJob fait le POST /cancel (le serveur finalise +
-        // refund, le worker tue l'engine sous ~2 s), termine les pools par
-        // PRÉFIXE (zones du pass structurel comprises) ET retire un
-        // éventuel job EN FILE (l'ancien chemin POST+cancelPool ne voyait
-        // pas la file : le job relancé par pump() échouait ensuite en 409
-        // avec un bandeau d'erreur mensonger sur un job annulé).
-        const { cancelJob } = await import('~/composables/localSolverRegistry');
-        await cancelJob(props.result.slug);
-        // AA2 (vérif L1 2026-09-05) : annulation depuis la carte — le bouton
-        // Nest doit redevenir actif avec les MÊMES paramètres.
-        const { filesStore } = await import('~/composables/files');
-        filesStore.actions.resetLastParams();
-    } catch (e) {
-        console.warn('cancel failed', e);
-        cancelling.value = false;
-    }
-};
 
 const isMultiSheet = computed(() => {
     return props.result?.isMultiSheet ?? false;
@@ -365,12 +342,21 @@ const downloadButtonText = computed(() => {
 const downloadButtonAttrs = computed(() => {
     // Le zéro des fichiers quand c'est le centre : le nom du fichier le dit aussi.
     const zero = isLocal.value && effectiveFileOrigin.value === 'center' ? t('results.origin.title') : ''
-    const withZero = (text) => (zero ? (text ? `${text} — ${zero}` : zero) : text)
+    // Une ancienne archive sans sélection livre la liste à plat du résultat.
+    const { alternatives, dxfs } = props.result || {}
+    const first = alternatives?.[0]?.dxfs
+    const targetsFirst = isLocal.value || (first?.length && first.length === dxfs?.length
+        && first.every((url, i) => url === dxfs[i]))
+    const target = alternatives?.length > 1 && targetsFirst ? t('result.option', { n: 1 }) : ''
+    const withZero = (text) => [text, target, zero].filter(Boolean).join(' — ')
     if (gate.value.importedLock) {
         const full = withZero(t('results.importedLocked'))
         return { icon: iconType.lock, 'aria-label': full, title: full }
     }
-    if (!gate.value.anyLocked) return zero ? { 'aria-label': zero, title: zero } : {}
+    if (!gate.value.anyLocked) {
+        const full = target ? withZero(downloadButtonText.value) : zero
+        return full ? { 'aria-label': full, title: full } : {}
+    }
     const full = withZero(t('results.downloadFirstSheets', { n: gate.value.cap }))
     return { 'aria-label': full, title: full }
 });
@@ -402,6 +388,54 @@ const isResultNexting = computed(() => {
         || status === statusType.pending
         || status === statusType.awaitingLocal;
 });
+
+// Seul le flux publie le résultat. Pendant son retard, le reçu local
+// suffit à retirer l'action Annuler, même si le dessin a déjà été évincé.
+const route = useRoute()
+const owner = () => unref(authStore.getters.user)?.id
+const canCancel = computed(() => isResultNexting.value && !!owner() && !!props.result.slug
+    && localPhaseFor(props.result.slug, props.result.projectSlug) !== 'done')
+const action = shallowRef(null)
+const cancelling = computed(() => !!action.value)
+onBeforeUnmount(() => { action.value = null })
+
+// Sur l'accueil, une carte peut annuler son calcul sans réarmer Nest
+// dans le dernier projet visité. Observer uniquement pendant la demande.
+watchSyncEffect(() => {
+    const attempt = action.value
+    if (!attempt) return
+    const { slug, project, status } = attempt
+    const rows = globalStore.getters.resultsList
+    const row = rows.find(item => item.slug === slug && item.projectSlug === project)
+    if (!canCancel.value || owner() !== attempt.owner || props.result.slug !== slug
+        || props.result.projectSlug !== project || props.result.status !== status
+        || row?.status !== status || row.wasCancelled) {
+        action.value = null
+        return
+    }
+    const files = filesStore.getters
+    const target = files.localSubmission?.slug || rows.find(item => item.projectSlug === project)?.slug
+    if (!isOnJobProject(route.params.slug, files.projectSlug, project) || target !== slug) attempt.rearm = false
+})
+
+const cancelNesting = async () => {
+    if (!canCancel.value || action.value || unmounted) return
+    const { slug, projectSlug: project, status } = props.result
+    const attempt = { slug, project, status, owner: owner(), rearm: true }
+    action.value = attempt
+    if (action.value !== attempt) return
+    try {
+        // Le registre arrête aussi les calculs en file et les zones.
+        const confirmed = await cancelJob(slug)
+        if (action.value !== attempt) return
+        if (!confirmed) action.value = null
+        else if (attempt.rearm) filesStore.actions.resetLastParams()
+    } catch (error) {
+        if (action.value !== attempt) return
+        action.value = null
+        console.warn('cancel failed', error)
+    }
+}
 
 // Live progress pushed by the nesting worker ({stage, label, done, total}).
 const progress = computed(() => {
@@ -448,6 +482,16 @@ const isResultFailed = computed(() => {
     return props.result?.status === statusType.failed;
 });
 
+// Le flux classe aussi l'expiration automatique parmi les annulations.
+// Ne masquer la fiche d'échec que pour une annulation sans diagnostic ni plan.
+const isCancelled = computed(() => {
+    const r = props.result
+    if (!isResultFailed.value || r.wasCancelled !== true || r.isInProgress || r.purgedAt
+        || r.errorCode || r.unfit || r.isLocal || r.localOnly || r.alternatives?.length) return false
+    return !r.information || r.information === 'Nesting cancelled by user.'
+        || r.information === 'Nesting cancelled by user before it started.'
+})
+
 const primaryAlt = computed(() => {
     const alts = props.result?.alternatives
     return Array.isArray(alts) && alts.length ? alts[0] : null
@@ -483,7 +527,7 @@ const projectName = computed(() => {
     return p.isDemo ? t('demo.projectName') : String(p.name || '')
 })
 
-// État sémantique (§U1 carte résultat) : Terminé / Partiel / Échec —
+// État sémantique (§U1 carte résultat) : Terminé / Partiel / Annulé / Échec —
 // jamais un « Nesting failed » fantôme ni un « Results · 0 sheets ».
 const isPartial = computed(() => {
     if (!isResultCompleted.value) return false
@@ -495,11 +539,13 @@ const isPartial = computed(() => {
 const degradedKey = computed(() =>
     isResultCompleted.value ? degradedNoteKey(props.result?.degraded) : null)
 const stateTone = computed(() => {
+    if (isCancelled.value) return 'neutral'
     if (isResultFailed.value || unsafeCut.value) return 'danger'
     if (isPartial.value || degradedKey.value) return 'warn'
     return 'ok'
 })
 const stateLabel = computed(() => {
+    if (isCancelled.value) return t('result.state.cancelled')
     if (!isResultCompleted.value && !isResultFailed.value) return ''
     return (isResultFailed.value || unsafeCut.value)
         ? t('result.state.failed')
@@ -507,6 +553,7 @@ const stateLabel = computed(() => {
 })
 
 const resultTitle = computed(() => {
+    if (isCancelled.value) return projectName.value
     if (isResultFailed.value) {
         // U2 : le badge porte déjà « Échec » — le titre dit la CAUSE,
         // jamais un second « Échec du nesting ».

@@ -371,7 +371,7 @@ pub fn build_part_dxf_shaped(
             }
             // OUT_SHAPE bbox (avant scale unité : on accumule en mm puis on
             // scale à l'émission).
-            if let Some(bb) = bbox::entities_bbox(&collected(&t.handles, &by_handle), blocks, &Affine::new(t.angle, t.x, t.y, 1.0))
+            if let Some(bb) = bbox::entities_bbox(&collected(&t.handles, &by_handle), blocks, &aff.for_bounds())
             {
                 out_bbox = Some(match out_bbox {
                     None => bb,

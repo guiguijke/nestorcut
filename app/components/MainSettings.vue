@@ -202,8 +202,7 @@
                 >
                     {{ t('settings.spacingKerf', { limit: fmtLengthValue(0.05, 4), unit: unitLabel }) }}
                 </div>
-                <!-- B.4 : dès 2,38 mm d'espacement le moteur ne peut plus
-                     ouvrir les trous pour y nicher (limite canal, D-MOT-2). -->
+                <!-- La marge des courbes peut fermer les canaux dès 2,38 mm. -->
                 <div
                     v-if="holesDisabledHint"
                     class="size__warning"
@@ -483,7 +482,12 @@
         return t('settings.edgeNegative', { x, max: fmtLengthMax(maxMm), unit: unitLabel.value })
     })
 
-    const effectiveSpace = computed(() => Number(String(unref(params).space ?? '0').replace(',', '.')) || 0)
+    // Les deux avertissements ont des seuils en mm. Comparer avant tout
+    // arrondi d'affichage, sans changer le jeu saisi ni la règle affichée.
+    const effectiveSpace = computed(() => {
+        const value = Number(String(unref(params).space ?? '0').replace(',', '.'))
+        return displayToMm(value)
+    })
 
     // Règle affichée (B.4/3.10) : « espacement entre pièces = 2 × kerf +
     // sécurité = {v} » — l'utilisateur voit la décomposition ET le

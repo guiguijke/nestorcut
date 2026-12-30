@@ -30,7 +30,7 @@
     </svg>
     <img
         v-else
-        :src="src"
+        :src="previewSrc"
         class="sheet-preview sheet-preview--raw"
         alt=""
     />
@@ -59,7 +59,15 @@ const m = computed(() => {
     if (props.margin !== null) return Math.max(0, Number(props.margin) || 0)
     return overhangMarginMm(globalStore.getters.resultModalData?.localRecord?.requestedEdgeMm)
 })
-const imageSrc = computed(() => widenSvgDataUri(props.src, m.value))
+// Un aperçu refusé pendant le verrouillage reste en erreur dans le navigateur.
+// Seul un déverrouillage réussi relance la lecture des SVG d’archive.
+const unlockRevision = useVaultUnlockRevision()
+const previewSrc = computed(() => {
+    const src = props.src
+    if (!src?.startsWith('/api/files/result/svg/') || !unlockRevision.value) return src
+    return src + (src.includes('?') ? '&' : '?') + 'rev=' + unlockRevision.value
+})
+const imageSrc = computed(() => widenSvgDataUri(previewSrc.value, m.value))
 const viewBox = computed(() => {
     const { viewW, viewH } = sheetDisplaySize(w.value, h.value)
     return viewBoxWithMargin(viewW, viewH, m.value)

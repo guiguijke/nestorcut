@@ -50,14 +50,37 @@ export function makeLocalFileSlug(fileName) {
 }
 
 /** Enregistre (ou remplace) un fichier local. */
-export async function saveLocalFile(record) {
+export async function saveLocalFile(record, { signal, replace } = {}) {
+    signal?.throwIfAborted()
     const db = await openDb()
+    signal?.throwIfAborted()
     return new Promise((resolve, reject) => {
         const transaction = db.transaction(STORE, 'readwrite')
+        const store = transaction.objectStore(STORE)
         const saved = { ...record, storageRevision: randomId() }
-        transaction.objectStore(STORE).put(saved)
-        transaction.oncomplete = () => resolve(saved)
-        transaction.onabort = () => reject(transaction.error)
+        const abort = () => {
+            try { transaction.abort() } catch { /* transaction déjà terminée */ }
+        }
+        const release = () => signal?.removeEventListener('abort', abort)
+        transaction.oncomplete = () => { release(); resolve(saved) }
+        transaction.onabort = () => { release(); reject(transaction.error || new Error('localImport.parseError')) }
+        if (!signal) {
+            store.put(saved)
+            return
+        }
+        // Un dépôt peut arriver après la suppression ou une retouche de
+        // l'original. Lire et remplacer dans la même transaction, jamais
+        // de suppression compensatoire de la fiche du client.
+        signal.addEventListener('abort', abort, { once: true })
+        const request = store.get(saved.slug)
+        request.onsuccess = () => {
+            const previous = request.result
+            if (signal.aborted || (replace
+                ? !previous || replace.slug !== saved.slug || previous.projectSlug !== saved.projectSlug
+                    || previous.storageRevision !== replace.storageRevision
+                : previous)) return abort()
+            try { store.put(saved) } catch { abort() }
+        }
     })
 }
 

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { activateReservation, concurrentLimitError } from '~~/server/utils/localQuotaReservation'
 import { assertServerProcessingAllowed } from '~~/server/utils/browserOnly'
+import { assertExpectedProjectOwner } from '~~/server/utils/projectOwner'
 import { computePolicy } from '~~/app/utils/computePolicy'
-import { defineEventHandler, readBody } from 'h3'
+import { defineEventHandler, getCookie, readBody } from 'h3'
+import { checkLocalJobSession, localJobSessionRef } from '~~/server/utils/localJobSession'
 import { connectDB } from '~~/server/db/mongo'
 import { DOMAINS } from '~~/server/core/domains'
 import { enqueueNestingJob } from '~~/server/core/project/service'
@@ -28,13 +31,6 @@ const SHEET_SHAPE_ID = /^sheet-[0-9a-z]{1,12}-[0-9a-z]{6}$/
 // Borne de la distance au bord (mm), valeur absolue : au-delà, une faute de frappe.
 const MAX_EDGE_DISTANCE_MM = 5000
 
-const concurrentLimitError = (activeJobs) =>
-    createError({
-        statusCode: 409,
-        statusMessage: 'concurrent_limit',
-        message: `You already have ${activeJobs} nesting job(s) in progress. Wait for them to finish — parallel nesting on several projects is a Pro feature.`,
-    })
-
 export default defineEventHandler(async (event) => {
     const userId = event.context?.auth?.userId
     if (!userId) {
@@ -43,6 +39,7 @@ export default defineEventHandler(async (event) => {
             statusMessage: 'Unauthorized',
         })
     }
+    assertExpectedProjectOwner(event)
     const db = await connectDB()
     const user = await db.collection('users').findOne({ id: userId })
     if (!user) {
@@ -498,12 +495,13 @@ export default defineEventHandler(async (event) => {
     let dbParams
     let charge
     let compute
-    // R-1 (audit 2026-08-31 §R-1) : la charge de quota avait lieu AVANT
-    // des validations qui peuvent échouer (403 directions, 409
-    // concurrent_limit, échec d'insertion) — une unité gratuite brûlée
-    // sans job créé ni refund (le refund worker ne voit que les jobs qui
-    // existent ; enqueueNestingJob refunde ses propres échecs internes,
-    // le drapeau `refunded` sur l'objet charge rend le tout idempotent).
+    // R-1 : la route restitue les refus avant l'envoi au service. Ensuite,
+    // la charge appartient au service puis au job persisté. Un drapeau en
+    // mémoire sur charge ne protégerait pas sa copie dans Mongo.
+    const sessionId = project.local && event.node?.req?.headers?.cookie ? getCookie(event, 'sessionId') : null
+    const localSessionRef = localJobSessionRef(sessionId)
+    let sessionEnqueueToken
+    let routeOwnsCharge = true
     try {
         if (isDemo) {
             // Demo gate: its own monthly free quota (never touches the user's
@@ -548,7 +546,7 @@ export default defineEventHandler(async (event) => {
             compute = { priority: DEMO_PRIORITY }
         } else if (project.local) {
             // J-090 — projet 100 % client : la géométrie n'est JAMAIS côté
-            // serveur. Le job part directement en awaiting_local (aucun worker
+            // serveur. Après réservation éventuelle, awaiting_local (aucun worker
             // ne prépare de payload) ; le navigateur assemble l'instance depuis
             // IndexedDB et résout en WASM. Ici : validations + quota uniquement
             // (P3) — le profil compute est imposé par le bloc
@@ -581,7 +579,11 @@ export default defineEventHandler(async (event) => {
             // Quota puis profil par palier (quota consommé une fois la requête
             // validée ; refundé si échec).
             const tier = await getComputeTier(userId, null)
-            charge = await assertCanNest(userId)
+            // Au plafond Free, le débit refuserait la commande avant même
+            // le contrôle des calculs simultanés. Libérer les expirés ici.
+            const { refreshLocalQuota } = await import('~~/server/utils/expireOrphanAwaitingLocal')
+            await refreshLocalQuota(db, user, config)
+            charge = await assertCanNest(userId, { local: true })
             const tierProfile = COMPUTE_TIERS[tier] || COMPUTE_TIERS.free
             compute = {
                 priority: tierProfile.priority,
@@ -680,18 +682,16 @@ export default defineEventHandler(async (event) => {
         // compris (awaiting_local occupe un slot tant que le client n'a pas
         // livré). 409 stable exploitable côté UI.
         if (!isDemo) {
+            if (!project.local) {
+                const { expireOrphanAwaitingLocalForEvent } = await import('~~/server/utils/expireOrphanAwaitingLocal')
+                await expireOrphanAwaitingLocalForEvent(event, userId)
+            }
             // find().toArray() (et pas countDocuments) : le fakeMongo des tests
             // serveur ne l'implémente pas — sémantique identique côté Mongo réel.
-            // A3/AH2/AH3 : orphelins awaiting_local expirés ici ET à
-            // l'ouverture du flux SSE (utilitaire partagé, transition
-            // atomique, remboursement uniquement si ELLE a matché).
-            const { expireOrphanAwaitingLocalForEvent } = await import('~~/server/utils/expireOrphanAwaitingLocal')
-            await expireOrphanAwaitingLocalForEvent(event, userId)
-
             const activeJobs = (await db.collection('nesting_jobs').find({
                 ownerId: userId,
                 projectSlug: { $ne: browserDemo.slug },
-                status: { $in: ['pending', 'processing', 'awaiting_local'] },
+                status: { $in: ['pending', 'processing', 'awaiting_local', 'reserving_local'] },
             }).project({ _id: 1 }).toArray()).length
             const maxParallel = maxParallelNestsForTier(compute.level)
             if (activeJobs >= maxParallel) {
@@ -708,14 +708,15 @@ export default defineEventHandler(async (event) => {
         // (deux onglets dans la même seconde passent tous deux). Un jeton
         // propre à cette requête permet de retrouver NOTRE job après
         // l'insertion et de re-vérifier la limite (voir plus bas).
-        const enqueueToken = randomUUID()
-        const enqueued = await enqueueNestingJob(DOMAINS.bin, {
+        const enqueueToken = charge.reservation ?? randomUUID()
+        const request = {
             userId,
             projectSlug,
             fileMetadata,
             params: dbParams,
             extraFields: {
                 enqueueToken,
+                ...(localSessionRef ? { localSessionRef } : {}),
                 priority: isDemo ? DEMO_PRIORITY : compute.priority,
                 // J-090 : pas de worker pour renseigner `requested` plus tard.
                 // À l'enqueue, le serveur d'un projet « cet appareil » ne
@@ -745,39 +746,59 @@ export default defineEventHandler(async (event) => {
                       concurrency: dbParams.browser_concurrency ?? 1,
                   }
                 : null,
-        })
+        }
+        if (localSessionRef) sessionEnqueueToken = enqueueToken
+        routeOwnsCharge = false
+        const enqueued = await enqueueNestingJob(DOMAINS.bin, request)
 
         // N-14 : contrôle APRÈS insertion. Les jobs actifs du propriétaire sont
         // classés par _id (ordre d'insertion, total) : les `maxParallel`
-        // premiers passent, les suivants s'annulent. Un seul perdant par course
-        // suffit ; le catch ci-dessous rembourse la charge (même objet `charge`
-        // que celui stocké sur le job, drapeau refunded idempotent).
+        // premiers passent. Seule une suppression confirmée rend la charge
+        // à la route, jamais une panne du classement ou de la suppression.
         if (!isDemo) {
             const maxParallel = maxParallelNestsForTier(compute.level)
             const active = (await db.collection('nesting_jobs').find({
                 ownerId: userId,
                 projectSlug: { $ne: browserDemo.slug },
-                status: { $in: ['pending', 'processing', 'awaiting_local'] },
-            }).project({ _id: 1, enqueueToken: 1 }).toArray())
-                .sort((a, b) => (String(a._id) < String(b._id) ? -1 : String(a._id) > String(b._id) ? 1 : 0))
+                status: { $in: ['pending', 'processing', 'awaiting_local', 'reserving_local'] },
+            }).project({ _id: 1, enqueueToken: 1, status: 1 }).toArray())
+                // Un provisoire arrivé tardivement ne déloge jamais un job déjà actif.
+                .sort((a, b) => Number(a.status === 'reserving_local') - Number(b.status === 'reserving_local')
+                    || (String(a._id) < String(b._id) ? -1 : String(a._id) > String(b._id) ? 1 : 0))
             const rank = active.findIndex((job) => job.enqueueToken === enqueueToken)
             if (rank >= maxParallel) {
                 const removed = await db.collection('nesting_jobs').deleteOne({
                     _id: active[rank]._id,
                     ownerId: userId,
                     projectSlug,
-                    status: { $in: ['pending', 'awaiting_local'] },
+                    enqueueToken,
+                    takenAt: { $exists: false },
+                    status: enqueued.provisional ? 'reserving_local' : { $in: ['pending', 'awaiting_local'] },
                 })
                 // Déjà pris par un worker (cas extrême) : on le laisse vivre,
                 // la charge reste consommée avec lui.
-                if (removed?.deletedCount) {
+                if (removed?.deletedCount === 1) {
+                    await refundNestCharge(userId, charge).catch(() => {})
                     throw concurrentLimitError(rank)
                 }
+                // Un provisoire n'est jamais pris par un worker. Une suppression
+                // non confirmée laisse la reprise trancher, sans activation.
+                if (enqueued.provisional) throw concurrentLimitError(rank)
+            }
+            if (enqueued.provisional) {
+                if (rank < 0 || !await activateReservation(db, userId, charge, active[rank]._id, enqueued.slug)) {
+                    throw concurrentLimitError(active.length)
+                }
+                return { slug: enqueued.slug }
             }
         }
         return enqueued
     } catch (error) {
-        await refundNestCharge(userId, charge).catch(() => {})
+        if (routeOwnsCharge) await refundNestCharge(userId, charge, { beforeInsert: true }).catch(() => {})
         throw error
+    } finally {
+        // Aussi en cas de perte de l'accusé d'insertion ou d'activation.
+        // La route n'a plus la charge, seul closeLocalJob peut la restituer.
+        if (sessionEnqueueToken) await checkLocalJobSession(db, userId, sessionId, sessionEnqueueToken)
     }
 })

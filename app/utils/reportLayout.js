@@ -2,7 +2,30 @@
  * Mise en page du rapport de résultat (logique pure, testée en node).
  */
 
+import { fmtLengthValue, unitLabel } from './units.js'
+
 const NBSP = '\u00a0'
+
+/** La mesure du rapport prime. Les anciennes options n'indiquaient pas
+ * si leur chute était réutilisable, on ne le déduit pas de l'arrondi. */
+export function offcutFor(alt) {
+    const measured = alt?.report?.offcut
+    if (measured) return measured.areaMm2 > 1 ? measured : null
+    const old = alt?.offcut
+    return old?.area > 1 ? { widthMm: old.width, heightMm: old.height, areaMm2: old.area } : null
+}
+
+/** Sans locale, deux cellules numériques au point décimal pour le CSV. */
+export function offcutLengths(off, unit, locale) {
+    if (!off) return ['', '']
+    const digits = unit === 'inch' ? 5 : 3
+    return [off.widthMm, off.heightMm].map((mm) => fmtLengthValue(mm, unit, digits, locale))
+}
+
+export function fmtOffcut(off, unit, locale) {
+    const [w, h] = offcutLengths(off, unit, locale)
+    return `≈${NBSP}${nbspDims(w, h, unitLabel(unit))}`
+}
 
 /**
  * « 1000 × 2000 mm » dont aucun espace ne se coupe : sur un écran étroit la

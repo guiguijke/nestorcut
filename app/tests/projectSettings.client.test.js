@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive, ref } from 'vue'
 import { API_ROUTES } from '../composables/apiRoutes'
 import { processingType } from '../../constants/files.constants'
 
@@ -31,10 +31,17 @@ const setup = async (extraMocks = () => {}) => {
     store = (await import('~/composables/files')).filesStore
 }
 
+// Chaque test représente un navigateur distinct. Un enregistrement différé
+// de l'ancien store ne doit jamais écrire dans le sessionStorage du suivant.
+beforeEach(() => {
+    vi.useFakeTimers()
+})
+
 afterEach(() => {
     vi.useRealTimers()
     vi.doUnmock('~/composables/useUnit')
     vi.doUnmock('~/composables/localImport')
+    vi.doUnmock('~/composables/geometryClient')
     vi.doUnmock('~/composables/sheetcamJobImport')
     vi.doUnmock('~/composables/localFilesStore')
     vi.unstubAllGlobals()
@@ -101,6 +108,104 @@ it('ignores a locked response after returning home, without cancelling a later p
     expect(store.getters.projectFiles[0].slug).toBe('next-f')
 })
 
+describe('Titre local dans le volet des projets', () => {
+    const row = { slug: 'p', local: true, name: 'generated', results: 2 }
+    const drawing = { ...file('one'), name: 'Cadre.dxf', projectSlug: 'p' }
+    const job = { ...file('two'), name: 'Plaque (2/4)', projectSlug: 'p', sheetcam: { jobName: 'Lot.job' } }
+    let account, files, read, list
+    beforeEach(async () => {
+        files = []
+        account = reactive({ user: { id: 'A' } })
+        read = vi.fn(async () => files.slice())
+        await setup(() => {
+            vi.doMock('~/composables/localFilesStore', () => ({ listLocalFiles: read }))
+            vi.doMock('~/composables/localImport', () => ({
+                localRecordToUiFile: r => r,
+                importLocalFiles: async () => { files.push(drawing) },
+            }))
+            vi.doMock('~/composables/sheetcamJobImport', () => ({
+                splitSheetCamDrop: async () => null, ambiguousJobDrawingNames: () => new Set(),
+            }))
+        })
+        vi.stubGlobal('authStore', { getters: account })
+        list = (await import('../composables/index')).globalStore
+        Object.assign(globalStore.actions, list.actions)
+        list.actions.setProjects([row, { slug: 'other', name: 'Autre', local: true }])
+        $fetch.mockImplementation(async () => ({ ...row }))
+    })
+
+    it('suit le premier DXF, la priorité du .job et le dernier retrait sans envoyer de titre', async () => {
+        await open('p')
+        await store.actions.addFiles([new File(['drawing'], drawing.name)], 'p')
+        const expectTitle = name => {
+            expect(store.getters.projectName).toBe(name)
+            expect(list.getters.projectsList).toEqual([{ ...row, name }, { slug: 'other', name: 'Autre', local: true }])
+        }
+        expectTitle('Cadre')
+        files.push(job)
+        await open('p')
+        expectTitle('Lot')
+        files = []
+        await open('p')
+        expectTitle('generated')
+        expect($fetch.mock.calls).toEqual(Array(4).fill([API_ROUTES.PROJECT('p'), {}]))
+    })
+
+    it('garde le titre fraîchement lu et les autres données de la liste en vol', async () => {
+        const stale = Promise.withResolvers()
+        const started = Promise.withResolvers()
+        read.mockImplementationOnce(() => { started.resolve(); return stale.promise })
+        $fetch.mockResolvedValueOnce({ projects: [{ ...row, results: 4 }, { slug: 'fresh' }] })
+        const loading = list.actions.getProjects()
+        await started.promise
+        files = [drawing, job]
+        await open('p')
+        stale.resolve([drawing])
+        await loading
+        expect(list.getters.projectsList).toEqual([{ ...row, results: 4, name: 'Lot' }, { slug: 'fresh' }])
+        files = [drawing]
+        $fetch.mockResolvedValueOnce({ projects: [row] })
+        await list.actions.getProjects()
+        expect(list.getters.projectsList[0].name).toBe('Cadre')
+    })
+
+    it.each(['B', 'retour A'])('ignore une lecture tardive après changement de compte (%s)', async mode => {
+        const held = Promise.withResolvers()
+        const started = Promise.withResolvers()
+        read.mockImplementationOnce(() => { started.resolve(); return held.promise })
+        const loading = open('p')
+        await started.promise
+        account.user = { id: 'B' }
+        if (mode === 'retour A') account.user = { id: 'A' }
+        list.actions.setProjects([{ ...row, name: 'Nouveau' }])
+        held.resolve([drawing, job])
+        expect(await loading).toBeFalsy()
+        expect(list.getters.projectsList[0].name).toBe('Nouveau')
+        expect(store.getters.projectName).toBe('')
+        expect(store.getters.projectFiles).toBeNull()
+    })
+
+    it('écarte la réponse HTTP du compte précédent avant toute lecture de dessins', async () => {
+        const held = Promise.withResolvers()
+        $fetch.mockReturnValueOnce(held.promise)
+        const loading = open('p')
+        account.user = { id: 'B' }
+        list.actions.setProjects([{ ...row, name: 'Nouveau' }])
+        held.resolve(row)
+        expect(await loading).toBeFalsy()
+        expect(read).not.toHaveBeenCalled()
+        expect(list.getters.projectsList[0].name).toBe('Nouveau')
+    })
+
+    it.each([{ isDemo: true }, { local: false }])('ne renomme ni la démo ni un projet distant (%j)', async fields => {
+        const original = { ...row, ...fields }
+        list.actions.setProjects([original])
+        files = [drawing]
+        await open('p')
+        expect(list.getters.projectsList).toEqual([original])
+    })
+})
+
 it('restores a local archive copy in a fresh tab, then respects edits in that tab', async () => {
     const records = [
         { slug: 'first', projectSlug: 'copy', archiveSelection: { count: 0, rotation: null, ratio: 3, priority: 4 },
@@ -124,6 +229,95 @@ it('restores a local archive copy in a fresh tab, then respects edits in that ta
     await open('other')
     await copy()
     expect(Number(store.getters.projectFiles[1].count)).toBe(12)
+})
+
+it.each([1, 2])('réouvre un projet .nestorcut v%i après fermeture de l’onglet sans ressusciter une fiche supprimée', async version => {
+    const session = new Map()
+    vi.stubGlobal('sessionStorage', {
+        getItem: key => session.get(key) ?? null,
+        setItem: (key, value) => session.set(key, value),
+    })
+    const saved = new Map()
+    const tab = () => setup(() => {
+        vi.doMock('~/composables/localFilesStore', () => ({
+            makeLocalFileSlug: name => 'new-' + name,
+            saveLocalFile: async record => saved.set(record.slug, structuredClone(record)),
+            listLocalFiles: async slug => [...saved.values()].filter(r => r.projectSlug === slug),
+        }))
+    })
+    const visit = async () => {
+        globalThis.$fetch.mockResolvedValueOnce({ slug: 'device', local: true })
+        await open('device')
+    }
+    await tab()
+    const { writeProjectFile, readProjectFile } = await import('../utils/projectFile')
+    const { openProjectFile } = await import('../composables/projectFileClient')
+    const drawing = (...tags) => new TextEncoder().encode([0, 'SECTION', 2, 'ENTITIES', ...tags, 0, 'ENDSEC', 0, 'EOF', ''].join('\n'))
+    const dxfBytes = drawing(0, 'LWPOLYLINE', 5, '1A', 8, 'CUT_Outline', 90, 4, 70, 1,
+        10, 0, 20, 0, 10, 10, 20, 0, 10, 10, 20, 10, 10, 0, 20, 10)
+    const parts = [{ width: 10, height: 10, handles: ['1A'], holes: [], coordinates: [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]] }]
+    const layers = [
+        { name: 'Outline', role: 'cut', count: 1, output: 'CUT_Outline' },
+        { name: 'Scribe', role: 'mark', count: 1, output: 'MARK_Scribe' },
+    ]
+    const marks = drawing(0, 'LINE', 5, '2F', 8, 'MARK_Scribe', 10, 1, 20, 4, 11, 4, 21, 4)
+    const piece = name => ({ name, parts, dxfBytes, results: ['ignored'], ownerId: 'old', copies: ['ignored'] })
+    const kept = piece('b.dxf')
+    if (version === 2) kept.layerPlan = { layers, marks }
+    const bytes = await writeProjectFile({
+        params: { rotationCount: 8, sheets: [{ width: '605', height: '985', count: '4' }] },
+        paramsUnit: 'mm', unit: 'mm', sheets: [],
+        pieces: [
+            { record: piece('a.dxf'), count: 0, rotation: null, ratio: 3, maxFillPriority: 4 },
+            { record: kept, count: 7, rotation: '[90,180]' },
+        ],
+    })
+    expect((await readProjectFile(bytes)).version).toBe(version)
+    globalThis.$fetch.mockResolvedValueOnce({ slug: 'device' })
+    await openProjectFile(new Blob([bytes]), { seedProjectSnapshot: store.actions.seedProjectSnapshot })
+    expect(globalThis.$fetch).toHaveBeenCalledExactlyOnceWith(API_ROUTES.PROJECT(), { method: 'POST', body: { local: true } })
+    expect(saved.size).toBe(2)
+    for (const record of saved.values()) {
+        for (const key of ['results', 'copies', 'ownerId']) expect(record).not.toHaveProperty(key)
+    }
+    await visit()
+    const initial = [
+        { slug: 'new-a.dxf', count: 0, ratio: 3, maxFillPriority: 4 },
+        { slug: 'new-b.dxf', count: 7, rotation: '[90,180]' },
+    ]
+    expect(store.getters.projectFiles).toMatchObject(initial)
+
+    session.clear()
+    await tab()
+    await visit()
+    expect(store.getters.projectFiles).toMatchObject(initial)
+    expect(sheetsOf()).toEqual([['605', '985', '4']])
+    if (version === 2) {
+        expect(store.getters.projectFiles[1].dxfLayers).toEqual(layers)
+        expect(saved.get('new-b.dxf').layerPlan.groups).toEqual([{ handles: ['1A'], marks: ['2F'] }])
+    }
+    store.actions.updateCount(0, 1)
+    store.actions.updateRotation('[0]', 1)
+    store.actions.updateParams({ rotationCount: 2 })
+    await vi.advanceTimersByTimeAsync(1000)
+    const snapshots = JSON.parse(session.get('nestorcut:projectSnapshots'))
+    expect(Object.keys(snapshots)).toEqual([API_ROUTES.PROJECT('device')])
+    expect(snapshots[API_ROUTES.PROJECT('device')]).toMatchObject({
+        countBySlug: { 'new-b.dxf': 0 }, rotationBySlug: { 'new-b.dxf': '[0]' }, params: { rotationCount: 2 },
+    })
+    await tab() // F5 dans le même onglet
+    await visit()
+    expect(store.getters.projectFiles[1]).toMatchObject({ count: 0, rotation: '[0]' })
+    expect(store.getters.params.rotationCount).toBe(2)
+
+    saved.delete('new-a.dxf')
+    session.clear()
+    await tab()
+    await visit()
+    expect(store.getters.projectFiles).toMatchObject([initial[1]])
+    expect(sheetsOf()).toEqual([['605', '985', '4']])
+    expect(store.getters.params.rotationCount).toBe(8)
+    expect(saved.size).toBe(1)
 })
 
 it('browser-only keeps existing projects readable without sending files or requesting a calculation', async () => {
@@ -152,7 +346,6 @@ describe('rotations par fiche', () => {
     const sent = () => JSON.parse(store.getters.requestBody).files
 
     it('suit les identifiants au tri et au rechargement, sans figer les rotations héritées', async () => {
-        vi.useFakeTimers()
         const memory = new Map()
         vi.stubGlobal('sessionStorage', {
             getItem: key => memory.get(key) ?? null,
@@ -257,7 +450,6 @@ describe('démo et réglages du projet quitté', () => {
     })
 
     it('le débounce ne range pas les réglages de la démo sous le projet quitté', async () => {
-        vi.useFakeTimers()
         await setup()
         await open('a')
         store.actions.updateParams({ sheets: [{ width: '20', height: '30', count: '5' }] })
@@ -383,6 +575,7 @@ describe('dépôt d\'un .job par un compte en pouces', () => {
             }))
         })
         unit = u
+        vi.stubGlobal('authStore', { getters: { user: { id: 'A' } } })
         vi.stubGlobal('$fetch', vi.fn(async () => ({ name: 'p', slug: 'p', local: true, files: [] })))
         await open('p')
         await store.actions.addFiles([{ name: 'x.job' }], 'p')
@@ -685,7 +878,6 @@ describe('remplissage maximum : instantané du projet', () => {
     })
 
     it('l\'instantané écrit n\'a la carte que s\'il y a une fiche cochée', async () => {
-        vi.useFakeTimers()
         const memory = new Map()
         vi.stubGlobal('sessionStorage', {
             getItem: (key) => (memory.has(key) ? memory.get(key) : null),
@@ -702,4 +894,309 @@ describe('remplissage maximum : instantané du projet', () => {
         await vi.advanceTimersByTimeAsync(1000)
         expect(sessionStorage.getItem('nestorcut:projectSnapshots')).toContain('"ratioBySlug":{"a1":1}')
     })
+})
+
+describe('transfert du dépôt depuis l’accueil', () => {
+    it.each(['same', 'account', 'return', 'other', 'refused'])('seul le projet autorisé reçoit les fichiers une fois (%s)', async mode => {
+        await setup()
+        const getters = reactive({ user: { id: 'A' } })
+        vi.stubGlobal('authStore', { getters })
+        const batch = [{ name: 'trace.job' }]
+        store.actions.setPendingLocalFiles(batch, 'destination', 'A', true)
+        const slug = mode === 'other' ? 'autre' : 'destination'
+        if (mode === 'account' || mode === 'return') getters.user = { id: 'B' }
+        if (mode === 'return') getters.user = { id: 'A' }
+        if (mode === 'refused') $fetch.mockRejectedValueOnce({ status: 403 })
+        const loaded = await open(slug)
+        expect(store.actions.consumePendingLocalFiles(slug, loaded)).toEqual(mode === 'same'
+            ? { files: batch, switchedForJob: true } : null)
+        expect(store.actions.consumePendingLocalFiles('destination', true)).toBeNull()
+    })
+
+    it('une ancienne annulation ne vide pas un dépôt plus récent', async () => {
+        await setup()
+        vi.stubGlobal('authStore', { getters: { user: { id: 'A' } } })
+        const undo = store.actions.setPendingLocalFiles([{ name: 'one' }], 'first', 'A')
+        const batch = [{ name: 'two' }]
+        store.actions.setPendingLocalFiles(batch, 'second', 'A')
+        undo()
+        const loaded = await open('second')
+        expect(store.actions.consumePendingLocalFiles('second', loaded)).toEqual({ files: batch, switchedForJob: false })
+    })
+})
+
+describe('dépôt local en cours', () => {
+    let owner, saved, canonical, projectRows, split, readJob, previous
+    const part = { coordinates: [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]], width: 1, height: 1, handles: ['1'] }
+    const drawing = { name: 'one.dxf', quantity: 3 }
+    const job = { jobs: [{ jobBytes: new Uint8Array(1), jobFile: { name: 'one.job' } }], drawings: [] }
+    const newFile = (name = 'one.dxf') => new File(['0\nEOF\n'], name)
+    const home = () => store.actions.leaveProject(API_ROUTES.PROJECT('p'))
+
+    beforeEach(async () => {
+        owner = reactive({ user: { id: 'A' }, logoutPending: false })
+        saved = vi.fn(async r => ({ ...r, storageRevision: 'next' }))
+        canonical = vi.fn(async () => new Uint8Array([9]))
+        split = vi.fn(async () => null)
+        projectRows = vi.fn(async () => [])
+        previous = vi.fn(async () => ({ ...file('one'), projectSlug: 'p', storageRevision: 'before' }))
+        readJob = vi.fn(() => ({ drawings: [drawing], job: { lines: [] } }))
+        await setup(() => {
+            vi.doMock('~/composables/geometryClient', () => ({
+                IMPORT_MAX_ENTITIES: 10000, geoImportFile: async () => ({ parts: [part] }), geoCanonicalDxf: canonical,
+            }))
+            vi.doMock('~/composables/localFilesStore', () => ({
+                listLocalFiles: projectRows, saveLocalFile: saved, getLocalFile: previous, makeLocalFileSlug: () => 'new',
+            }))
+            vi.doMock('~/composables/localImport', async original => ({
+                ...await original(), readSheetCamJob: readJob, localRecordToUiFile: r => r,
+            }))
+            vi.doMock('~/composables/sheetcamJobImport', () => ({
+                splitSheetCamDrop: split, ambiguousJobDrawingNames: vi.fn(), prefillFromJob: () => ({ sheet: { width: 77, height: 88 } }),
+                resolveJobDrawingSources: () => ({
+                    matched: [], refused: [], fromJob: [], reusable: [{ drawing, slug: 'one' }],
+                }),
+                cutSettingsFor: () => ({ kerf: 2 }),
+            }))
+        })
+        vi.stubGlobal('authStore', { getters: owner })
+        vi.stubGlobal('$fetch', vi.fn(async path => ({ local: true, slug: path.split('/').pop() })))
+        await open('p')
+        $fetch.mockClear()
+    })
+
+    it.each(['account', 'return', 'logout', 'pending', 'home', 'project', 'back'])('ignore le DXF terminé après %s', async mode => {
+        canonical.mockImplementationOnce(async () => {
+            if (mode === 'account' || mode === 'return') owner.user = { id: 'B' }
+            if (mode === 'return') owner.user = { id: 'A' }
+            if (mode === 'logout') owner.user = {}
+            if (mode === 'pending') owner.logoutPending = true
+            if (mode === 'home') home()
+            if (mode === 'project' || mode === 'back') await open('q')
+            if (mode === 'back') await open('p')
+            $fetch.mockClear()
+            return new Uint8Array([9])
+        })
+        await store.actions.addFiles([newFile(), newFile('two.dxf')], 'p')
+        expect(canonical).toHaveBeenCalledOnce()
+        expect(saved).not.toHaveBeenCalled()
+        expect($fetch).not.toHaveBeenCalled()
+        expect(store.getters.projectSlug).toBe(API_ROUTES.PROJECT(mode === 'project' ? 'q' : 'p'))
+        expect(store.getters.localImportError).toBe('')
+    })
+
+    it('ne cherche pas une fiche binaire homonyme dans le projet suivant', async () => {
+        split.mockImplementationOnce(async () => {
+            projectRows.mockResolvedValueOnce([{ ...file('foreign'), name: 'one.dxf', source: 'job', projectSlug: 'q' }])
+            await open('q')
+            return null
+        })
+        await store.actions.addFiles([newFile()], 'p')
+        expect(previous).not.toHaveBeenCalled()
+        expect(saved).not.toHaveBeenCalled()
+        expect(store.getters.projectSlug).toBe(API_ROUTES.PROJECT('q'))
+    })
+
+    it('ne préremplit pas les réglages du projet suivant avec un .job lu en retard', async () => {
+        split.mockImplementationOnce(async () => { await open('q'); return job })
+        await store.actions.addFiles([newFile('one.job')], 'p')
+        expect(readJob).not.toHaveBeenCalled()
+        expect(sheetsOf()).toEqual([['1000', '2000', '1']])
+        expect(saved).not.toHaveBeenCalled()
+        expect(store.getters.projectSlug).toBe(API_ROUTES.PROJECT('q'))
+    })
+
+    it('ne recrée pas une ancienne fiche lue juste avant la purge de déconnexion', async () => {
+        const old = { ...file('one'), projectSlug: 'p', storageRevision: 'old' }
+        projectRows.mockResolvedValueOnce([old])
+        split.mockResolvedValueOnce(job)
+        previous.mockImplementationOnce(async () => { owner.user = {}; return old })
+        await store.actions.addFiles([newFile('one.job')], 'p')
+        expect(previous).toHaveBeenCalledOnce()
+        expect(old.sheetcam).toBeUndefined()
+        expect(saved).not.toHaveBeenCalled()
+        expect($fetch).not.toHaveBeenCalled()
+    })
+
+    it('une écriture déjà achevée ne force plus de relecture et ne transmet pas les quantités', async () => {
+        const old = { ...file('one'), projectSlug: 'p', storageRevision: 'before' }
+        projectRows.mockResolvedValueOnce([old])
+        split.mockResolvedValueOnce(job)
+        saved.mockImplementationOnce(async r => {
+            projectRows.mockResolvedValueOnce([{ ...file('one'), projectSlug: 'q' }])
+            await open('q')
+            $fetch.mockClear()
+            return { ...r, storageRevision: 'new' }
+        })
+        await store.actions.addFiles([newFile('one.job')], 'p')
+        expect(saved).toHaveBeenCalledOnce()
+        expect($fetch).not.toHaveBeenCalled()
+        expect(store.getters.projectSlug).toBe(API_ROUTES.PROJECT('q'))
+        expect(store.getters.projectFiles[0].count).toBe(1)
+    })
+
+    it('préserve un dépôt DXF ordinaire lors du rafraîchissement du même compte', async () => {
+        canonical.mockImplementationOnce(async () => { owner.user = { id: 'A', name: 'Actualisé' }; return new Uint8Array([9]) })
+        await store.actions.addFiles([newFile()], 'p')
+        expect(saved).toHaveBeenCalledOnce()
+        expect(saved.mock.calls[0][0]).toMatchObject({ slug: 'new', projectSlug: 'p', name: 'one.dxf' })
+        expect($fetch).toHaveBeenCalledOnce()
+    })
+
+    it('conserve les quantités et la réutilisation de la fiche au dépôt du .job actif', async () => {
+        const old = { ...file('one'), projectSlug: 'p', storageRevision: 'before' }
+        projectRows.mockResolvedValueOnce([old]).mockResolvedValue([{ ...old, storageRevision: 'next' }])
+        split.mockResolvedValueOnce(job)
+        await store.actions.addFiles([newFile('one.job')], 'p')
+        expect(saved).toHaveBeenCalledOnce()
+        expect(saved.mock.calls[0][0]).toMatchObject({ slug: 'one', projectSlug: 'p', sheetcam: { kerf: 2 } })
+        expect(store.getters.projectFiles[0].count).toBe(3)
+    })
+
+    it('arrête le lot dès la première lecture si le projet est quitté puis rouvert', async () => {
+        const first = newFile()
+        const second = newFile('two.dxf')
+        const { splitSheetCamDrop } = await vi.importActual('../composables/sheetcamJobImport')
+        split.mockImplementationOnce(splitSheetCamDrop)
+        vi.spyOn(second, 'arrayBuffer')
+        vi.spyOn(first, 'arrayBuffer').mockImplementationOnce(async () => {
+            home()
+            await open('p')
+            $fetch.mockClear()
+            return new ArrayBuffer(8)
+        })
+        await store.actions.addFiles([first, second], 'p')
+        expect(first.arrayBuffer).toHaveBeenCalledOnce()
+        expect(second.arrayBuffer).not.toHaveBeenCalled()
+        expect(saved).not.toHaveBeenCalled()
+        expect($fetch).not.toHaveBeenCalled()
+    })
+
+    it('refuse une dépose de la page précédente sans alerter sur la nouvelle', async () => {
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { browserOnly: true } }))
+        await open('q')
+        $fetch.mockClear()
+        await store.actions.addFiles([newFile()], 'p')
+        expect(store.getters.localImportError).toBe('')
+        expect(split).not.toHaveBeenCalled()
+        expect($fetch).not.toHaveBeenCalled()
+    })
+
+    it('ne remplace pas un original SheetCam déjà remplacé pendant la lecture', async () => {
+        projectRows.mockResolvedValueOnce([{ ...file('one'), source: 'job', projectSlug: 'p' }])
+        await open('p')
+        previous.mockResolvedValueOnce({ ...file('one'), projectSlug: 'p', storageRevision: 'other' })
+        await store.actions.addFiles([newFile()], 'p')
+        expect(previous).toHaveBeenCalledOnce()
+        expect(saved).not.toHaveBeenCalled()
+        expect(store.getters.localImportError).toBe('localImport.parseError')
+    })
+
+    it('ne propage pas une réécriture concurrente comme réussite du dépôt .job', async () => {
+        const old = { ...file('one'), projectSlug: 'p', storageRevision: 'before' }
+        projectRows.mockResolvedValue([old])
+        split.mockResolvedValueOnce(job)
+        saved.mockRejectedValueOnce(new Error('localImport.parseError'))
+        await store.actions.addFiles([newFile('one.job')], 'p')
+        expect(store.getters.localImportError).toBe('localImport.parseError')
+        expect(old.sheetcam).toBeUndefined()
+    })
+
+    it('ne démarre pas de lecture quand le compte visible a déjà disparu', async () => {
+        owner.user = {}
+        await store.actions.addFiles([newFile()], 'p')
+        expect(split).not.toHaveBeenCalled()
+        expect(saved).not.toHaveBeenCalled()
+        expect($fetch).not.toHaveBeenCalled()
+    })
+
+    it.each(['first', 'second', 'edit', 'before', 'replacement', 'return'])('publie une seule fois les quantités du .job malgré deux lectures du même projet (%s)', async mode => {
+        let row = { ...file('one'), projectSlug: 'p', storageRevision: 'before' }
+        projectRows.mockImplementation(async () => [row])
+        saved.mockImplementationOnce(async record => {
+            row = { ...record, storageRevision: 'written' }
+            return row
+        })
+        await open('p')
+        split.mockResolvedValueOnce(job)
+        const started = Promise.withResolvers()
+        const first = Promise.withResolvers()
+        const second = Promise.withResolvers()
+        const response = { slug: 'p', local: true }
+        $fetch.mockImplementationOnce(() => { started.resolve(); return first.promise })
+        const adding = store.actions.addFiles([newFile('one.job')], 'p')
+        await started.promise
+        if (mode === 'replacement') row = { ...row, storageRevision: 'newer' }
+        if (mode === 'before') store.actions.updateCount(7, 0)
+        $fetch.mockReturnValueOnce(second.promise)
+        const newer = open('p')
+        if (mode === 'first' || mode === 'return') {
+            first.resolve(response)
+            await adding
+            if (mode === 'return') { owner.user = { id: 'B' }; owner.user = { id: 'A' } }
+        }
+        second.resolve(response)
+        await newer
+        if (mode === 'edit') store.actions.updateCount(7, 0)
+        first.resolve(response)
+        await adding
+        const expected = { edit: 7, before: 7, replacement: 1, return: 1 }[mode] ?? 3
+        expect(store.getters.projectFiles[0].count).toBe(expected)
+        store.actions.updateCount(9, 0)
+        await open('p')
+        expect(store.getters.projectFiles[0].count).toBe(9)
+    })
+})
+
+it('identifie le corps de la soumission locale dès la réponse, indépendamment du bouton Nest', async () => {
+    await setup(() => {
+        vi.doMock('~/composables/localFilesStore', () => ({ listLocalFiles: async () => [file('one')] }))
+        vi.doMock('~/composables/localImport', () => ({ localRecordToUiFile: r => r }))
+    })
+    const account = reactive({ user: { id: 'A' } })
+    vi.stubGlobal('authStore', { getters: account })
+    $fetch.mockResolvedValueOnce({ slug: 'p', local: true })
+    await open('p')
+    store.actions.updateCount(3, 0)
+    $fetch.mockResolvedValueOnce({ slug: 'a' })
+    await store.actions.nest('p')
+
+    // B est parti avec 4. Une modification intervient avant sa réponse.
+    store.actions.updateCount(4, 0)
+    let release
+    const refreshing = new Promise(resolve => {
+        globalStore.actions.getProjects.mockImplementationOnce(() => new Promise(done => {
+            release = done
+            resolve()
+        }))
+    })
+    $fetch.mockResolvedValueOnce({ slug: 'b' })
+    const pending = store.actions.nest('p')
+    store.actions.updateCount(5, 0)
+    await refreshing
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: false })
+    store.actions.updateCount(3, 0)
+    expect(store.getters.isNewParams).toBe(false)
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: false })
+    store.actions.updateCount(4, 0)
+    expect(store.getters.isNewParams).toBe(true)
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: true })
+    release()
+    await pending
+    expect(store.getters.isNewParams).toBe(false)
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: true })
+
+    $fetch.mockResolvedValueOnce({ slug: 'trial' })
+    expect(await store.actions.nest('p', { width: 900, height: 900 })).toBe('trial')
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: true })
+    const rotationCount = store.getters.params.rotationCount
+    store.actions.updateParams({ rotationCount: 8 })
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: false })
+    store.actions.updateParams({ rotationCount })
+    expect(store.getters.localSubmission).toEqual({ slug: 'b', matches: true })
+    account.user = { id: 'B' }
+    expect(store.getters.localSubmission).toBeNull()
+    account.user = { id: 'A' }
+    await open('other')
+    expect(store.getters.localSubmission).toBeNull()
 })

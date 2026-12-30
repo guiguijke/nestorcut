@@ -228,6 +228,19 @@ export function fmtArea(mm2, unit, locale, scaleMm2) {
     return `${nf(0).format(v)} mm²`
 }
 
+/** Surface seule du pré-vol. Garder trois chiffres utiles pour les petites
+ * pièces et éviter une seconde mesure en pieds carrés arrondie à zéro. */
+export function fmtPreflightArea(mm2, unit, locale) {
+    const area = Number(mm2)
+    if (!Number.isFinite(area) || area <= 0) return ''
+    const inches = unit === 'inch'
+    const value = inches ? area / SQMM_PER_SQIN : area
+    if (value >= (inches ? SQIN_PER_SQFT : 100)) return fmtArea(area, unit, locale)
+    const format = new Intl.NumberFormat(intlTag(locale), { maximumSignificantDigits: 3 })
+    const number = value < 0.001 ? `< ${format.format(0.001)}` : format.format(value)
+    return `${number} ${inches ? 'in²' : 'mm²'}`
+}
+
 /**
  * Converts a raw input string ('48', '0.004', '12,5') between units,
  * keeping it a string suitable for an <input>. Non-numeric input is

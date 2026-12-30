@@ -114,6 +114,7 @@ export function jobCoversPlacedFiles(job, fileNamesBySlug, placedSlugs) {
  */
 export function buildNestedJobs(job, {
     sheets,
+    sheetSizes,
     ringsByFileSlug,
     fileNamesBySlug,
     startsByFileSlug = null,
@@ -195,7 +196,7 @@ export function buildNestedJobs(job, {
         ? applyChosenStarts(job, { startsByFileSlug, fileNamesBySlug, ringsByFileSlug })
         : job
 
-    return nestedJobsPerSheet(withStarts, { sheets: j2Sheets, rings, maskPaths })
+    return nestedJobsPerSheet(withStarts, { sheets: j2Sheets, sheetSizes, rings, maskPaths })
         .map((file) => ({
             ...file,
             fileName: `${baseName}_tole${file.sheet}.job`,
@@ -241,7 +242,7 @@ function buildNestedSheetFromSources(items, sheetIndex, { options, sourceOf, job
         fileNamesBySlug[fileSlug] = name
     }
     const ids = [...sourceIds].sort((a, b) => a - b)
-    const sheetOptions = { ...options, sheets: [items], fileNamesBySlug }
+    const sheetOptions = { ...options, sheets: [items], sheetSizes: [options.sheetSizes?.[sheetIndex]], fileNamesBySlug }
     if (ids.length === 1) {
         return buildNestedJobs(sourceOf(ids[0]), {
             ...sheetOptions,

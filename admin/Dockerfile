@@ -4,7 +4,7 @@
 # admin sources and the common metrics module. The built image is published as
 # ghcr.io/guiguijke/nest2d-admin:latest by the CI workflow.
 
-ARG NODE_VERSION=24.11.0
+ARG NODE_VERSION=24.24.0
 
 FROM node:${NODE_VERSION}-slim AS base
 

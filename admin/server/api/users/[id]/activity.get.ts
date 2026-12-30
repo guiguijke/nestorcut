@@ -34,11 +34,12 @@ export default defineEventHandler(async (event) => {
         charge: 1,
     }
 
+    const visibleJobs = { ownerId: id, status: { $ne: 'reserving_local' } }
     // Last 30 jobs, tagged with the system name.
     const jobs = (
         await db
             .collection(COL.nestingJobs)
-            .find({ ownerId: id }, { projection: proj })
+            .find(visibleJobs, { projection: proj })
             .sort({ finishedAt: -1, createdAt: -1 })
             .limit(30)
             .toArray()
@@ -48,7 +49,7 @@ export default defineEventHandler(async (event) => {
     const classicTotals = await db
         .collection(COL.nestingJobs)
         .aggregate([
-            { $match: { ownerId: id } },
+            { $match: visibleJobs },
             {
                 $group: {
                     _id: null,

@@ -3,7 +3,7 @@
     "private": true,
     "type": "module",
     "engines": {
-        "node": "^24.11.0"
+        "node": "^24.15.0"
     },
     "scripts": {
         "build": "nuxt build",
@@ -18,7 +18,7 @@
         "bcryptjs": "^3.0.3",
         "dxf-viewer": "^1.0.46",
         "fflate": "^0.8.3",
-        "mongodb": "6.8",
+        "mongodb": "7.10.1",
         "nuxt": "^4.6.4",
         "standard-slugify": "^4.0.0",
         "three": "^0.182.0",
@@ -37,9 +37,10 @@
         "prettier": "3.5.3",
         "sass": "^1.83.0",
         "sass-loader": "^16.0.2",
+        "semver": "7.8.5",
         "typescript": "^5.7.2",
-        "vitest": "^3.2.4"
+        "vitest": "4.1.12"
     },
     "license": "PolyForm-Noncommercial-1.0.0",
-    "version": "0.9.47"
+    "version": "0.9.50"
 }
