@@ -347,6 +347,7 @@ import { cancelJob, finishJob, hasActiveJob, localPhaseFor, progressFor } from "
 import { useLocalLiveControls, useLocalLiveStage } from '~/composables/useLocalLiveStage'
 import { currentOrderOwner, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useFormatTrials } from '~/composables/useFormatTrials'
+import { saveProjectFile } from '~/composables/projectFileClient'
 import { useLocalMode } from "~/composables/useLocalMode";
 import { itemGeometryParams } from "~/composables/localGeomError";
 import { pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
@@ -1267,7 +1268,6 @@ const saveToFile = async () => {
     savingProjectFile.value = true;
     projectFileError.value = '';
     try {
-        const { saveProjectFile } = await import('~/composables/projectFileClient');
         await saveProjectFile({
             slug: unref(pageSlug),
             title: unref(pageTitle),

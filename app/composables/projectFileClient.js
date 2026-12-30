@@ -12,7 +12,8 @@
  * Imports dynamiques relatifs, comme projects.js : IndexedDB et fflate ne se
  * chargent qu'au clic, jamais au rendu serveur.
  */
-import { withRestoreContext } from './restoreContext'
+import { effectScope } from 'vue'
+import { beginRestoreContext, withRestoreContext } from './restoreContext'
 import { API_ROUTES } from './apiRoutes'
 
 /** Clé i18n d'un refus à l'ouverture, selon le code de ProjectFileError (sinon échec générique). */
@@ -48,9 +49,25 @@ function download(bytes, filename) {
  * @param {string} args.appVersion
  * @param {{ params: object, paramsUnit: string, files: {slug: string, count: number, rotation: (string|null), ratio?: number}[] }} args.settings
  *        filesStore.actions.projectFileSettings()
- * @returns {Promise<{ filename: string, bytes: number }>}
+ * @returns {Promise<{ filename: string, bytes: number } | null>} null si la session a changé.
  */
-export async function saveProjectFile({ slug, title, unit, appVersion, settings }) {
+export async function saveProjectFile(args) {
+    // Le clic précède tout import asynchrone. La surveillance doit survivre
+    // au démontage du projet pour voir la déconnexion depuis le profil.
+    const scope = effectScope(true)
+    try {
+        const { owner, isCurrent } = scope.run(() => beginRestoreContext(() => !authStore.getters.logoutPending))
+        if (!owner || !isCurrent()) return null
+        const { bytes, filename } = await buildProjectFile(args)
+        if (!isCurrent()) return null
+        download(bytes, filename)
+        return { filename, bytes: bytes.byteLength }
+    } finally {
+        scope.stop()
+    }
+}
+
+async function buildProjectFile({ slug, title, unit, appVersion, settings }) {
     const { getLocalFile } = await import('./localFilesStore')
     const { listProjectSheets } = await import('./localSheetsStore')
     const { writeProjectFile, readProjectFile, materializeProject, projectFileName, ProjectFileError } = await import('../utils/projectFile')
@@ -84,9 +101,7 @@ export async function saveProjectFile({ slug, title, unit, appVersion, settings 
         makeSheetRecord,
         snapshotVersion: 0,
     })
-    const filename = projectFileName(title)
-    download(bytes, filename)
-    return { filename, bytes: bytes.byteLength }
+    return { bytes, filename: projectFileName(title) }
 }
 
 /**
