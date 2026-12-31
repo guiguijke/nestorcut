@@ -104,6 +104,25 @@ describe('inferLiveFormats : zone interdite', () => {
         const r = inferLiveFormats({ bins, items: [[1, 0, 0, 100, 480], [1, 0, 0, 800, 480]], parts })
         expect(r.binFormats).toEqual([1])
     })
+    it('conserve l’encoche et la tolérance de 0,1 mm avec huit ou neuf arêtes', () => {
+        const zone = [[20, 20], [80, 20], [80, 80], [60, 80], [60, 40], [40, 40], [40, 80], [20, 80], [20, 20]]
+        // Même zone, première arête subdivisée pour emprunter le chemin indexé.
+        const divided = [zone[0], [50, 20], ...zone.slice(1)]
+        for (const ring of [zone, divided]) {
+            const formats = [
+                bin('plain', rectRing(100, 100), null, 4),
+                bin('zoned', rectRing(100, 100), [ring], 4),
+            ]
+            const items = [
+                [1, 0, 0, 45, 50], // dans l’encoche
+                [1, 1, 0, 39.91, 50], // intrusion de 0,09 mm
+                [1, 2, 0, 39.89, 50], // intrusion de 0,11 mm
+                [1, 3, 0, 45, 30], // en pleine zone
+            ]
+            const r = inferLiveFormats({ bins: formats, items, parts: [square(1, 5)] })
+            expect(r.binFormats).toEqual([1, 1, 0, 0])
+        }
+    })
 })
 
 describe('inferLiveFormats : rectangle et tôle importée', () => {

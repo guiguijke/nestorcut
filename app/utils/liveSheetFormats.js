@@ -74,11 +74,13 @@ function areaAbs(ring) {
     return Math.abs(a) / 2
 }
 
-/** Anneau indexé par tranches de y : le lancer de rayon ne voit que les
- *  arêtes de la tranche du point. */
+/** Les petites zones ont souvent huit arêtes. Les parcourir directement
+ *  évite de construire 64 tableaux par zone. Les grands anneaux restent
+ *  indexés par tranches de y pour le lancer de rayon. */
 function indexRing(raw) {
     const pts = decimate(closed(raw))
     const bb = bboxOf(pts)
+    if (pts.length - 1 <= 8) return { pts, bb, h: 0, buckets: null }
     const h = (bb[3] - bb[1]) / BUCKETS || 1
     const buckets = Array.from({ length: BUCKETS }, () => [])
     for (let i = 0; i + 1 < pts.length; i++) {
@@ -93,10 +95,12 @@ function indexRing(raw) {
 function inRing(r, x, y) {
     const bb = r.bb
     if (y < bb[1] || y > bb[3] || x < bb[0] || x > bb[2]) return false
-    const b = Math.max(0, Math.min(BUCKETS - 1, Math.floor((y - bb[1]) / r.h)))
+    const edges = r.buckets?.[Math.max(0, Math.min(BUCKETS - 1, Math.floor((y - bb[1]) / r.h)))]
     const pts = r.pts
+    const count = edges ? edges.length : pts.length - 1
     let inside = false
-    for (const i of r.buckets[b]) {
+    for (let k = 0; k < count; k++) {
+        const i = edges ? edges[k] : k
         const xi = pts[i][0]; const yi = pts[i][1]
         const xj = pts[i + 1][0]; const yj = pts[i + 1][1]
         if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside

@@ -421,6 +421,7 @@ export default {
     'projectFile.opening': "Ouverture…",
     'projectFile.openHint': "Un fichier .nestorcut s'ouvre en nouveau projet « Cet appareil ».",
     'projectFile.error.save': "Le projet n'a pas pu être enregistré. Rechargez la page et réessayez.",
+    'projectFile.error.missingSheet': "Projet non enregistré. Le contour de la tôle à la ligne {n} est introuvable. Retirez cette tôle de la liste, réimportez-la si nécessaire, puis enregistrez à nouveau.",
     'projectFile.error.open': "Ce fichier n'a pas pu être ouvert.",
     'projectFile.error.notProject': "Ce fichier n'est pas un projet NestorCut (.nestorcut).",
     'projectFile.error.tooNew': "Ce fichier vient d'une version plus récente de NestorCut. Rechargez la page, puis réessayez.",

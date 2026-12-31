@@ -400,6 +400,7 @@ export default {
     "projectFile.opening": "Wird geöffnet…",
     "projectFile.openHint": "Eine .nestorcut-Datei öffnet sich als neues Projekt „Dieses Gerät“.",
     "projectFile.error.save": "Das Projekt konnte nicht gespeichert werden. Laden Sie die Seite neu und versuchen Sie es erneut.",
+    "projectFile.error.missingSheet": "Projekt nicht gespeichert. Die Blechkontur in Zeile {n} fehlt. Entfernen Sie das Blech aus der Liste und importieren Sie es bei Bedarf erneut. Speichern Sie dann das Projekt noch einmal.",
     "projectFile.error.open": "Diese Datei konnte nicht geöffnet werden.",
     "projectFile.error.notProject": "Diese Datei ist kein NestorCut-Projekt (.nestorcut).",
     "projectFile.error.tooNew": "Diese Datei stammt aus einer neueren Version von NestorCut. Laden Sie die Seite neu und versuchen Sie es dann erneut.",

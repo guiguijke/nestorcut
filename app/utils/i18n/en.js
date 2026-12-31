@@ -429,6 +429,7 @@ export default {
     'projectFile.opening': "Opening…",
     'projectFile.openHint': "A .nestorcut file opens as a new \"This device\" project.",
     'projectFile.error.save': "The project could not be saved. Reload the page and try again.",
+    'projectFile.error.missingSheet': "Project not saved. The sheet outline in row {n} is missing. Remove this sheet from the list, import it again if needed, then save the project again.",
     'projectFile.error.open': "This file could not be opened.",
     'projectFile.error.notProject': "This file is not a NestorCut project (.nestorcut).",
     'projectFile.error.tooNew': "This file comes from a newer version of NestorCut. Reload the page, then try again.",

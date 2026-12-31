@@ -248,15 +248,19 @@ export async function writeProjectFile({
     }
 
     // Réglages : la tôle importée est citée par son identifiant du fichier.
-    // Une tôle introuvable dans ce navigateur ne peut pas voyager : la ligne
-    // garde ses cotes, sans forme (le calcul l'aurait refusée de toute façon).
+    // Les seules cotes ne remplacent ni le contour ni ses zones interdites.
+    // Une autre fenêtre peut avoir retiré la tôle depuis sa sélection.
     const savedParams = plainJson(params ?? {})
     if (Array.isArray(savedParams.sheets)) {
-        savedParams.sheets = savedParams.sheets.map((sheet) => {
+        savedParams.sheets = savedParams.sheets.map((sheet, index) => {
             if (!sheet || sheet.shapeId == null) return sheet
-            const { shapeId, ...rest } = sheet
-            const id = sheetIdBySlug.get(String(shapeId))
-            return id ? { ...rest, shapeId: id } : rest
+            const id = sheetIdBySlug.get(String(sheet.shapeId))
+            if (!id) {
+                const error = new ProjectFileError('invalid', 'sheet_shape_missing')
+                error.sheetIndex = index
+                throw error
+            }
+            return { ...sheet, shapeId: id }
         })
     }
     delete savedParams.demoWalks

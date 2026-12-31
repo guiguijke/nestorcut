@@ -23,7 +23,7 @@
                 @click="saveToFile"
             />
         </header>
-        <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error">{{ projectFileError }}</p>
+        <p v-if="projectFileError" class="content__error content__error--file" data-testid="project-file-error" role="alert">{{ projectFileError }}</p>
         <p v-if="privacyStatus" id="project-privacy-status" class="content__privacy">{{ privacyStatus }}</p>
         <div v-if="serverArchive && filesGetters.projectSlug === apiPath" class="content__notice" data-testid="project-readonly">
             <ArchiveCopy v-if="!isDemo" :key="pageSlug" :slug="pageSlug" :title="pageTitle" :files="projectFiles" />
@@ -348,6 +348,7 @@ import { useLocalLiveControls, useLocalLiveStage } from '~/composables/useLocalL
 import { currentOrderOwner, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { useFormatTrials } from '~/composables/useFormatTrials'
 import { saveProjectFile } from '~/composables/projectFileClient'
+import { useProjectSaveFeedback } from '~/composables/useProjectSaveFeedback'
 import { useLocalMode } from "~/composables/useLocalMode";
 import { itemGeometryParams } from "~/composables/localGeomError";
 import { pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
@@ -1261,23 +1262,28 @@ const canSaveProjectFile = computed(() =>
     isLocalProject.value && !isDemo.value && unref(projectFilesCount) > 0
 );
 const savingProjectFile = ref(false);
-const projectFileError = ref('');
-watch(pageSlug, () => { projectFileError.value = ''; });
+const { projectFileError, beginSave } = useProjectSaveFeedback({
+    context: [pageSlug, currentOrderOwner, () => filesGetters.projectSlug],
+    sheets: () => params.value.sheets,
+    t,
+});
 const saveToFile = async () => {
     if (savingProjectFile.value) return;
     savingProjectFile.value = true;
-    projectFileError.value = '';
+    const attempt = beginSave();
+    let settings;
     try {
+        settings = actions.projectFileSettings();
         await saveProjectFile({
             slug: unref(pageSlug),
             title: unref(pageTitle),
             unit: unref(unit),
             appVersion: config.public.appVersion,
-            settings: actions.projectFileSettings(),
+            settings,
         });
     } catch (err) {
         console.error('Project file save failed:', err);
-        projectFileError.value = t('projectFile.error.save');
+        attempt.fail(err, settings);
     } finally {
         savingProjectFile.value = false;
     }

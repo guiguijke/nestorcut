@@ -78,8 +78,7 @@ async function restoreArchive({ slug, title, settings, appVersion, seedProjectSn
         && files.size === settings.files.length && files.size === archive.files.length)
     const sheets = await listProjectSheets(slug)
     requireArchive(isCurrent())
-    // writeProjectFile sait rabattre une forme manquante sur ses dimensions.
-    // Ici l'absence de la forme ou des zones interdites interdit toute copie.
+    // Même exigence que writeProjectFile, vérifiée ici avant de lire les dessins.
     for (const sheet of settings.params.sheets) {
         if (sheet.shapeId != null) requireArchive(sheets.some(record => record.slug === sheet.shapeId))
     }

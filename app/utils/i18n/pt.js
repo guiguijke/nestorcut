@@ -394,6 +394,7 @@ export default {
     "projectFile.opening": "Abrindo…",
     "projectFile.openHint": "Um arquivo .nestorcut abre como um novo projeto \"Este dispositivo\".",
     "projectFile.error.save": "Não foi possível salvar o projeto. Recarregue a página e tente de novo.",
+    "projectFile.error.missingSheet": "O projeto não foi salvo. Falta o contorno da chapa na linha {n}. Remova a chapa da lista, importe-a novamente se necessário e salve o projeto de novo.",
     "projectFile.error.open": "Não foi possível abrir este arquivo.",
     "projectFile.error.notProject": "Este arquivo não é um projeto NestorCut (.nestorcut).",
     "projectFile.error.tooNew": "Este arquivo vem de uma versão mais recente do NestorCut. Recarregue a página e tente de novo.",

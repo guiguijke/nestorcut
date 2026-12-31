@@ -397,6 +397,7 @@ export default {
     "projectFile.opening": "Apertura…",
     "projectFile.openHint": "Un file .nestorcut si apre come nuovo progetto «Questo dispositivo».",
     "projectFile.error.save": "Impossibile salvare il progetto. Ricarica la pagina e riprova.",
+    "projectFile.error.missingSheet": "Progetto non salvato. Manca il contorno della lamiera alla riga {n}. Rimuovi la lamiera dall’elenco, importala di nuovo se necessario e salva di nuovo il progetto.",
     "projectFile.error.open": "Impossibile aprire questo file.",
     "projectFile.error.notProject": "Questo file non è un progetto NestorCut (.nestorcut).",
     "projectFile.error.tooNew": "Questo file proviene da una versione più recente di NestorCut. Ricarica la pagina, poi riprova.",

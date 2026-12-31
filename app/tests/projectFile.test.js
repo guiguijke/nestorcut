@@ -245,6 +245,30 @@ describe('fichier de projet .nestorcut : calques', () => {
         return input
     }
 
+    it.each([1, 2])('v%i refuse la perte du contour et de ses zones puis accepte la réimportation', async (version) => {
+        const input = version === 1 ? sampleProject().input : classified()
+        const [first, missing, rectangle] = input.params.sheets
+        // Une autre fenêtre a supprimé la seconde tôle. La première est toujours là.
+        const remaining = [input.sheets[0]]
+        const err = await expectCode(writeProjectFile({ ...input, sheets: remaining }), 'invalid')
+        expect(err).toMatchObject({ detail: 'sheet_shape_missing', sheetIndex: 1 })
+        expect(missing.shapeId).toBe('sheet-b')
+
+        const replacement = defectSheet('sheet-reimported')
+        input.params.sheets[1] = { ...missing, shapeId: replacement.slug }
+        input.sheets = [...remaining, replacement]
+        const restored = await readProjectFile(await writeProjectFile(input))
+        expect(restored.version).toBe(version)
+        const { sheetRecords, snapshot } = materializeProject(restored, deps())
+        expect(snapshot.params.sheets).toEqual([
+            { ...first, shapeId: sheetRecords[0].slug },
+            { ...missing, shapeId: sheetRecords[1].slug },
+            rectangle,
+        ])
+        expect(sheetRecords[1].geometryKey).toBe(replacement.geometryKey)
+        expect(sheetRecords[1].drawn).toEqual(replacement.drawn)
+    })
+
     it('préserve les calques, la copie avant échelle et les réglages, en recalculant les groupes', async () => {
         const input = classified()
         const file = await writeProjectFile(input)
@@ -419,12 +443,20 @@ describe('fichier de projet .nestorcut : aller-retour', () => {
         expect(Object.keys(files).every((p) => /^(manifest\.(json|sha256)|pieces\/p\d+\.(json|dxf|orig\.dxf|job)|toles\/s\d+\.json)$/.test(p))).toBe(true)
     })
 
-    it("une tôle introuvable ne voyage pas : la ligne garde ses cotes, sans forme", async () => {
+    it('accepte le retrait explicite de la tôle absente et conserve les vrais rectangles', async () => {
         const { input } = sampleProject()
-        const file = await writeProjectFile({ ...input, sheets: [input.sheets[1]] })
-        const read = await readProjectFile(file)
-        expect(read.params.sheets[0]).toEqual({ width: '1000', height: '1000', count: '2' })
-        expect(read.params.sheets[1].shapeId).toBe('s1')
+        input.sheets = [input.sheets[1]]
+        await expect(writeProjectFile(input)).rejects.toMatchObject({ detail: 'sheet_shape_missing', sheetIndex: 0 })
+        input.params.sheets.shift()
+        const read = await readProjectFile(await writeProjectFile(input))
+        expect(read.params.sheets[0].shapeId).toBe('s1')
+        expect(read.params.sheets[1]).toEqual({ width: '1250', height: '2500', count: '3' })
+
+        input.params.sheets.shift()
+        input.sheets = []
+        const rectangular = await readProjectFile(await writeProjectFile(input))
+        expect(rectangular.sheets).toEqual([])
+        expect(rectangular.params.sheets).toEqual([{ width: '1250', height: '2500', count: '3' }])
     })
 })
 
