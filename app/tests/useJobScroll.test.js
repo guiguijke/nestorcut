@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, ref, watch } from 'vue'
-import { useJobScroll } from '~/composables/useJobScroll'
+import { createRenderer, effectScope, h, KeepAlive, nextTick, ref, watch } from 'vue'
+import { useJobScroll, useProjectScroll } from '~/composables/useJobScroll'
+import { serverJobState } from '~/utils/liveJob'
 
 // Exécute le vrai composable sur le vrai registre local (seul le runner est
 // remplacé, comme dans localSolverRegistry.test.js) : ce sont les transitions
@@ -86,7 +87,7 @@ describe('useJobScroll, sur le vrai registre local', () => {
 
     // Monte comme la page : le bandeau n'existe qu'une fois rendu, donc après
     // les watchers de la transition (`v-if`, d'où le watch post-flush).
-    function mount(page, { projectSlug = ref('p1'), serverSlug = ref(null), serverJob = ref(null), onFailed, seen = new Set(), panel = false, staleBanner = false, refusals = ref(0), refusalText = ref(''), importPosted = ref(null) } = {}) {
+    function mount(page, { active = ref(true), projectSlug = ref('p1'), serverSlug = ref(null), serverJob = ref(null), onFailed, seen = new Set(), panel = false, staleBanner = false, refusals = ref(0), refusalText = ref(''), importPosted = ref(null) } = {}) {
         const scope = effectScope()
         const failureEl = ref(null)
         const refusalEl = ref(null)
@@ -94,6 +95,7 @@ describe('useJobScroll, sur le vrai registre local', () => {
         let scroll
         scope.run(() => {
             scroll = useJobScroll({
+                active: () => active.value,
                 projectSlug: () => projectSlug.value,
                 progress: () => registry.progressFor(projectSlug.value),
                 serverSlug: () => serverSlug.value,
@@ -122,8 +124,140 @@ describe('useJobScroll, sur le vrai registre local', () => {
             // Le bandeau d'import n'existe que tant qu'un refus est posé (v-if).
             watch(importPosted, (posted) => { importEl.value = posted ? page.importMsg : null }, { flush: 'post', immediate: true })
         })
-        return { scope, projectSlug, serverSlug, serverJob, seen, scroll, refusals, refusalText, importPosted }
+        return { scope, active, projectSlug, serverSlug, serverJob, seen, scroll, refusals, refusalText, importPosted }
     }
+
+    describe('onglets conservés par KeepAlive', () => {
+        const row = (status, slug = 'a') => serverJobState([
+            { slug, projectSlug: 'p1', status, isInProgress: status === 'pending' },
+        ], 'p1')
+
+        function cachedEditor(active, setup) {
+            const Editor = { setup }
+            const app = createRenderer({
+                createElement: () => ({}), createComment: () => ({}),
+                insert(node, parent) { node.parent = parent },
+                remove(node) { node.parent = null },
+                parentNode: node => node.parent, nextSibling: () => null,
+            }).createApp(() => h(KeepAlive, null, { default: () => active.value ? h(Editor) : null }))
+            app.mount({})
+            return app
+        }
+
+        it('un nouveau projet commence en haut puis restaure sa position, même nulle', async () => {
+            const panel = { active: ref(true), scroll: 0 }
+            const target = { scrollY: 820, scrollTo({ top }) { this.scrollY = top } }
+            const app = cachedEditor(panel.active, () => {
+                useProjectScroll(panel, target)
+                return () => h('section')
+            })
+            try {
+                expect(target.scrollY).toBe(0)
+                for (const y of [343, 0]) {
+                    panel.scroll = y
+                    panel.active.value = false
+                    await nextTick()
+                    target.scrollY = 680
+                    panel.active.value = true
+                    await nextTick()
+                    expect(target.scrollY).toBe(y)
+                }
+            } finally { app.unmount() }
+        })
+
+        it('échec masqué puis écho SSE au retour : aucun saut et Nest réarmé, y compris au réessai', async () => {
+            const page = fakePage({ y: 0 })
+            const active = ref(true)
+            const onFailed = vi.fn()
+            let editor
+            const setup = vi.fn(() => {
+                editor = mount(page, { active, onFailed })
+                return () => h('section')
+            })
+            const app = cachedEditor(active, setup)
+            try {
+                editor.scroll.expectJob()
+                start('a')
+                await flush()
+                active.value = false
+                await frame('a')
+                await fail('a')
+                expect(onFailed).toHaveBeenCalledWith('a')
+                active.value = true
+                await flush()
+                editor.serverJob.value = row('failed')
+                await flush()
+                expect(setup).toHaveBeenCalledOnce()
+                expect(names(page)).toEqual([])
+                editor.scroll.expectJob()
+                editor.serverJob.value = row('failed', 'retry')
+                await flush()
+                expect(names(page)).toEqual(['banner'])
+                expect(onFailed).toHaveBeenCalledWith('retry')
+            } finally { app.unmount() }
+        })
+
+        it('un calcul local encore en cours au retour annonce son échec, même après un geste dans B', async () => {
+            const page = fakePage({ y: 2200 })
+            const { active } = mount(page)
+            start('a')
+            await flush()
+            active.value = false
+            await flush()
+            page.wheel(200)
+            active.value = true
+            await flush()
+            await fail('a')
+            expect(names(page)).toEqual(['banner'])
+        })
+
+        it.each([false, true])('le flux SSE doit reconfirmer le calcul après le retour (confirmation %s)', async (confirmed) => {
+            const page = fakePage({ y: 0 })
+            const { active, serverJob } = mount(page)
+            serverJob.value = row('pending')
+            await flush()
+            active.value = false
+            await flush()
+            active.value = true
+            await flush()
+            if (confirmed) {
+                serverJob.value = row('pending')
+                await flush()
+            }
+            serverJob.value = row('failed')
+            await flush()
+            expect(names(page)).toEqual(confirmed ? ['banner'] : [])
+        })
+
+        it('ignore les cibles détachées même si le panneau est encore actif', async () => {
+            const page = fakePage({ y: 0 })
+            page.section.isConnected = page.banner.isConnected = false
+            const { serverSlug, serverJob } = mount(page)
+            serverSlug.value = 'a'
+            serverJob.value = row('pending')
+            await flush()
+            serverJob.value = row('failed')
+            await flush()
+            expect(names(page)).toEqual([])
+        })
+
+        it('un refus de dépôt ou de soumission dans A laisse défiler B normalement', async () => {
+            const page = fakePage({ y: 2000 })
+            const a = mount(page)
+            mount(page, { projectSlug: ref('p2') })
+            a.scroll.expectImport()
+            a.scroll.expectJob()
+            a.active.value = false
+            a.importPosted.value = { key: 'jobImport.drawingRefused' }
+            a.refusalText.value = 'Refused'
+            a.refusals.value++
+            start('b', 'p2')
+            await frame('b')
+            expect(names(page)).toEqual(['section'])
+            expect(a.importPosted.value.key).toBe('jobImport.drawingRefused')
+            expect(a.refusalText.value).toBe('Refused')
+        })
+    })
 
     describe('vue live', () => {
         it('défile une fois à la première frame, pas au lancement ni aux frames suivantes', async () => {

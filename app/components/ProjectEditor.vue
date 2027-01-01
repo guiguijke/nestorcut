@@ -356,7 +356,7 @@ import { itemGeometryParams } from "~/composables/localGeomError";
 import { pickAwaitingLocal, pickFinishedServerJob, pickLiveJob, pickRunningJob, serverJobState, liveJobDone, isPartialBppFrame } from "~/utils/liveJob";
 import { altDensityPctOf } from "~/utils/resultQuality";
 import { jobErrorBannerText } from "~/utils/failureReason";
-import { useJobScroll } from "~/composables/useJobScroll";
+import { useJobScroll, useProjectScroll } from "~/composables/useJobScroll";
 import {
     DEMO_NESTING_LIMIT,
     DEMO_PROJECT_SLUG,
@@ -372,11 +372,7 @@ import { PRIVACY_CHIP_KEY, PRIVACY_STATUS_KEY, projectPrivacyMode } from "~/util
 import { usePanel, withPanelWrite } from '~/utils/projectWorkspace'
 
 const panel = usePanel()
-onActivated(() => {
-    requestAnimationFrame(() => {
-        if (panel.active.value && panel.scroll) window.scrollTo({ top: panel.scroll, behavior: 'instant' })
-    })
-})
+useProjectScroll(panel, import.meta.client ? window : null)
 const filesStore = panel.files
 const layers = filesStore.layers
 const { t, tp, fmtPercent, fmtNumber, locale } = useLocale()
@@ -470,6 +466,7 @@ const jobScroll = useJobScroll({
     importPosted: () => (filesStore.getters.localImportError ? filesStore.getters.localImportErrorParams : null),
     importEl: importErrorEl,
     target: import.meta.client ? window : null,
+    active: () => panel.active.value,
     // Le job échoué n'a rien produit et le message propose de réessayer : Nest
     // redevient actif avec les MÊMES réglages (comme après une annulation, AA2).
     onFailed: () => resetLastParams(),
@@ -1248,8 +1245,9 @@ const capacityPanel = computed(() => {
 // C04 : le panneau est ancré sous le bouton Nest — sur un petit viewport il
 // peut quand même naître hors écran : on l'amène à l'écran une fois.
 watch(capacityPanel, (v) => {
-    if (!v) return;
+    if (!v || !panel.active.value) return;
     requestAnimationFrame(() => {
+        if (!panel.active.value || !capacityPanelEl.value?.isConnected) return;
         capacityPanelEl.value?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     });
 });

@@ -38,7 +38,7 @@
  * La page ne fournit que ses refs : tout le reste est ici pour que les tests
  * exécutent le vrai code (app/tests/useJobScroll.test.js).
  */
-import { nextTick, onScopeDispose, watch } from 'vue'
+import { nextTick, onActivated, watch } from 'vue'
 import { isActiveLocalPhase } from '../utils/liveJob'
 import {
     createLiveScrollGate,
@@ -48,6 +48,16 @@ import {
     scrolledJobSlugs,
     watchUserScroll,
 } from '../utils/liveScroll'
+
+// KeepAlive appelle ce hook une fois le panneau remis dans le document,
+// y compris à la première ouverture. Zéro est une position à restaurer.
+export function useProjectScroll(panel, target) {
+    onActivated(() => {
+        if (panel.active.value && target && target.scrollY !== panel.scroll) {
+            target.scrollTo({ top: panel.scroll, behavior: 'instant' })
+        }
+    })
+}
 
 /**
  * @param projectSlug () => projet affiché (la page est réutilisée d'un projet à l'autre)
@@ -63,38 +73,56 @@ import {
  *                   objet neuf à chaque refus), ou une valeur vide quand il n'y en a pas
  * @param importEl   ref du message de refus d'import (null tant qu'il n'est pas rendu)
  * @param target     window côté navigateur, null au rendu serveur (ne fait rien)
+ * @param active     () => cet éditeur est celui affiché dans la fenêtre
  * @param onFailed   (slug) => job en échec vu par cette page, transition ou retour
  *                   dessus, défilement ou non
  * @param seen       slugs déjà amenés à l'écran (survit au démontage de la page)
  * @returns {{ expectJob: () => void, expectImport: () => void }}
  */
-export function useJobScroll({ projectSlug = () => null, progress, serverSlug, serverJob = () => null, liveEl, failureEl, refusal = () => 0, refusalEl = null, importPosted = () => null, importEl = null, target, onFailed, seen = scrolledJobSlugs }) {
+export function useJobScroll({ projectSlug = () => null, progress, serverSlug, serverJob = () => null, liveEl, failureEl, refusal = () => 0, refusalEl = null, importPosted = () => null, importEl = null, target, active = () => true, onFailed, seen = scrolledJobSlugs }) {
     if (!target) return { expectJob() {}, expectImport() {} }
-    const gesture = watchUserScroll(target)
-    onScopeDispose(() => gesture.stop())
     const gate = createLiveScrollGate(seen)
     const behavior = () => (target.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
     let liveDepartedSlug = null
+    let expected = null
+    let refusalExpectedFor = null
+    let importExpectedFor = null
+    // KeepAlive conserve les calculs et leurs erreurs. Seule la vue affichée
+    // écoute la fenêtre. Un aller-retour invalide aussi les nextTick en attente.
+    let gesture = null
+    watch(active, (visible, _, cleanup) => {
+        if (!visible) return
+        gesture = watchUserScroll(target)
+        cleanup(() => {
+            gesture.stop()
+            gesture = null
+            liveDepartedSlug = expected = refusalExpectedFor = importExpectedFor = null
+        })
+    }, { immediate: true, flush: 'sync' })
+    const visible = (view, el) => view && view === gesture && el && el.isConnected !== false
 
     watch(
         () => liveScrollSlug({ serverSlug: serverSlug(), job: progress() }),
         async (slug) => {
             if (!gate.claim(slug)) return
+            const view = gesture
             await nextTick()
+            if (!visible(view, liveEl.value)) return
             gesture.reset()
             liveDepartedSlug = slug
-            liveEl.value?.scrollIntoView({ behavior: behavior(), block: 'start' })
+            liveEl.value.scrollIntoView({ behavior: behavior(), block: 'start' })
         },
     )
 
     const bringFailureIntoView = async (slug) => {
+        const view = gesture
         await nextTick()
         const el = failureEl.value
-        if (!el) return
+        if (!visible(view, el)) return
         const userMoved = gesture.moved()
         const needed = failureScrollNeeded({
             banner: el.getBoundingClientRect(),
-            section: liveEl.value?.getBoundingClientRect(),
+            section: visible(view, liveEl.value) ? liveEl.value.getBoundingClientRect() : null,
             viewportHeight: target.innerHeight,
             heading: liveDepartedSlug === slug && !userMoved,
             userMoved,
@@ -103,32 +131,30 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
     }
 
     // Projet du dernier clic sur Nest vu par cette page, consommé par son refus.
-    let refusalExpectedFor = null
     watch(refusal, async () => {
+        const view = gesture
         const armed = refusalExpectedFor
         refusalExpectedFor = null
         if (armed === null || armed !== projectSlug()) return
         await nextTick()
         const el = refusalEl?.value
-        if (!el || isWhollyInView(el.getBoundingClientRect(), target.innerHeight)) return
+        if (!visible(view, el) || isWhollyInView(el.getBoundingClientRect(), target.innerHeight)) return
         el.scrollIntoView({ behavior: behavior(), block: 'center' })
     })
 
     // Projet du dernier dépôt vu par cette page, consommé par son refus d'import.
-    let importExpectedFor = null
     watch(importPosted, async (posted) => {
+        const view = gesture
         const armed = importExpectedFor
         if (!posted) return
         importExpectedFor = null
-        if (armed === null || armed !== projectSlug() || gesture.moved()) return
+        if (armed === null || armed !== projectSlug() || !view || view.moved()) return
         await nextTick()
-        if (gesture.moved()) return
         const el = importEl?.value
-        if (!el || isWhollyInView(el.getBoundingClientRect(), target.innerHeight)) return
+        if (!visible(view, el) || view.moved() || isWhollyInView(el.getBoundingClientRect(), target.innerHeight)) return
         el.scrollIntoView({ behavior: behavior(), block: 'center' })
     })
 
-    let expected = null
     const isExpectedServerJob = (slug) => {
         if (!expected) return false
         if (expected.project !== projectSlug()) {
@@ -140,22 +166,29 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
         return true
     }
 
-    const followFailure = (job, isExpected = () => false) => {
+    const followFailure = (job, server = false) => {
         let runningSlug = null
+        let runningView = null
         watch(
-            [() => job()?.slug, () => job()?.phase],
+            // Le registre local reste suivi en arrière-plan. Le flux serveur
+            // s'interrompt : au retour seule une nouvelle ligne « en cours »
+            // (même slug, même phase) confirme que le calcul tourne encore.
+            [() => job()?.slug, () => job()?.phase, () => server && job()?.phase === 'running' ? job() : null],
             ([slug, phase]) => {
-                const expectedNow = isExpected(slug)
+                const expectedNow = server && isExpectedServerJob(slug)
                 if (isActiveLocalPhase(phase)) {
-                    if (runningSlug !== slug) {
+                    if (runningSlug !== slug || runningView !== gesture) {
                         runningSlug = slug
+                        runningView = gesture
                         liveDepartedSlug = null
-                        gesture.reset()
+                        gesture?.reset()
                     }
                     return
                 }
-                const justFailed = phase === 'error' && (runningSlug === slug || expectedNow)
+                const followed = runningSlug === slug && (!server || runningView === gesture)
+                const justFailed = phase === 'error' && (followed || expectedNow)
                 runningSlug = null
+                runningView = null
                 if (phase === 'error') onFailed?.(slug)
                 if (justFailed) bringFailureIntoView(slug)
             },
@@ -163,14 +196,16 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
         )
     }
     followFailure(progress)
-    followFailure(serverJob, isExpectedServerJob)
+    followFailure(serverJob, true)
 
     return {
         expectImport() {
+            if (!gesture) return
             importExpectedFor = projectSlug() ?? ''
             gesture.reset()
         },
         expectJob() {
+            if (!gesture) return
             expected = { before: serverJob()?.slug ?? null, project: projectSlug() }
             refusalExpectedFor = projectSlug() ?? ''
             liveDepartedSlug = null

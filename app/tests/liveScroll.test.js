@@ -87,9 +87,15 @@ describe('isPartlyInView', () => {
 // scripts/qa-e2e-failure-scroll.mjs.
 describe('câblage de la page projet', () => {
     const src = readFileSync(new URL('../components/ProjectEditor.vue', import.meta.url), 'utf8')
+    it('confie la position au panneau, sans remise à zéro différée du routeur', () => {
+        const page = readFileSync(new URL('../pages/project/[slug].vue', import.meta.url), 'utf8')
+        expect(page).toContain('scrollToTop: false')
+        expect(src).toContain('useProjectScroll(panel, import.meta.client ? window : null)')
+    })
     it('branche useJobScroll sur le job du projet affiché et sur les deux éléments du gabarit', () => {
         expect(src).toMatch(/useJobScroll\(\{\s*projectSlug: \(\) => unref\(pageSlug\),\s*progress: \(\) => progressFor\(unref\(pageSlug\)\),\s*serverSlug: \(\) => unref\(liveResult\)\?\.slug,\s*serverJob: \(\) => unref\(serverJob\),\s*liveEl: liveSection,\s*failureEl: jobErrorEl,(?:\s*\/\/[^\n]*)*\s*refusal: \(\) => filesStore\.getters\.nestRefusals,\s*refusalEl: nestRefusalEl,(?:\s*\/\/[^\n]*)*\s*importPosted: \(\) => \(filesStore\.getters\.localImportError \? filesStore\.getters\.localImportErrorParams : null\),\s*importEl: importErrorEl,\s*target: import\.meta\.client \? window : null,/)
         expect(src).toMatch(/serverJobState\(unref\(resultsList\), unref\(pageSlug\)\)/)
+        expect(src).toContain('active: () => panel.active.value')
         expect(src).toMatch(/onFailed: \(\) => resetLastParams\(\)/)
         // Sequential sheet trials keep focus on the comparison, ordinary jobs still scroll.
         expect(src).toMatch(/if \(busy && !trialRunning\.value\) jobScroll\.expectJob\(\)/)

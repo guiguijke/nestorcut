@@ -11,11 +11,19 @@
 <script setup>
 import { useWorkspace } from '~/utils/projectWorkspace'
 
-definePageMeta({ layout: 'auth', middleware: 'auth' })
+// ProjectEditor restores each tab, including new tabs at zero. Nuxt would
+// otherwise scroll back to the top after page:loading:end.
+definePageMeta({ layout: 'auth', middleware: 'auth', scrollToTop: false })
 const { current, slug, open } = useWorkspace()
 const { t } = useLocale()
 const state = computed(() => current.value?.status.value)
 const blocked = computed(() => state.value === 'busy' || state.value === 'unavailable')
+// A locked project has no editor to bring its retry button into view.
+if (import.meta.client) {
+    watch(blocked, value => {
+        if (value) window.scrollTo({ top: 0, behavior: 'instant' })
+    }, { immediate: true })
+}
 </script>
 
 <style scoped>
