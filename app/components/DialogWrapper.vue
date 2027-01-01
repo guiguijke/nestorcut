@@ -1,6 +1,6 @@
 <template>
     <teleport to="body">
-        <div v-if="isModalOpen" class="modal">
+        <div v-if="isModalOpen" v-show="visible" class="modal" :class="{ 'modal--panel': panel }">
             <div :class="['modal__background', { 'modal__background--dim': backdrop === 'dim' }]" @click="closeModal"></div>
             <!-- 3.1.4 (lot 3, M1) : dialogue accessible — role/aria-modal,
                  focus initial dans la boîte, piège de focus Tab/Shift+Tab,
@@ -60,6 +60,9 @@ import { sizeType } from '~~/constants/size.constants';
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { trackEvent } from '~/utils/track';
 
+import { usePanel } from '~/utils/projectWorkspace'
+import { computed } from 'vue'
+const panel = usePanel()
 const { t } = useLocale();
 
 const { isModalOpen, trackingTag, fullscreen, backdrop, lockScroll } = defineProps({
@@ -92,6 +95,16 @@ const { isModalOpen, trackingTag, fullscreen, backdrop, lockScroll } = definePro
 
 const emit = defineEmits(["update:isModalOpen"]);
 
+// Preserve a hidden editor's component tree, but never its keyboard
+// handling or scroll lock. Teleport is outside the cached page DOM.
+const visible = computed(() => isModalOpen && (!panel || panel.active.value))
+if (panel) {
+    watch(() => isModalOpen, (open, _, cleanup) => {
+        if (!open) return
+        panel.openDialogs.value++
+        cleanup(() => { panel.openDialogs.value-- })
+    }, { immediate: true, flush: 'sync' })
+}
 const bodyEl = ref(null)
 // 3.1.4 : élément qui avait le focus quand le dialogue s'est ouvert — il
 // y est RESTITUÉ à la fermeture (clavier et lecteurs d'écran).
@@ -124,7 +137,7 @@ const trapTab = (event) => {
 // Verrou de défilement : pris à l'ouverture, rendu à la fermeture, quand
 // l'option disparaît et au démontage (une seule fois par instance).
 let holdsLock = false
-watch([() => isModalOpen, () => lockScroll], ([isOpen, lock]) => {
+watch([visible, () => lockScroll], ([isOpen, lock]) => {
     const want = Boolean(isOpen && lock)
     if (want && !holdsLock) {
         acquireScrollLock()
@@ -139,12 +152,12 @@ const leaveStack = () => {
     const i = openStack.indexOf(dialogId)
     if (i >= 0) openStack.splice(i, 1)
 }
-watch(() => isModalOpen, (isOpen) => {
+watch(visible, (isOpen) => {
     leaveStack()
     if (isOpen && import.meta.client) openStack.push(dialogId)
 }, { immediate: true })
 
-watch(() => isModalOpen, async (isOpen) => {
+watch(visible, async (isOpen) => {
     if (isOpen) {
         if (Boolean(trackingTag)) {
             trackEvent(`dialog_view_${trackingTag}`);
@@ -153,17 +166,18 @@ watch(() => isModalOpen, async (isOpen) => {
         // Focus initial : premier focusable du dialogue (le bouton fermer
         // en pratique) — annoncé comme dialogue par aria-modal.
         await nextTick()
+        if (!visible.value) return
         const root = bodyEl.value
         const first = root?.querySelector(FOCUSABLE)
         ;(first || root)?.focus?.()
-    } else if (previouslyFocused?.focus) {
+    } else if (!isModalOpen && previouslyFocused?.focus) {
         previouslyFocused.focus()
         previouslyFocused = null
     }
 });
 
 const handleKeydown = (event) => {
-    if (event.key === 'Escape' && isModalOpen && openStack[openStack.length - 1] === dialogId) {
+    if (event.key === 'Escape' && visible.value && openStack[openStack.length - 1] === dialogId) {
         event.preventDefault()
         closeModal();
     }
@@ -198,6 +212,11 @@ onUnmounted(() => {
     bottom: 0;
     left: 0;
     z-index: 5;
+    &--panel {
+        top: 47px;
+        .modal__body { max-height: calc(100dvh - 60px); }
+        .modal__body--full { height: calc(100dvh - 71px); }
+    }
 
     &__background {
         position: absolute;

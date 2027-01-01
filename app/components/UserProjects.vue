@@ -111,6 +111,7 @@
                     role="alert"
                 >
                     {{ tp('project.deleteManyFailed', failedCount) }}
+                    <span v-if="blockedDelete">{{ t(blockedDelete) }}</span>
                 </p>
                 <div class="delete-many__actions">
                     <MainButton
@@ -230,7 +231,9 @@ function toggleAll() {
     }
     selected.value = next
 }
+const blockedDelete = ref('')
 function openConfirm() {
+    blockedDelete.value = ''
     failedCount.value = 0
     hasLocalSelected.value = selectedProjects.value.some((p) => p.local)
     confirmOpen.value = true
@@ -248,6 +251,7 @@ async function confirmDeleteMany() {
         // Les échecs restent cochés, la fenêtre reste ouverte pour les dire.
         selected.value = new Set(failed.map((f) => f.project.slug))
         failedCount.value = failed.length
+        blockedDelete.value = failed.find(item => item.errorKey?.startsWith('projectTabs.'))?.errorKey || ''
         if (!failed.length) {
             confirmOpen.value = false
             stopSelecting()

@@ -152,6 +152,8 @@
     </div>
 </template>
 <script setup>
+import { usePanelFiles } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import { sizeType } from '~~/constants/size.constants'
 import { iconType } from '~~/constants/icon.constants'
 import { themeType } from '~~/constants/theme.constants'
@@ -194,9 +196,9 @@ const count = computed({
 // projet ne la permet pas ; une fiche déjà cochée peut toujours être décochée.
 const reasonId = useId()
 const maxFillOn = computed(() => props.file.ratio != null)
-const maxFillBlock = computed(() => unref(filesStore.getters.maxFillBlock))
-const maxFillCount = computed(() => unref(filesStore.getters.maxFillCount))
-const exactFill = computed(() => unref(filesStore.getters.params)?.maxFillExact === true)
+const maxFillBlock = computed(() => unref(projectFilesStore.getters.maxFillBlock))
+const maxFillCount = computed(() => unref(projectFilesStore.getters.maxFillCount))
+const exactFill = computed(() => unref(projectFilesStore.getters.params)?.maxFillExact === true)
 const priorityOptions = computed(() => {
     const ranks = Array.from({ length: Math.min(999, maxFillCount.value) }, (_, i) => i + 1)
     if (props.file.maxFillPriority > ranks.length) ranks.push(props.file.maxFillPriority)
@@ -223,7 +225,7 @@ const findingLine = computed(() =>
 
 const emit = defineEmits(['openModal', 'scale', 'resetScale', 'explode', 'rotate'])
 
-const { actions } = filesStore
+const { actions } = projectFilesStore
 const { increment, decrement, updateCount, toggleMaxFill, updateRatio, updateMaxFillPriority } = actions
 
 const openModal = () => {

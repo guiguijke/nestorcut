@@ -278,7 +278,7 @@ describe('pré-contrôles : la capacité est jugée à l’espacement interne co
         // Tôles moteur (= les vraies sans distance au bord) à l'espacement interne.
         expect(api).toContain('capacityReport(parts, engineSheets, space + curveMargin)')
         expect(api).toContain('...userMaxSpacing(lever.maxSpacingForFitMm, curveMargin)')
-        const page = read('../pages/project/[slug].vue')
+        const page = read('../components/ProjectEditor.vue')
         expect(page).toContain('computeSpacingMargin(')
         expect(page).toContain('capacityReport(parts, model.sheets, spaceMm + curveMargin)')
     })

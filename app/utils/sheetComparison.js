@@ -25,7 +25,7 @@ export function sheetChoices(sheets, unit) {
         const h = dimension(height, unit)
         if (!(w > 0 && h > 0) || list.some(row =>
             dimension(row.width, unit) === w && dimension(row.height, unit) === h)) continue
-        list.push({ width: String(width), height: String(height), price: '', stock: '' })
+        list.push({ width: String(width), height: String(height), price: '', stock: '', change: '' })
         if (list.length === 3) break
     }
     return list
@@ -39,6 +39,7 @@ export function readSheetChoices(rows, unit, loading) {
             width: dimension(row.width, unit),
             height: dimension(row.height, unit),
             price: cents(row.price),
+            change: cents(row.change) ?? 0,
             stock: !stock ? null : /^\d{1,9}$/.test(stock) ? Number(stock) : NaN,
         }
     })
@@ -48,7 +49,7 @@ export function readSheetChoices(rows, unit, loading) {
         || choices.some(c => !(c.width > 0 && c.height > 0))
         || new Set(keys).size !== choices.length
     const error = invalid ? 'sheetCompare.invalidSizes'
-        : Number.isNaN(load) || choices.some(c => Number.isNaN(c.price) || Number.isNaN(c.stock))
+        : Number.isNaN(load) || choices.some(c => [c.price, c.stock, c.change].some(Number.isNaN))
             ? 'sheetCompare.invalidPrices' : null
     return { error, choices, load, formats }
 }
@@ -68,29 +69,43 @@ export function quoteSheets(input, results) {
         if (!complete) return row
         const extra = stock == null ? null : Math.max(0, sheets - stock)
         const handling = load * sheets
+        const changes = sheets - 1
+        const changeCost = changes * choice.change
         const material = price == null ? null : price * sheets
+        const area = width * height * sheets
+        const net = result.partsAreaMm2
+        // The report rounds net area to the nearest 0.1 mm². Value unused
+        // material once over the whole run, before any recovery or resale.
+        const wasteArea = Number.isFinite(net) && net > 0 && net <= area + 0.05
+            ? Math.max(0, area - net) : null
+        const wasteCost = wasteArea == null || material == null
+            ? null : Math.round(material * wasteArea / area)
         return {
-            ...row, sheets, handling, material, extra,
-            area: width * height * sheets,
+            ...row, sheets, handling, changes, changeCost, material, extra, area, wasteArea, wasteCost,
             purchase: extra == null || price == null ? null : extra * price,
-            total: material == null ? null : material + handling,
+            total: material == null ? null : material + handling + changeCost,
         }
     })
     const valid = rows.filter(r => r.complete)
     const money = valid.length > 0 && valid.every(r => r.total != null)
     const metric = money ? 'total' : 'area'
-    valid.sort((a, b) => a[metric] - b[metric] || a.area - b.area || a.sheets - b.sheets)
+    const compareWaste = money && valid.every(r => r.wasteArea != null)
+    valid.sort((a, b) => a[metric] - b[metric] || (compareWaste && a.wasteArea - b.wasteArea)
+        || a.area - b.area || a.sheets - b.sheets)
     const [best, next] = valid
     // A stopped batch can show individual results, never a global winner.
     const finished = rows.every(row => row.result && row.result.reason !== 'interrupted')
     const differentBudgets = new Set(valid.map(row => row.result.budgetSec)).size > 1
     const ranked = finished && !differentBudgets && valid.length > 1
     const saving = ranked && money ? next.total - best.total : null
+    const wasteTieBreak = saving === 0 && compareWaste
+        && valid.some(row => row.total === best.total && row.wasteArea > best.wasteArea)
     return {
-        load, money, finished, differentBudgets, ranked, saving,
+        load, money, finished, differentBudgets, ranked, saving, wasteTieBreak,
         savingPct: saving != null && next.total > 0 ? 100 * saving / next.total : null,
         rows: [...valid, ...rows.filter(r => !r.complete)].map(row => ({
-            ...row, winner: ranked && row.complete && row[metric] === best[metric],
+            ...row, winner: ranked && row.complete && row[metric] === best[metric]
+                && (!wasteTieBreak || row.wasteArea === best.wasteArea),
             difference: ranked && money && row.complete ? row.total - best.total : null,
         })),
     }

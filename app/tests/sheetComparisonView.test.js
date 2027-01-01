@@ -28,7 +28,7 @@ async function setup() {
             useLocale: () => ({
                 t: (key, params) => i18n.translate(key, locale.value, params), locale,
                 fmtNumber: (n, digits) => i18n.formatNumber(n, locale.value, digits),
-                fmtPercent: n => i18n.formatPercent(n, locale.value),
+                fmtPercent: (n, digits) => i18n.formatPercent(n, locale.value, digits),
             }),
             useRuntimeConfig: () => ({ public: { paidPlansDisabled: false } }),
             useNuxtData: () => ({ data: user }),
@@ -61,6 +61,51 @@ async function setup() {
 }
 
 describe('sheet comparison in the project', () => {
+    it('updates replacement charges and unused material on screen, print and CSV without a new run', async () => {
+        const { view, props, find, change, finish, user } = await setup()
+        await change('price-0', '34')
+        await change('price-1', '75')
+        await change('load', '4')
+        await finish()
+        for (const result of props.results) result.partsAreaMm2 = 2000000
+        await change('change-0', '3,00')
+        expect(props.onStart).toHaveBeenCalledOnce()
+        expect(view.textOf(find('results'))).toContain('À coût égal')
+        expect(view.textOf(find('row-1'))).toContain('Meilleur choix')
+        expect(view.textOf(find('row-0'))).not.toContain('Meilleur choix')
+        expect(view.textOf(find('row-0'))).toContain('Changements de tôle 1 Frais de changement 3,00 €')
+        expect(view.textOf(find('row-1'))).toContain('Dont perte matière 27,00 €')
+        expect(view.textOf(find('row-0'))).toContain('Total 79,00 €')
+        user.value.compute.level = 'standard'
+        await nextTick()
+        document.body = { children: [] }
+        let printed
+        vi.stubGlobal('window', { print: () => { printed = view.textOf(document.body) } })
+        await view.click(find('print'))
+        expect(printed).toContain('Dont perte matière 27,00 € 34,00 €')
+        document.createElement = () => ({ click: vi.fn() })
+        const createObjectURL = vi.fn(() => 'blob:quote')
+        vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() })
+        await view.click(find('csv'))
+        const [header, a, b] = (await createObjectURL.mock.calls[0][0].text()).split('\r\n')
+        expect(header).toContain('Prix par changement (€),Changements de tôle,Frais de changement (€),Surface en chute (m²),Dont perte matière (€)')
+        expect(a).toContain(',0.00,0,0.00,1.125,27.00,')
+        expect(b).toContain(',3.00,1,3.00,2,34.00,')
+        await change('change-0', '-1')
+        expect(find('results')).toBeFalsy()
+        await change('change-0', '')
+        expect(view.textOf(find('row-0'))).toContain('Total 76,00 €')
+        expect(props.onStart).toHaveBeenCalledOnce()
+    })
+    it('does not round a one-cent saving down to zero percent', async () => {
+        const { view, find, change, finish } = await setup()
+        await change('price-0', '34')
+        await change('price-1', '75')
+        await change('load', '4')
+        await change('change-0', '3,01')
+        await finish()
+        expect(view.textOf(find('results'))).toContain('0,01 € (0,01 %)')
+    })
     it('shows the priced option, actual duration, search budget and exact price differences on screen, print and CSV', async () => {
         const { view, props, find, change, finish, user } = await setup()
         await change('price-0', '34')

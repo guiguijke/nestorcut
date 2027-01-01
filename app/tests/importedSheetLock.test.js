@@ -207,7 +207,7 @@ describe('verrou lisible à l’écran et chaînes', () => {
         expect(read2('../components/UserResultItem.vue')).toContain('importedSheet: g.importedLock === true')
         expect(read2('../components/ResultModal.vue')).toContain('importedSheet: gate.importedLock === true')
         expect(read2('../components/ResultModal.vue')).toContain('resultImported: unref(hasImportedSheet)')
-        const page = read2('../pages/project/[slug].vue')
+        const page = read2('../components/ProjectEditor.vue')
         expect(page).toContain('Boolean(s?.shapeId) && Number(s?.count) > 0')
         expect(page).toContain('v-if="ctaImportedNote && !capacityPanel"')
     })
@@ -222,7 +222,7 @@ describe('verrou lisible à l’écran et chaînes', () => {
         expect(src).toContain("verrou d'INTERFACE")
     })
     it('note avant calcul (page) et avant confirmation (fenêtre)', () => {
-        expect(read('../pages/project/[slug].vue')).toContain('importedSheetLockVisible(unref(downloadState)')
+        expect(read('../components/ProjectEditor.vue')).toContain('importedSheetLockVisible(unref(downloadState)')
         expect(read('../components/SheetImportDialog.vue')).toContain('importedSheetLockVisible(')
     })
     const KEYS = [

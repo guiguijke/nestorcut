@@ -280,13 +280,13 @@ describe('page projet', () => {
         })
 
         it('la page passe son rapport par cette estimation', () => {
-            const src = readFileSync(path.join(ROOT, 'pages/project/[slug].vue'), 'utf8')
+            const src = readFileSync(path.join(ROOT, 'components/ProjectEditor.vue'), 'utf8')
             expect(src).toContain('return stockFirstEstimate(report, parts, model.sheets, spaceMm + curveMargin, edge)')
         })
     })
 
     it('la page lit ces lignes pour les contrôles, l\'estimation et le dessin', () => {
-        const src = readFileSync(path.join(ROOT, 'pages/project/[slug].vue'), 'utf8')
+        const src = readFileSync(path.join(ROOT, 'components/ProjectEditor.vue'), 'utf8')
         expect(src).toContain('preflightSheetsOf(unref(projectSheets)')
         expect(src).toContain('idlePaneModel(unref(projectSheets)')
         expect(src).toContain('effectiveSheets(unref(projectSheets))')

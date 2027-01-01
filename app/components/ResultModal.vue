@@ -57,7 +57,7 @@
                             <button v-if="savedCopy" type="button" class="order-return" data-testid="manual-toggle"
                                     @click="viewCopy = !viewCopy">{{ viewCopy ? labels.original : labels.open }}</button>
                             <button type="button" class="order-return" data-testid="manual-edit"
-                                    @click="editing = true">{{ savedCopy ? labels.resume : labels.edit }}</button>
+                                    @click="editPlan">{{ savedCopy ? labels.resume : labels.edit }}</button>
                         </div>
                         <small v-else-if="ownResult && usable && !sourceRecord?.manual">{{ labels.scope }}</small>
                         <p v-if="orderIsDifferent" class="order-warning" role="status" data-testid="order-outdated">
@@ -88,7 +88,9 @@ import { copyRecord } from '~/utils/manualLayout'
 import { currentOrderOwner } from '~/composables/orderComparison'
 import { getLocalResult } from '~/composables/localResultsStore'
 import { hydrateLocalItem, invalidateLocalRecords } from '~/composables/localHydrate'
-import { filesStore } from '~/composables/files'
+import { filesStore as fallbackStore } from '~/composables/files'
+import { usePanelFiles, usePanel, useWorkspace } from '~/utils/projectWorkspace'
+const filesStore = usePanelFiles(fallbackStore)
 import { compareOrders, latestOrderJob, quantityChanged } from '~/composables/orderComparison'
 import { altDensityPctOf, whyFirstKind } from '~/utils/resultQuality'
 import { fmtOffcut, offcutFor, offcutLengths, zoneBadge } from '~/utils/reportLayout'
@@ -137,9 +139,23 @@ import { FREE_DOWNLOAD_SHEET_CAP } from '~~/shared/constants/payment.constants'
 // relance que sur la page de CE projet, sinon « Ouvrir le projet »).
 const emit = defineEmits(['unfit-add-sheet', 'unfit-reduce-spacing', 'unfit-open-project'])
 
-const { getters, getters: globalGetters } = globalStore
+const panel = usePanel()
+const { getters: globalGetters } = globalStore
+const getters = panel ? {
+    get resultModalData() { return panel.result.value },
+    get resultsList() { return panel.rows.value },
+} : globalGetters
 const activeAlt = ref(0)
 const editing = ref(false)
+const workspace = useWorkspace()
+function editPlan() {
+    // A card on the dashboard is a preview, not an editing lease.
+    if (!panel && workspace) {
+        workspace.editResult(getters.resultModalData, activeAlt.value)
+        return
+    }
+    editing.value = true
+}
 const viewCopy = ref(false)
 const freshRecord = shallowRef(null)
 const sourceRecord = computed(() => freshRecord.value || toRaw(getters.resultModalData?.localRecord))
@@ -339,7 +355,7 @@ const onExportClick = async (action, trackingTag, beforePaywall = null) => {
     action()
 }
 
-const resultDialog = useResultDialog()
+const resultDialog = panel?.dialog ?? useResultDialog()
 
 // Une ancienne version du serveur peut ignorer ?option et renvoyer le ZIP
 // par défaut. Ne remettre le fichier que si cette réponse confirme le choix.
@@ -382,7 +398,7 @@ async function downloadArchive() {
 
 // The "Nesting report" button on a result card opens this modal already
 // scrolled to the quoting report (the card click opens the sheet preview).
-const scrollToReportFlag = useResultScrollToReport()
+const scrollToReportFlag = panel?.report ?? useResultScrollToReport()
 // U3 : le bloc rapport est passe dans ResultReport — on garde une poignee
 // sur l'enfant pour le scrollIntoView de l'ouverture « Rapport de nesting ».
 const reportChild = ref(null)
@@ -472,7 +488,7 @@ const isInProgress = computed(() => {
     const status = unref(resultModalData).status
     return status === statusType.unfinished || status === statusType.pending
 })
-const isFullScreen = useFullScreen()
+const isFullScreen = panel?.fullscreen ?? useFullScreen()
 const updateFullScreen = () => {
     isFullScreen.value = !unref(isFullScreen)
     localStorage.setItem('isFullScreen', unref(isFullScreen))
@@ -1255,6 +1271,14 @@ const editable = computed(() => Boolean(resultDialog.value && ownResult.value &&
     && isLocal.value && sourceRecord.value?.manual?.options?.[activeAlt.value]?.length
     && !sourceGate.value.anyLocked && sourceGate.value.total === sourceGate.value.locked.length
     && !viewGate.value.anyLocked && viewGate.value.total === viewGate.value.locked.length))
+if (panel) {
+    watch([editable, panel.startEdit], ([canEdit, requested]) => {
+        if (canEdit && requested) {
+            panel.startEdit.value = false
+            editing.value = true
+        }
+    }, { flush: 'post' })
+}
 function allowedCopy(current) {
     return editable.value && editing.value && current.slug === sourceRecord.value.slug
         && current.orderSnapshot?.ownerId === currentOrderOwner()
@@ -1331,7 +1355,7 @@ const effectiveViewMode = computed(() => (unref(currentSheetLocked) ? 'color' : 
 // D12 : la page affichée est-elle celle du projet du job ? (le store porte
 // le CHEMIN d'API, jamais le slug nu — resultNav.js).
 const onJobProject = computed(() => isOnJobProject(
-    route.params.slug,
+    panel?.slug ?? route.params.slug,
     filesStore.getters.projectSlug,
     unref(resultModalData)?.projectSlug,
 ))
@@ -1349,7 +1373,8 @@ function findOrder(slug) {
 }
 const previousOrder = computed(() => findOrder(orderComparison.value?.previousSlug))
 function showOrder(job, alt) {
-    globalStore.actions.setModalResultData(job)
+    if (panel) panel.showResult(job)
+    else globalStore.actions.setModalResultData(job)
     resetResultView(true, alt)
 }
 function openPreviousOrder() {

@@ -11,7 +11,7 @@ import { effectiveSheets } from '../utils/sheetStock'
 
 // Exécuter les computed de la page avec le vrai modèle de capacité, sans
 // démarrer Nuxt ni reproduire le filtrage des fiches dans le test.
-const page = readFileSync(new URL('../pages/project/[slug].vue', import.meta.url), 'utf8')
+const page = readFileSync(new URL('../components/ProjectEditor.vue', import.meta.url), 'utf8')
 const block = page.match(/const preflightReport = computed\([\s\S]*?(?=const isNewParams = computed\()/)[0]
 const piece = (count, width = 80, height = 40) => ({ count, parts: [{ width, height }] })
 const stock = [{ width: 1500, height: 3000, count: 1 }]

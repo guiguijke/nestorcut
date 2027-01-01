@@ -317,7 +317,9 @@
 import { themeType } from '~~/constants/theme.constants'
 import { sizeType } from '~~/constants/size.constants'
 import { MAX_UPLOAD_FILE_BYTES } from '~~/shared/constants/upload.constants'
-import { filesStore } from '~/composables/files'
+import { filesStore as fallbackStore } from '~/composables/files'
+import { usePanelFiles, usePanel, withPanelWrite } from '~/utils/projectWorkspace'
+const filesStore = usePanelFiles(fallbackStore)
 import { belongsToProject } from '~/utils/liveJob'
 import {
     bindCut, contoursOf, cutKeyOf, hasDefectMarks, hasValidDrawn, recordCounts, ringBbox, scaleContours,
@@ -573,12 +575,13 @@ const nameInvalid = computed(() => nameTouched.value && cleanName(name.value) ==
 // palier que la page projet (useNuxtData('user') prime ; K et démo explicites).
 const { data: userData } = useNuxtData('user')
 const runtimeConfig = useRuntimeConfig()
+const panel = usePanel()
 const route = useRoute()
 const importedExportNote = computed(() =>
     importedSheetLockVisible(
         sheetDownloadState(unref(userData), {
             paidPlansDisabled: runtimeConfig.public.paidPlansDisabled,
-            projectSlug: route.params.slug ?? null,
+            projectSlug: panel?.slug ?? route.params.slug ?? null,
         }),
         true,
     ) ? t('sheetImport.trialNote') : '')
@@ -862,6 +865,7 @@ const undo = () => {
 // Ctrl+Z / Cmd+Z, quand le focus n'est pas dans un champ de texte.
 const isTextTarget = (el) => Boolean(el) && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)
 const onUndoKey = (e) => {
+    if (panel && !panel.active.value) return
     if (!props.open || step.value !== 'review') return
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key).toLowerCase() !== 'z') return
     if (isTextTarget(e.target) || !canUndo.value) return
@@ -907,7 +911,8 @@ const onWrapper = (value) => {
     else close()
 }
 
-const confirm = async () => {
+const confirm = () => withPanelWrite(panel, saveShape)
+const saveShape = async () => {
     if (!canConfirm.value || !view.value) return
     // Jamais une coupe d'un autre état : elle est refusée aussi par buildRecord, mais ici on n'essaie même pas.
     if (drawn.value.length && !cutMatches.value) return
@@ -954,8 +959,8 @@ const confirm = async () => {
     else {
         // Sans résultat encore, une tôle d'usine intacte est remplacée par l'import (files.js).
         // Liste pas encore lue : on ne sait pas, donc rien n'est remplacé.
-        const hasResult = !globalStore.getters.resultsLoaded
-            || (globalStore.getters.resultsList || []).some((r) => belongsToProject(r, props.projectSlug))
+        const hasResult = !(panel?.loaded.value ?? globalStore.getters.resultsLoaded)
+            || (panel?.rows.value ?? globalStore.getters.resultsList ?? []).some((r) => belongsToProject(r, props.projectSlug))
         actions.addSheetFromShape(record, { hasResult })
     }
     // Des nombres seulement (en chaînes) : aucune géométrie ne part.

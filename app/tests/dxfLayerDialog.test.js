@@ -59,6 +59,19 @@ describe('DXF layer review', () => {
             { name: 'Cotes', role: 'info' },
         ])
     })
+    it('keeps independent drafts when two editors review the same drawing', async () => {
+        const a = await open()
+        await a.role(1, 'info')
+        const b = await open()
+        expect(b.get('role-1').props.value).toBe('mark')
+        await b.role(1, 'cut')
+        await b.click('apply')
+        expect(a.onApply).not.toHaveBeenCalled()
+        expect(a.get('role-1').props.value).toBe('info')
+        await a.click('apply')
+        expect(a.onApply.mock.calls[0][0][1]).toEqual({ name: 'Gravure', role: 'info' })
+        expect(b.onApply.mock.calls[0][0][1]).toEqual({ name: 'Gravure', role: 'cut' })
+    })
     it('requires a cut, keeps the draft after refusal and allows the user to correct it', async () => {
         const { get, role, click, request, onApply, onCancel, view } = await open()
         await role(0, 'mark')

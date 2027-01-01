@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mountSfc, passthrough } from './helpers/mountSfc'
+import * as projectWorkspace from '../utils/projectWorkspace'
 import * as resultNav from '../utils/resultNav'
 import { API_ROUTES } from '../composables/apiRoutes'
 
@@ -63,11 +64,12 @@ async function setup(registry = { stopCancelledJobs: vi.fn() }, first = true, re
             onBeforeUnmount: fn => { close = fn },
         },
         modules: {
+            '~/utils/projectWorkspace': projectWorkspace,
             '~/composables/localSolverRegistry': { hasBackgroundJobs: () => false, ...registry },
             '~/utils/resultNav': resultNav, '~/utils/privacyMode': { projectPrivacyMode: () => null },
             '~/utils/track': {}, '~/utils/entitlementUi': {},
         },
-        components: { MainAside: passthrough, ResultModal: passthrough, UiEmptyState: passthrough, UserResultItem: passthrough },
+        components: { MainAside: passthrough, ProjectScope: passthrough, ResultModal: passthrough, UiEmptyState: passthrough, UserResultItem: passthrough },
     })
     expect(sources).toHaveLength(1)
     if (first) {

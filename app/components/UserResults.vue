@@ -35,8 +35,16 @@
             :text="t('results.emptyHint')"
             data-testid="results-empty"
         />
-        <ResultModal
-            v-model:isModalOpen="resultDialog"
+        <ProjectScope v-for="tab in projectTabs" :key="tab.key" :tab="tab">
+            <ResultModal
+                v-model:isModalOpen="tab.dialog.value"
+                @unfit-add-sheet="onUnfitAddSheet"
+                @unfit-reduce-spacing="onUnfitReduceSpacing"
+                @unfit-open-project="onUnfitOpenProject"
+            />
+        </ProjectScope>
+        <ResultModal v-if="!workspace || !slug"
+            v-model:isModalOpen="homeDialog"
             @unfit-add-sheet="onUnfitAddSheet"
             @unfit-reduce-spacing="onUnfitReduceSpacing"
             @unfit-open-project="onUnfitOpenProject"
@@ -45,6 +53,8 @@
 </template>
 
 <script setup>
+import { usePanelFiles, useWorkspace } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import { projectPrivacyMode } from '~/utils/privacyMode'
 import { hasPaidAccess } from '~/utils/entitlementUi'
 import { findReopenItem, isOnJobProject } from '~/utils/resultNav'
@@ -52,7 +62,13 @@ import { trackEvent } from '~/utils/track'
 import { hasBackgroundJobs, openCancelChannel, stopCancelledJobs } from '~/composables/localSolverRegistry'
 
 const route = useRoute();
-const resultDialog = useResultDialog();
+const workspace = useWorkspace()
+const projectTabs = workspace?.ready
+const homeDialog = useResultDialog()
+const resultDialog = computed({
+    get: () => (workspace?.current.value?.dialog ?? homeDialog).value,
+    set: value => { (workspace?.current.value?.dialog ?? homeDialog).value = value },
+})
 const { t } = useLocale()
 const { getters, actions } = globalStore;
 const { setResults, setModalResultData, updateNotification } = actions;
@@ -150,9 +166,9 @@ function watchBackgroundJobs() {
     }, { immediate: true })
 }
 const privacyMode = computed(() => {
-    if (!unref(slug) || filesStore.getters.projectDemo) return null
+    if (!unref(slug) || projectFilesStore.getters.projectDemo) return null
     return projectPrivacyMode(
-        { local: unref(filesStore.getters.projectLocal), isDemo: false },
+        { local: unref(projectFilesStore.getters.projectLocal), isDemo: false },
         Boolean(unref(authStore.getters.user)?.encryption?.enabled),
     )
 })
@@ -224,8 +240,8 @@ const connectResults = (attempt = 0) => {
     // Après un POST local, attendre le statut de ce calcul précis. La liste
     // du serveur peut précéder la réponse HTTP et l'hydratation IndexedDB.
     if (project) {
-        stopSubmission = watch(() => filesStore.getters.localSubmission?.slug, job => {
-            if (!job || !current() || !isOnJobProject(project, filesStore.getters.projectSlug, project)) return
+        stopSubmission = watch(() => projectFilesStore.getters.localSubmission?.slug, job => {
+            if (!job || !current() || !isOnJobProject(project, projectFilesStore.getters.projectSlug, project)) return
             if (listed.has(job)) return
             expectedJob = job
             if (receivedList) arm(firstListTimeout)
@@ -272,7 +288,10 @@ const connectResults = (attempt = 0) => {
                     if (!current() || revision !== generation) return
                     let rows = items
                     try { rows = await hydrateLocalItems(items) } catch { /* liste serveur seule */ }
-                    if (current() && revision === generation) setResults(rows)
+                    if (current() && revision === generation) {
+                        workspace?.results(project, rows)
+                        setResults(rows)
+                    }
                 })
 
                 if (parsed.data.needNotification) {
@@ -303,7 +322,14 @@ const connectResults = (attempt = 0) => {
 
 
 const openModal = (result) => {
-    setModalResultData(result)
+    const tab = workspace?.current.value
+    if (workspace && slug.value && tab?.status.value !== 'ready') return
+    if (tab) {
+        if (result.projectSlug !== tab.slug) return
+        tab.showResult(result)
+    } else {
+        setModalResultData(result)
+    }
     resultDialog.value = true
 }
 
@@ -314,8 +340,8 @@ const openModal = (result) => {
 // réduction de la SÉCURITÉ par updateKerfSafety, jamais `space` brut).
 // Ailleurs (/home, autre projet), un seul bouton « Ouvrir le projet ».
 // « Sur le projet du job » = route ET store, qui porte le CHEMIN d'API —
-// jamais `filesStore.getters.projectSlug === ps` (toujours faux, C2-1).
-const onJob = (ps) => isOnJobProject(route.params.slug, filesStore.getters.projectSlug, ps)
+// jamais `projectFilesStore.getters.projectSlug === ps` (toujours faux, C2-1).
+const onJob = (ps) => isOnJobProject(route.params.slug, projectFilesStore.getters.projectSlug, ps)
 const capacityActionRequest = useCapacityActionRequest()
 const { data: userData } = useNuxtData('user')
 
@@ -384,6 +410,7 @@ watch(
     () => route.path,
     () => {
         reopenTarget.value = null
+        homeDialog.value = false
         updateResults()
     },
 );

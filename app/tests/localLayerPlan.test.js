@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, expect, it, vi } from 'vitest'
 import * as geometry from '../../public/geometry/nest_geometry.js'
 import { explodeLocalFiche, importLocalFiles, resetLocalFicheScale, scaleLocalFiche } from '../composables/localImport'
-import { applyLayerReview, cancelLayerReview, layerReview, markLayerFile } from '../composables/dxfLayerReview'
+import { createLayerReview, markLayerFile } from '../composables/dxfLayerReview'
 import { readDxfEntities } from '../utils/dxfEntities'
 
 const saved = vi.hoisted(() => [])
@@ -39,7 +39,8 @@ function drawing(mark, extra = [], layer = 'GRAVURE') {
     return { name: 'plaque.dxf', size: bytes.length, arrayBuffer: async () => bytes.buffer }
 }
 
-const load = file => importLocalFiles(file, 'p', { reviewLayers: true })
+const { request: layerReview, review: reviewLayers, apply: applyLayerReview, cancel: cancelLayerReview } = createLayerReview()
+const load = file => importLocalFiles(file, 'p', { reviewLayers })
 async function review(file, change = {}) {
     const result = load(file)
     await vi.waitFor(() => expect(layerReview.value).toBeTruthy())
@@ -110,9 +111,37 @@ it('éclate le bloc en laissant son trait à la bonne pièce', async () => {
     expect(children.find(child => child !== marked).layerPlan.marks).toBeNull()
 })
 
+it('importe simultanément le même DXF avec un marquage différent par éditeur', async () => {
+    const a = createLayerReview(), b = createLayerReview()
+    const file = drawing(line)
+    const first = importLocalFiles(file, 'a', { reviewLayers: a.review })
+    const second = importLocalFiles(file, 'b', { reviewLayers: b.review })
+    try {
+        await vi.waitFor(() => {
+            expect(a.request.value?.name).toBe(file.name)
+            expect(b.request.value?.name).toBe(file.name)
+        })
+        const draft = a.request.value
+        await b.apply(b.request.value.layers.map(({ name, role }) => ({ name, role: role === 'mark' ? 'info' : role })))
+        expect(b.request.value).toBeNull()
+        expect(a.request.value).toBe(draft)
+        await a.apply(draft.layers.map(({ name, role }) => ({ name, role })))
+        expect(a.request.value).toBeNull()
+        const [[marked], [plain]] = await Promise.all([first, second])
+        expect(marked.projectSlug).toBe('a')
+        expect(plain.projectSlug).toBe('b')
+        expect(entities(marked.layerPlan.marks)).toHaveLength(1)
+        expect(plain.layerPlan.marks).toBeNull()
+    } finally {
+        a.cancel(true)
+        b.cancel(true)
+        await Promise.allSettled([first, second])
+    }
+})
+
 it('ferme uniquement la demande de calques du dépôt annulé', async () => {
     const abort = new AbortController()
-    const first = importLocalFiles({ ...drawing(line), name: 'one.dxf' }, 'p', { reviewLayers: true, signal: abort.signal })
+    const first = importLocalFiles({ ...drawing(line), name: 'one.dxf' }, 'p', { reviewLayers, signal: abort.signal })
     await vi.waitFor(() => expect(layerReview.value?.name).toBe('one.dxf'))
     const second = load({ ...drawing(line), name: 'two.dxf' })
     try {

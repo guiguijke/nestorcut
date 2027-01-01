@@ -203,7 +203,7 @@ describe('capacityPanelModel', () => {
 // Lot V1 (02/11) — câblage des trois fichiers de WP-PROJET, par lecture du texte.
 describe('câblage statique du lot V1 (capacité, borne technique, information Free)', () => {
     const panelVue = source('app/components/CapacityPanel.vue')
-    const slugVue = source('app/pages/project/[slug].vue')
+    const slugVue = source('app/components/ProjectEditor.vue')
     const filesJs = source('app/composables/files.js')
 
     it('plus aucun vestige du plafond Free de 2 tôles par job (O1)', () => {
@@ -294,7 +294,7 @@ describe('refus sans contradiction (une source, pas de 0 mm, pas de note Free)',
     })
 
     it('[slug].vue : le refus « pièce trop grande » est dans le bloc du bouton Nest', () => {
-        const slugVue = source('app/pages/project/[slug].vue')
+        const slugVue = source('app/components/ProjectEditor.vue')
         const cta = slugVue.slice(slugVue.indexOf('class="atelier__cta"'), slugVue.indexOf('<script setup>'))
         expect(cta).not.toContain('<CapacityPanel')
         expect(cta).toContain("t('project.minSheet'")
@@ -362,7 +362,7 @@ describe('levier 0 mm et kerf', () => {
     })
 
     it('la page accepte la cible 0 avec kerf 0', () => {
-        const slugVue = fs.readFileSync(fileURLToPath(new URL('../pages/project/[slug].vue', import.meta.url)), 'utf8')
+        const slugVue = fs.readFileSync(fileURLToPath(new URL('../components/ProjectEditor.vue', import.meta.url)), 'utf8')
         expect(slugVue).toContain('safetyPatchForTargetMm(kerfMm, Number(mm))')
         expect(slugVue).not.toContain('(mm - kerfMm) / 2')
     })

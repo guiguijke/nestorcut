@@ -79,7 +79,7 @@ describe('fenêtre d’import et aide du cadre', () => {
 })
 
 describe('étiquette sous la vignette d’une tôle', () => {
-    const page = read('../pages/project/[slug].vue')
+    const page = read('../components/ProjectEditor.vue')
     const css = sass
         .compileString(page.match(/<style lang="scss" scoped>([\s\S]*)<\/style>/)[1], { quietDeps: true, logger: sass.Logger.silent })
         .css.replace(/\s+/g, ' ')

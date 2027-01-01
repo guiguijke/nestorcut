@@ -175,7 +175,10 @@ const viewBox = computed(() => {
 let original, built, worker, seq = 0, closed = false, pending = null
 function current() { return !closed && props.index === index && props.allowed(record) }
 function close() { if (!saving.value) emit('cancel') }
+import { usePanel, withPanelWrite } from '~/utils/projectWorkspace'
+const panel = usePanel()
 function escape(event) {
+    if (panel && !panel.active.value) return
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
@@ -341,7 +344,8 @@ function nudge(e) {
     const step = displayToMm(unitLabel.value === 'mm' ? 0.1 : 0.005) * (e.shiftKey ? 10 : 1)
     replace({ ...item.value, x: item.value.x + delta[0]*step, y: item.value.y + delta[1]*step })
 }
-async function save() {
+function save() { return withPanelWrite(panel, saveCopy) }
+async function saveCopy() {
     if (!valid.value || drag.value || busy.value || !current()) return
     busy.value = saving.value = true
     error.value = ''

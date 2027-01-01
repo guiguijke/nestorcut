@@ -134,11 +134,11 @@ describe('serveur : la pièce refusée arrive jusqu’au bandeau', () => {
     })
     it('local-fail accepte le code strip_height et la page le connaît', () => {
         expect(read('../../server/api/results/[slug]/local-fail.post.js')).toContain("'strip_height'")
-        expect(read('../pages/project/[slug].vue')).toContain("p.error === 'strip_height'")
+        expect(read('../components/ProjectEditor.vue')).toContain("p.error === 'strip_height'")
         expect(read('../composables/localJobPrivate.js')).toContain("'strip_height'")
     })
     it('la page passe les fichiers du projet au bandeau', () => {
-        expect(read('../pages/project/[slug].vue')).toContain('files: projectFiles.value')
+        expect(read('../components/ProjectEditor.vue')).toContain('files: projectFiles.value')
     })
 })
 

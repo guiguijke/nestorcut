@@ -8,7 +8,7 @@ const source = (rel) => fs.readFileSync(fileURLToPath(new URL(`../../${rel}`, im
 // gabarit, que seule la lecture du source verrouille en vitest (le rendu réel
 // est vérifié par captures et par scripts/qa-e2e-failure-scroll.mjs).
 describe('page projet : les pièces d\'abord', () => {
-    const page = source('app/pages/project/[slug].vue')
+    const page = source('app/components/ProjectEditor.vue')
     const template = page.slice(0, page.indexOf('<script setup>'))
 
     it('les fiches viennent avant la tôle et les réglages', () => {
@@ -38,12 +38,12 @@ describe('page projet : les pièces d\'abord', () => {
 })
 
 describe('page projet : le résultat d\'un calcul serveur reste visible', () => {
-    const page = source('app/pages/project/[slug].vue')
+    const page = source('app/components/ProjectEditor.vue')
 
     it('la scène montre le résultat plutôt que « Prêt à imbriquer » et ouvre la fenêtre du résultat', () => {
         expect(page).toContain('v-else-if="stageResult"')
         expect(page).toContain("t('live.finished')")
         expect(page).toContain('data-testid="stage-result-open"')
-        expect(page).toContain('globalStore.actions.setModalResultData(job)')
+        expect(page).toContain('panel.showResult(job)')
     })
 })

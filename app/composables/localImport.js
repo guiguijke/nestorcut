@@ -462,6 +462,7 @@ export function assignJobStarts(read, ringsByName) {
  * aperçu, suppression, export par handle.
  *
  * `options` : `{ sheetcam, sheetcamJobBytes }` (provenance `.job`, lot J4).
+ * `options.reviewLayers` ouvre la revue des calques de l’éditeur à l’origine du dépôt.
  * Lève des Error à clé i18n (localImport.*) pour l'UI.
  */
 export async function importLocalFiles(file, projectSlug, options = {}) {
@@ -504,8 +505,7 @@ export async function importLocalFiles(file, projectSlug, options = {}) {
     }
 
     if (ext === '.dxf' && options.reviewLayers && !options.sheetcam && !options.replace) {
-        const { reviewLayers } = await import('./dxfLayerReview')
-        const result = await reviewLayers(file, source, async roles => {
+        const result = await options.reviewLayers(file, source, async roles => {
             const { splitLayers } = await import('../utils/dxfLayers')
             const split = splitLayers(source, roles)
             return prepareLocalDrawing(split.cut, name, projectSlug, options, split)

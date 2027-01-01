@@ -86,7 +86,7 @@ describe('isPartlyInView', () => {
 // registre). Il ne reste à la page que ce fil, que seul le navigateur exécute :
 // scripts/qa-e2e-failure-scroll.mjs.
 describe('câblage de la page projet', () => {
-    const src = readFileSync(new URL('../pages/project/[slug].vue', import.meta.url), 'utf8')
+    const src = readFileSync(new URL('../components/ProjectEditor.vue', import.meta.url), 'utf8')
     it('branche useJobScroll sur le job du projet affiché et sur les deux éléments du gabarit', () => {
         expect(src).toMatch(/useJobScroll\(\{\s*projectSlug: \(\) => unref\(pageSlug\),\s*progress: \(\) => progressFor\(unref\(pageSlug\)\),\s*serverSlug: \(\) => unref\(liveResult\)\?\.slug,\s*serverJob: \(\) => unref\(serverJob\),\s*liveEl: liveSection,\s*failureEl: jobErrorEl,(?:\s*\/\/[^\n]*)*\s*refusal: \(\) => filesStore\.getters\.nestRefusals,\s*refusalEl: nestRefusalEl,(?:\s*\/\/[^\n]*)*\s*importPosted: \(\) => \(filesStore\.getters\.localImportError \? filesStore\.getters\.localImportErrorParams : null\),\s*importEl: importErrorEl,\s*target: import\.meta\.client \? window : null,/)
         expect(src).toMatch(/serverJobState\(unref\(resultsList\), unref\(pageSlug\)\)/)

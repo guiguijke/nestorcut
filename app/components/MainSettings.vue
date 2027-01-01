@@ -312,7 +312,7 @@
         <SheetImportDialog
             v-if="isLocalProject && !isDemoProject"
             v-model:open="importOpen"
-            :projectSlug="String(route.params.slug || '')"
+            :projectSlug="String((panel?.slug ?? route.params.slug) || '')"
             :replaceIndex="importIndex"
             :editSlug="importSlug"
         />
@@ -320,6 +320,8 @@
 </template>
 
 <script setup>
+import { usePanelFiles, usePanel, withPanelWrite } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
     import { DEFAULT_SHEET, SHEET_PRESETS } from '~/utils/units'
     import { useId } from 'vue'
     import { trackEvent } from '~/utils/track'
@@ -340,7 +342,7 @@
 
     const { t, fmtNumber } = useLocale()
     const { unit, unitLabel, enabled: unitsEnabled, fmtLength, fmtLengthValue, fmtLengthMax, displayToMm } = useUnit()
-    const { getters, actions } = filesStore
+    const { getters, actions } = projectFilesStore
     const { updateParams, updateKerfSafety, updateEdgeDistance, updateSheet, setSheetUnlimited, addSheet, removeSheet } = actions
     const params = computed(() => getters.params)
 
@@ -405,7 +407,8 @@
     }
     // Retirer une tôle importée supprime aussi son enregistrement (jamais une
     // entrée de « tôles récentes » : leur slug commence par `recent-`).
-    const onRemoveSheet = async (index) => {
+    const onRemoveSheet = index => withPanelWrite(panel, () => removeSheetAndShape(index))
+    const removeSheetAndShape = async (index) => {
         const target = sheets.value[index]
         const shapeId = target?.shapeId
         if (sheets.value.length <= 1 && shapeId) {
@@ -535,12 +538,13 @@
     // 3 to compare. Free is radio (1 per nesting). Server re-validates.
     const DIRECTION_ORDER = ['left', 'bottom', 'balanced']
     const { getters: authGetters } = authStore
+    const panel = usePanel()
     const route = useRoute()
     // The shared demo project runs at standard power (4 vcores) but computes
     // ONE direction per nesting — all 3 stay selectable (radio) so newcomers
     // can try each, and the checkboxes always show what the server will
     // actually compute.
-    const isDemoProject = computed(() => route.params.slug === DEMO_PROJECT_SLUG)
+    const isDemoProject = computed(() => (panel?.slug ?? route.params.slug) === DEMO_PROJECT_SLUG)
     const maxDirections = computed(() => {
         if (unref(isDemoProject)) return DEMO_MAX_DIRECTIONS
         const n = unref(authGetters.user)?.compute?.maxDirections

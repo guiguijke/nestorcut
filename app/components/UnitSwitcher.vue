@@ -11,6 +11,8 @@
 </template>
 
 <script setup>
+import { useWorkspace } from '~/utils/projectWorkspace'
+const workspace = useWorkspace()
 const { t } = useLocale()
 const { unit, setUnit, enabled } = useUnit()
 
@@ -33,6 +35,7 @@ watch(
     (to) => {
         if (!enabled.value || !to) return
         filesStore.actions.syncParamsToUnit(to)
+        for (const tab of workspace?.ready.value || []) tab.files.actions.syncParamsToUnit(to)
     },
     { immediate: true }
 )

@@ -300,7 +300,10 @@ watch(() => props.tool, () => cancelDraft())
 const isFieldTarget = (el) => Boolean(el)
     && !el.closest?.('[data-testid^="defect-tool-"]')
     && (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName) || el.isContentEditable)
+import { usePanel } from '~/utils/projectWorkspace'
+const panel = usePanel()
 const onKey = (e) => {
+    if (panel && !panel.active.value) return
     if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()

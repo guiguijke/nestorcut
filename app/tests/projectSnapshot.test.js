@@ -40,7 +40,12 @@ describe('liste des résultats lue ou non : rien n’est remplacé sans savoir',
         expect(index).toMatch(/resultsLoaded: false,/)
         expect(index).toMatch(/function setResults\(results, loaded = true\) \{\s*state\.resultsList = \[\.\.\.results\]\s*state\.resultsLoaded = loaded/)
         expect(read('../components/UserResults.vue')).toMatch(/setResults\(\[\], false\)/)
-        expect(read('../components/SheetImportDialog.vue')).toMatch(/const hasResult = !globalStore\.getters\.resultsLoaded\s*\|\|/)
+        const dialog = read('../components/SheetImportDialog.vue')
+        expect(dialog).toContain('const hasResult = !(panel?.loaded.value ?? globalStore.getters.resultsLoaded)')
+        expect(dialog).toContain('panel?.rows.value ?? globalStore.getters.resultsList')
+        const workspace = read('../composables/useProjectWorkspace.js')
+        expect(workspace).toContain('tab.rows.value = rows.filter(row => row.projectSlug === id)')
+        expect(workspace).toContain('tab.loaded.value = true')
     })
 
     it('la fenêtre d’un calcul en échec lit le même drapeau local que la carte', () => {

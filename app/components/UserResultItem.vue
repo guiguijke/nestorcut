@@ -165,6 +165,8 @@
 </template>
 
 <script setup>
+import { usePanelFiles, useWorkspace, withPanelWrite } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import { sizeType } from '~~/constants/size.constants';
 import { themeType } from '~~/constants/theme.constants';
 import { statusType } from "~~/constants/status.constants";
@@ -393,7 +395,10 @@ const isResultNexting = computed(() => {
 // suffit à retirer l'action Annuler, même si le dessin a déjà été évincé.
 const route = useRoute()
 const owner = () => unref(authStore.getters.user)?.id
-const canCancel = computed(() => isResultNexting.value && !!owner() && !!props.result.slug
+const workspace = useWorkspace()
+const cancelPanel = computed(() => workspace?.ready.value.find(tab => tab.slug === props.result.projectSlug))
+// A job can only be cancelled in the window holding its project's lock.
+const canCancel = computed(() => (!workspace || !!cancelPanel.value) && isResultNexting.value && !!owner() && !!props.result.slug
     && localPhaseFor(props.result.slug, props.result.projectSlug) !== 'done')
 const action = shallowRef(null)
 const cancelling = computed(() => !!action.value)
@@ -413,7 +418,7 @@ watchSyncEffect(() => {
         action.value = null
         return
     }
-    const files = filesStore.getters
+    const files = projectFilesStore.getters
     const target = files.localSubmission?.slug || rows.find(item => item.projectSlug === project)?.slug
     if (!isOnJobProject(route.params.slug, files.projectSlug, project) || target !== slug) attempt.rearm = false
 })
@@ -426,10 +431,10 @@ const cancelNesting = async () => {
     if (action.value !== attempt) return
     try {
         // Le registre arrête aussi les calculs en file et les zones.
-        const confirmed = await cancelJob(slug)
+        const confirmed = await withPanelWrite(cancelPanel.value, () => cancelJob(slug))
         if (action.value !== attempt) return
         if (!confirmed) action.value = null
-        else if (attempt.rearm) filesStore.actions.resetLastParams()
+        else if (attempt.rearm) projectFilesStore.actions.resetLastParams()
     } catch (error) {
         if (action.value !== attempt) return
         action.value = null
@@ -640,7 +645,8 @@ const hasReport = computed(() => {
 
 const scrollToReport = useResultScrollToReport();
 const openReport = () => {
-    scrollToReport.value = true;
+    const target = workspace?.current.value?.report ?? scrollToReport
+    target.value = true;
     trackEvent('click_nesting_report_button', { slug: props.result?.slug });
     emit('openModal');
 };

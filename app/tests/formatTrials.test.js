@@ -46,7 +46,11 @@ describe('format selection', () => {
     })
     it('selects the fewest sheets across directions, returning the original index', () => {
         const r = record()
-        expect(assessFormat(r, scope)).toMatchObject({ sheets: 2, placed: 3, option: 1, complete: true })
+        r.alternatives[0].report.totals = { partsAreaMm2: 17000 }
+        r.alternatives[1].report.totals = { partsAreaMm2: 17000.4, densityPct: 42.5 }
+        expect(assessFormat(r, scope)).toMatchObject({
+            sheets: 2, placed: 3, option: 1, complete: true, partsAreaMm2: 17000.4,
+        })
         r.alternatives.unshift(alt([['x', 'x']], { unplaced: 1 }))
         r.unfit = { missing: 1 }
         expect(assessFormat(r, scope)).toMatchObject({ sheets: 2, option: 2, complete: true })

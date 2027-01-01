@@ -1,7 +1,8 @@
 
-import { computed, customRef, reactive, readonly, watch } from 'vue'
+import { computed, customRef, reactive, readonly, ref, watch } from 'vue'
 import { API_ROUTES } from './apiRoutes'
 import { beginRestoreContext, visibleOwner } from './restoreContext'
+import { createLayerReview, isLayerFile } from './dxfLayerReview'
 import { processingType } from '~~/constants/files.constants'
 import { convertInputValue, displayToMm, mmToDisplay, DEFAULT_SHEET, equivalentSheetPreset, MM_PER_INCH, unitLabel } from '~/utils/units'
 import {
@@ -118,6 +119,29 @@ function persistSnapshotsToStorage() {
 }
 loadSnapshotsFromStorage()
 
+// Only these hand-offs cross editor boundaries. Home can start a second
+// project before the first one has finished loading its files.
+const pendingLocalFiles = new Map()
+
+export function createProjectFilesStore({ isActive = () => true } = {}) {
+    return createStore(isActive)
+}
+
+// Home, SSR and consumers outside a project keep the original entry point.
+export const filesStore = createStore()
+
+// Bind every action (including its async continuations), computed and timer
+// to ONE editor. Selecting another tab must never redirect a pending write.
+function createStore(isActive) {
+const scoped = import.meta.client && Boolean(isActive)
+const ownerAtOpen = scoped ? visibleOwner() : null
+const closed = ref(false)
+const available = () => !closed.value && (!scoped || ownerAtOpen === visibleOwner())
+const foreground = () => available() && (!scoped || isActive())
+const uploads = new Set()
+const layers = createLayerReview()
+const pendingWrites = reactive(new Set())
+
 // Posé par la page (démo) juste après avoir appliqué ses défauts curated
 // au montage : setProjectFiles (async, APRÈS le setup) ne doit alors pas
 // écraser ces params par les défauts d'usine — première visite seulement.
@@ -149,12 +173,13 @@ function ratioMapOf(files) {
 function snapshotCurrentProject() {
     // Snapshots belong to the tab (sessionStorage): on the server this Map
     // would be shared by every request of the process.
-    if (!import.meta.client) return
+    if (!import.meta.client || !available()) return
     const state = filesState()
-    if (state.projectSlug == null) return
+    if (state.projectSlug == null || state.snapshotOwner !== visibleOwner()) return
     if (state.pendingCuratedFor != null) return
     projectSnapshots.set(state.projectSlug, {
         v: SNAPSHOT_VERSION,
+        owner: state.snapshotOwner,
         params: JSON.parse(JSON.stringify(state.params)),
         paramsUnit: state.paramsUnit,
         countBySlug: Object.fromEntries(
@@ -180,7 +205,7 @@ function snapshotCurrentProject() {
 // pagehide en filet de sécurité (charge d'onglet, F5).
 let snapshotPersistTimer = null
 function scheduleSnapshotPersist() {
-    if (!import.meta.client) return
+    if (!import.meta.client || !available()) return
     if (snapshotPersistTimer) clearTimeout(snapshotPersistTimer)
     snapshotPersistTimer = setTimeout(() => {
         snapshotPersistTimer = null
@@ -195,6 +220,7 @@ function createFilesState() {
     const state = reactive({
         projectFiles: null,
         projectSlug: null,
+        snapshotOwner: null,
         projectName: '',
         projectDemo: false,
         // J-090 : projet « 100 % privé » — fichiers en IndexedDB, jamais uploadés.
@@ -395,7 +421,7 @@ function createFilesState() {
     return state
 }
 
-// Client: one tab = one user, the module singleton is the store.
+// One state per client editor. SSR still resolves state per Nuxt request.
 const clientState = import.meta.client ? createFilesState() : null
 
 // Server: ONE Nitro process renders every request. [slug].vue loads the
@@ -432,28 +458,30 @@ let updateTimer
 // J-090 : fichiers déposés sur la home à la création d'un projet « 100 %
 // privé » — la page projet les consomme à l'arrivée pour l'import navigateur
 // (module state : des File objects ne survivent pas une navigation).
-let pendingLocalFiles = null
 function setPendingLocalFiles(files, slug, owner, switchedForJob = false) {
+    if (!import.meta.client) return
     const context = beginRestoreContext()
     if (!slug || !owner || context.owner !== owner || !Array.isArray(files) || !files.length) {
         context.stop()
         return
     }
-    pendingLocalFiles?.discard()
+    pendingLocalFiles.get(slug)?.discard()
     const batch = { files, slug, context, switchedForJob, discard }
-    pendingLocalFiles = batch
+    pendingLocalFiles.set(slug, batch)
+    const stop = watch(visibleOwner, discard, { flush: 'sync' })
     function discard() {
-        if (pendingLocalFiles === batch) pendingLocalFiles = null
+        if (pendingLocalFiles.get(slug) === batch) pendingLocalFiles.delete(slug)
+        stop()
         context.stop()
     }
     return discard
 }
 function consumePendingLocalFiles(slug, loaded) {
-    const batch = pendingLocalFiles
+    const batch = pendingLocalFiles.get(slug)
     if (!batch) return null
+    if (loaded === true && filesState().projectSlug !== API_ROUTES.PROJECT(slug)) return null
     batch.discard()
-    if (loaded !== true || batch.slug !== slug || !batch.context.isCurrent()
-        || filesState().projectSlug !== API_ROUTES.PROJECT(slug)) return null
+    if (loaded !== true || !batch.context.isCurrent()) return null
     return { files: batch.files, switchedForJob: batch.switchedForJob }
 }
 
@@ -492,6 +520,7 @@ function leaveProject(path) {
 }
 
 async function getProject(path, fetchOpts = {}) {
+    if (!available()) return
     // Resolve the request's state (and, on the server, its nuxtApp) BEFORE
     // the first await: the Nuxt context is only guaranteed synchronously.
     const state = filesState()
@@ -502,7 +531,7 @@ async function getProject(path, fetchOpts = {}) {
     // Un retour au même compte ne rend pas à nouveau valide une lecture en vol.
     const context = import.meta.client ? beginRestoreContext() : null
     const revision = ++state.projectReadRevision
-    const current = () => revision === state.projectReadRevision && path === state.lastProjectRequest
+    const current = () => available() && revision === state.projectReadRevision && path === state.lastProjectRequest
         && (!context || context.isCurrent())
     state.vaultBlockedPath = null
     try {
@@ -575,12 +604,13 @@ async function getProject(path, fetchOpts = {}) {
                 // Only the browser's own read can open its teleported dialog.
                 if (import.meta.server) return
                 state.vaultBlockedPath = path
+                if (!foreground()) return
                 const vaultUnlockDialog = useVaultUnlockDialog();
                 vaultUnlockDialog.value = true;
                 return
             }
             console.error('Error fetching project:', error)
-            navigateTo("/home");
+            if (foreground()) navigateTo("/home");
         }
         // Server: run in THIS request's app. Without it the 404 of a foreign
         // slug redirected a concurrent render to /home, or threw NUXT_E1001
@@ -602,7 +632,8 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
     // l'autre, la démo comprise). Sur un rechargement du MÊME projet
     // (upload de fichiers), le comportement historique est conservé :
     // les counts/rotations sélectionnés sont portés par slug.
-    const sameProject = path != null && path === state.projectSlug
+    const owner = import.meta.client ? visibleOwner() : null
+    const sameProject = path != null && path === state.projectSlug && state.snapshotOwner === owner
     if (!sameProject) {
         snapshotCurrentProject()
     }
@@ -612,8 +643,10 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
     const pending = state.pendingCuratedFor
     const keepCurated = pending != null && path === pending
     const strayCurated = pending != null && !keepCurated
+    const saved = projectSnapshots.get(path)
+    const mine = (saved?.owner ?? null) === owner ? saved : null
     const snap = ((!sameProject || strayCurated) && path != null)
-        ? projectSnapshots.get(path) ?? localRecords?.find(r => r.archiveSettings)?.archiveSettings
+        ? mine ?? localRecords?.find(r => r.archiveSettings)?.archiveSettings
         : null
     const countBySlug = new Map(
         sameProject
@@ -635,7 +668,7 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
         : snap?.priorityBySlug
     // Archive copies and reopened .nestorcut projects have initial selections
     // in IndexedDB. The current tab takes precedence, including zero counts.
-    const defaults = !sameProject && !projectSnapshots.has(path) && localRecords
+    const defaults = !sameProject && !mine && localRecords
     const priorities = { ...priorityBySlug }
     if (defaults) for (const { slug, archiveSelection: selection } of defaults) {
         if (!selection) continue
@@ -656,6 +689,7 @@ function setProjectFiles(files, path, state = filesState(), localRecords = null)
             ? { maxFillPriority: priorities[file.slug] } : {}),
     }))
     state.projectSlug = path ?? null
+    state.snapshotOwner = owner
     if (sameProject && localRecords) publishJobCounts(state, localRecords)
     if (!sameProject) {
         state.localImportError = ''
@@ -718,7 +752,7 @@ async function openFicheScale(file) {
     const state = filesState()
     if (serverProjectLocked(state)) return
     const { useAdvancedImport } = await import('./advancedImport')
-    const adv = useAdvancedImport()
+    const adv = useAdvancedImport(filesStore)
     try {
         let parts
         if (state.projectLocal) {
@@ -729,6 +763,7 @@ async function openFicheScale(file) {
             const data = await $fetch(`/api/files/project/geometry/${file.slug}`)
             parts = data?.parts || []
         }
+        if (!available()) return
         if (!parts.length) throw new Error('localImport.noParts')
         adv.openFicheScale({ slug: file.slug, name: file.name, parts })
         if (!adv.preview.sheet) {
@@ -758,7 +793,7 @@ async function openFicheScale(file) {
  */
 async function awaitFilesDone(projectPath, timeoutMs = 300000) {
     const t0 = Date.now()
-    while (Date.now() - t0 < timeoutMs) {
+    while (available() && Date.now() - t0 < timeoutMs) {
         try {
             const data = await $fetch(projectPath)
             const files = data?.files || []
@@ -790,7 +825,8 @@ async function applyFicheScale(options) {
     const state = filesState()
     if (serverProjectLocked(state)) return
     const { useAdvancedImport } = await import('./advancedImport')
-    const adv = useAdvancedImport()
+    if (!available()) return
+    const adv = useAdvancedImport(filesStore)
     const slug = adv.preview.pending[0]?.ficheSlug
     adv.cancel()
     if (!slug) return
@@ -801,7 +837,7 @@ async function applyFicheScale(options) {
             const { getLocalFile } = await import('./localFilesStore')
             const { scaleLocalFiche } = await import('./localImport')
             const record = await getLocalFile(slug)
-            if (record) await scaleLocalFiche(record, options)
+            if (record && available()) await scaleLocalFiche(record, options)
         } else {
             const body = options?.scaleTarget
                 ? { mode: options.scaleTarget.mode, mm: Number(options.scaleTarget.mm) }
@@ -828,7 +864,7 @@ async function resetFicheScale(file) {
             const { getLocalFile } = await import('./localFilesStore')
             const { resetLocalFicheScale } = await import('./localImport')
             const record = await getLocalFile(file.slug)
-            if (record) await resetLocalFicheScale(record)
+            if (record && available()) await resetLocalFicheScale(record)
         } else {
             await $fetch(`/api/files/${file.slug}/scale`, {
                 method: 'PATCH',
@@ -862,7 +898,7 @@ async function explodeFiche(file) {
             const { getLocalFile } = await import('./localFilesStore')
             const { explodeLocalFiche } = await import('./localImport')
             const record = await getLocalFile(parentSlug)
-            if (record) await explodeLocalFiche(record)
+            if (record && available()) await explodeLocalFiche(record)
         } else {
             await $fetch(`/api/files/${parentSlug}/explode`, { method: 'POST' })
             await awaitFilesDone(state.projectSlug, 600000)
@@ -912,7 +948,6 @@ async function explodeFiche(file) {
 async function importDxfReplacingJobFiche(file, slug, options = {}) {
     const state = filesState()
     const { importLocalFiles } = await import('./localImport')
-    const { isLayerFile } = await import('./dxfLayerReview')
     options.signal.throwIfAborted()
     // Explicit layer review imports an independent drawing. Never replace
     // a same-named SheetCam source with differently classified geometry.
@@ -955,11 +990,12 @@ async function addFiles(files, slug) {
         const controller = new AbortController()
         // Ne pas reprendre un dépôt après un aller-retour du projet ou du
         // compte, même pendant le même tour de la boucle d'événements.
-        const current = () => state.projectLocal && state.projectSlug === path
+        const current = () => available() && state.projectLocal && state.projectSlug === path
             && state.lastProjectRequest === path && state.localDropVisit === visit
             && visibleOwner() === owner && !authStore.getters.logoutPending
         if (!current()) return
         const stop = watch(current, () => controller.abort(), { flush: 'sync' })
+        uploads.add(controller)
         try {
             await addLocalFiles(files, slug, controller.signal, current)
         } catch {
@@ -970,6 +1006,7 @@ async function addFiles(files, slug) {
             state.localImportErrorParams = {}
         } finally {
             stop()
+            uploads.delete(controller)
         }
         return
     }
@@ -1084,7 +1121,7 @@ async function addLocalFiles(files, slug, signal, current) {
     // un nom venu du binaire d'un `.job` remplace cette fiche en place.
     try {
         for (const file of files) {
-            await importDxfReplacingJobFiche(file, slug, { reviewLayers: true, signal })
+            await importDxfReplacingJobFiche(file, slug, { reviewLayers: layers.review, signal })
             signal.throwIfAborted()
         }
     } catch (err) {
@@ -1123,6 +1160,7 @@ async function uploadToServer(files, slug) {
     let busyLots = 0
     let failedLots = 0
     for (let i = 0; i < list.length; i += MAX_UPLOAD_FILES) {
+        if (!available()) return
         const lot = list.slice(i, i + MAX_UPLOAD_FILES)
         const formData = new FormData()
         formData.append('projectName', state.projectName)
@@ -1789,7 +1827,7 @@ async function nest(slug, trialFormat = null) {
     // et pouvait doubler la charge de quota.
     if (state.nestBusy) return
     // Le même chemin (notamment la démo) peut rester ouvert sous un autre compte.
-    const context = beginRestoreContext()
+    const context = beginRestoreContext(available)
     state.nestBusy = true
     state.nestRearmed = false
     // Course (constat 5 + reliquats de la revue adverse) : tout ce que nest()
@@ -1842,7 +1880,7 @@ async function nest(slug, trialFormat = null) {
                 state.localSubmission = state.projectLocal && context.owner && data?.slug
                     ? { slug: data.slug, owner: context.owner, body: submittedBody }
                     : null
-                setModalNestData(data)
+                if (foreground()) setModalNestData(data)
             }
         } catch (error) {
             if (!context.isCurrent()) return
@@ -1902,7 +1940,7 @@ async function nest(slug, trialFormat = null) {
                 // disabled — it would only offer a "Coming soon" CTA.
                 // AGENTS #29 : l'override runtime arrive en CHAÎNE ('true').
                 const paidDisabled = flagOn(useRuntimeConfig().public.paidPlansDisabled)
-                if (!paidDisabled) {
+                if (!paidDisabled && foreground()) {
                     // D13 : la fenêtre sait pourquoi elle s'ouvre (quota épuisé).
                     useBuyCreditsContext().value = { source: 'quota' }
                     const buyCreditsDialog = useBuyCreditsDialog();
@@ -1913,11 +1951,13 @@ async function nest(slug, trialFormat = null) {
             if (error?.data?.statusMessage === 'email_not_verified') {
                 // Local account without a confirmed email — send the user to
                 // the verification page (with a resend button).
+                if (!foreground()) return
                 const router = useRouter()
                 router.push({ path: '/auth/check-email' })
                 return
             }
             if (error?.data?.statusMessage === 'vault_locked') {
+                if (!foreground()) return
                 const vaultUnlockDialog = useVaultUnlockDialog();
                 vaultUnlockDialog.value = true;
                 return
@@ -1987,22 +2027,57 @@ function projectFileSettings() {
 function seedProjectSnapshot(path, snap) {
     if (!import.meta.client || path == null || !snap) return
     projectSnapshots.delete(path)
-    projectSnapshots.set(path, snap)
+    projectSnapshots.set(path, { ...snap, owner: visibleOwner() })
     if (projectSnapshots.size > PROJECT_SNAPSHOT_MAX) {
         projectSnapshots.delete(projectSnapshots.keys().next().value)
     }
     persistSnapshotsToStorage()
 }
 
-// Client: plain computeds over the tab's singleton, as before. Server: a ref
+// Client: computeds over this editor. Server: a ref
 // resolved on every read — a module-level computed would cache the first
 // request's state for every later one.
 const getter = (read) => import.meta.client
     ? computed(() => read(clientState))
     : customRef(() => ({ get: () => read(filesState()), set: () => {} }))
 
-export const filesStore = readonly({
+function dispose() {
+    if (!scoped) return
+    if (!closed.value) {
+        snapshotCurrentProject()
+        closed.value = true
+        clearTimeout(snapshotPersistTimer)
+        clearTimeout(updateTimer)
+        if (typeof window !== 'undefined') window.removeEventListener('pagehide', snapshotCurrentProject)
+        stopOwner()
+        for (const controller of uploads) controller.abort()
+    }
+    // A write that already reached IndexedDB must finish before the next
+    // editor gets the lock. Calling dispose again returns the same barrier.
+    if (pendingWrites.size) return Promise.allSettled(pendingWrites)
+}
+
+const stopOwner = scoped ? watch(visibleOwner, dispose, { flush: 'sync' }) : null
+function bindActions(methods) {
+    if (!scoped) return methods
+    const writes = new Set([addFiles, applyFicheScale, resetFicheScale, explodeFiche])
+    return Object.fromEntries(Object.entries(methods).map(([name, method]) => {
+        function run(...args) {
+            if (!available()) return
+            const result = method(...args)
+            if (!writes.has(method)) return result
+            pendingWrites.add(result)
+            return result.finally(() => pendingWrites.delete(result))
+        }
+        return [name, run]
+    }))
+}
+
+const filesStore = readonly({
+    dispose,
+    layers,
     getters: {
+        fileBusy: computed(() => pendingWrites.size > 0),
         projectFiles: getter((state) => state.projectFiles),
         projectSlug: getter((state) => state.projectSlug),
         vaultBlockedPath: getter((state) => state.vaultBlockedPath),
@@ -2067,7 +2142,7 @@ export const filesStore = readonly({
             return ''
         })
     },
-    actions: {
+    actions: bindActions({
         setProjectFiles,
         setProjectName,
         setPendingLocalFiles,
@@ -2104,5 +2179,7 @@ export const filesStore = readonly({
         resetLastParams,
         projectFileSettings,
         seedProjectSnapshot,
-    }
+    })
 })
+return filesStore
+}

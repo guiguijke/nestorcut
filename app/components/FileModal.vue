@@ -72,15 +72,17 @@ import { themeType } from '~~/constants/theme.constants';
 import { composeFindingList } from '~/composables/importFindings';
 import { dxfLayerText } from '~/utils/dxfLayerText'
 
+import { usePanel } from '~/utils/projectWorkspace'
+const panel = usePanel()
 const { getters } = globalStore;
-const fileModalData = computed(() => getters.fileModalData);
+const fileModalData = computed(() => panel?.file.value ?? getters.fileModalData);
 
 const { t, fmtNumber, locale } = useLocale();
 const findingList = computed(() =>
     composeFindingList(fileModalData.value?.findings, t, (v) => fmtNumber(v, 0), (v) => fmtNumber(v, 2)),
 );
 
-const isFullScreen = useFullScreen();
+const isFullScreen = panel?.fullscreen ?? useFullScreen();
 const updateFullScreen = () => {
     isFullScreen.value = !unref(isFullScreen);
     localStorage.setItem('isFullScreen', unref(isFullScreen));

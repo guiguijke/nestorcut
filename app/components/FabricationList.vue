@@ -79,6 +79,8 @@
 </template>
 
 <script setup>
+import { usePanelFiles } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import {
     editableFabricationFile, fabricationTemplate, previewFabricationList, readFabricationCsv,
 } from '~/utils/fabricationList'
@@ -90,7 +92,7 @@ const props = defineProps({
 })
 const { t, locale } = useLocale()
 const msg = computed(() => fabricationListMessages[locale.value] || fabricationListMessages.en)
-const path = computed(() => filesStore.getters.projectSlug)
+const path = computed(() => projectFilesStore.getters.projectSlug)
 const eligible = computed(() => props.files.filter(editableFabricationFile).length)
 const input = ref(null)
 const open = ref(false)
@@ -168,7 +170,7 @@ function download() {
 function apply() {
     const changes = preview.value?.changes
     if (props.busy || !changes?.length) return
-    if (!filesStore.actions.updateFabricationCounts(path.value, changes)) {
+    if (!projectFilesStore.actions.updateFabricationCounts(path.value, changes)) {
         problem.value = { code: 'stale' }
         return
     }
@@ -179,7 +181,7 @@ function apply() {
 
 function restore() {
     if (props.busy || !undo.value.length) return
-    notice.value = filesStore.actions.updateFabricationCounts(path.value, undo.value) ? 'restored' : 'stale'
+    notice.value = projectFilesStore.actions.updateFabricationCounts(path.value, undo.value) ? 'restored' : 'stale'
     undo.value = []
 }
 </script>

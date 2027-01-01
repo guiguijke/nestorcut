@@ -25,6 +25,7 @@ import { unref } from 'vue'
 import { beginRestoreContext } from './restoreContext'
 import { API_ROUTES } from './apiRoutes'
 import { globalStore } from './index'
+import { acquireProjectLock } from '../utils/projectLock'
 import { titleFromFileName } from '../utils/projectTitle'
 
 /**
@@ -84,8 +85,7 @@ export function removeProjectFromStore(slug) {
  * @param {{ currentSlug?: string, restore?: object }} options — slug de la page projet
  *   éventuellement affichée (route.params.slug), pour le navigateTo('/home').
  * @returns {Promise<{ ok: true } | { ok: false, errorKey: string }>}
- *   errorKey = 'project.deleteErrorActive' (409, un calcul tourne) ou
- *   'project.deleteError' (tout autre échec) — à traduire par t(errorKey).
+ *   errorKey distingue le verrou de l'éditeur et les refus du serveur.
  */
 export async function deleteProject(project, { currentSlug, restore } = {}) {
     if (restore) return removeProject(project, currentSlug, restore, true)
@@ -101,6 +101,26 @@ export async function deleteProject(project, { currentSlug, restore } = {}) {
 const stale = Object.freeze({ ok: false, errorKey: 'project.deleteError' })
 
 async function removeProject(project, currentSlug, context, rollback = false) {
+    // Une restauration avortée nettoie un nouveau projet qui n'a jamais
+    // été ouvert. Elle conserve sa procédure de reprise et son contexte.
+    if (rollback || !import.meta.client) return performRemoval(project, currentSlug, context, rollback)
+    if (!context.owner || !context.sameOwner()) return stale
+    let lock
+    try {
+        lock = await acquireProjectLock(context.owner, project.slug)
+    } catch {
+        return { ok: false, errorKey: 'projectTabs.unavailable' }
+    }
+    if (!lock) return { ok: false, errorKey: 'projectTabs.closeBeforeDelete' }
+    try {
+        // Garder le verrou du DELETE jusqu'à la fin de la purge IndexedDB.
+        return await performRemoval(project, currentSlug, context, false)
+    } finally {
+        await lock.release()
+    }
+}
+
+async function performRemoval(project, currentSlug, context, rollback) {
     if (!context.sameOwner()) return stale
     try {
         await $fetch(API_ROUTES.PROJECT(project.slug), { method: 'DELETE', ...context.request })

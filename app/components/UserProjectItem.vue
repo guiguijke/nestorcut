@@ -113,6 +113,9 @@
 </template>
 
 <script setup>
+import { usePanelFiles, useWorkspace } from '~/utils/projectWorkspace'
+const workspace = useWorkspace()
+const projectFilesStore = usePanelFiles(filesStore)
 import { computed, onBeforeMount, onBeforeUnmount, onMounted, toRefs, unref } from 'vue';
 import { iconType } from '~~/constants/icon.constants';
 import { sizeType } from '~~/constants/size.constants';
@@ -145,7 +148,9 @@ const { t } = useLocale()
 // current project needs a refresh (e.g. after dismissing the key dialog).
 function refreshCurrentProject(event) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return
-    if (route.params.slug === project.slug) return filesStore.actions.getProject(API_ROUTES.PROJECT(project.slug))
+    if (workspace && (workspace.current.value?.status.value !== 'ready'
+        || projectFilesStore.getters.projectSlug === API_ROUTES.PROJECT(project.slug))) return
+    if (route.params.slug === project.slug) return projectFilesStore.actions.getProject(API_ROUTES.PROJECT(project.slug))
 }
 
 const projectClasses = computed(() => ({

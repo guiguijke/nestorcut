@@ -15,13 +15,15 @@
                     <input v-model="loading" data-testid="sheet-comparison-load" inputmode="decimal" placeholder="0">
                 </label>
             </div>
+            <small>{{ t('sheetCompare.changeHint') }}</small>
             <fieldset v-for="(row, i) of choices" :key="i">
                 <legend>{{ t('settings.sheet', { n: i + 1 }) }}</legend>
                 <div class="fields">
-                    <label v-for="key in ['width', 'height', 'price', 'stock']" :key="key">
+                    <label v-for="key in ['width', 'height', 'price', 'stock', 'change']" :key="key">
                         {{ labels[key] }}
                         <input v-model="row[key]" :data-testid="'sheet-comparison-' + key + '-' + i"
                                :inputmode="key === 'stock' ? 'numeric' : 'decimal'"
+                               :placeholder="key === 'change' ? '0' : undefined"
                                :disabled="running && ['width', 'height'].includes(key)">
                     </label>
                 </div>
@@ -132,7 +134,7 @@ function initialize(event) {
 }
 function add() {
     const next = sheetChoices([...choices.value, ...props.sheets], props.unit)
-    choices.value.push(next[2] || { width: '', height: '', price: '', stock: '' })
+    choices.value.push(next[2] || { width: '', height: '', price: '', stock: '', change: '' })
 }
 const labels = computed(() => ({
     width: t('settings.width') + ' ' + unitLabel(props.unit),
@@ -140,6 +142,7 @@ const labels = computed(() => ({
     price: t('sheetCompare.price'),
     stock: t('report.supply.stock'),
     load: t('sheetCompare.load'),
+    change: t('sheetCompare.change'),
 }))
 const input = computed(() => readSheetChoices(choices.value, props.unit, loading.value))
 const canStart = computed(() => !props.busy && !props.running && !props.blocked && !input.value.error)
@@ -172,8 +175,9 @@ const basis = computed(() => {
     if (differentBudgets) return t('sheetCompare.differentBudgets')
     if (!ranked) return t('sheetCompare.notRanked')
     if (!priced) return t('sheetCompare.byArea')
+    if (report.value.wasteTieBreak) return t('sheetCompare.wasteTie')
     return saving > 0
-        ? t('sheetCompare.saving', { amount: money(saving), percent: fmtPercent(savingPct) })
+        ? t('sheetCompare.saving', { amount: money(saving), percent: savingPct < 0.01 ? '< ' + fmtPercent(0.01, 2) : fmtPercent(savingPct, savingPct < 0.1 ? 2 : 1) })
         : t('sheetCompare.tie')
 })
 
@@ -203,7 +207,12 @@ const cards = computed(() => report.value.rows.map(row => {
         [labels.value.stock, number(row.stock)],
         [t('sheetCompare.purchase'), number(row.extra) + ' · ' + money(row.purchase)],
         [t('sheetCompare.material'), money(row.material)],
+        [t('sheetCompare.wasteArea'), row.wasteArea == null ? '—' : fmtArea(row.wasteArea, props.unit, locale.value)],
+        [t('sheetCompare.wasteCost'), money(row.wasteCost)],
         [t('sheetCompare.handling'), money(row.handling)],
+        [labels.value.change, money(row.change)],
+        [t('sheetCompare.changes'), number(row.changes)],
+        [t('sheetCompare.changeCost'), money(row.changeCost)],
         [t('sheetCompare.difference'), money(row.difference)],
         [t('report.total'), money(row.total)],
     ]
@@ -224,6 +233,8 @@ function download() {
         t('sheetCompare.area') + ' (m²)', labels.value.price, labels.value.stock, labels.value.load,
         t('report.supply.new'), t('sheetCompare.purchase') + ' (€)', t('sheetCompare.material') + ' (€)',
         t('sheetCompare.handling') + ' (€)', t('report.total') + ' (€)', t('sheetCompare.title'),
+        labels.value.change, t('sheetCompare.changes'), t('sheetCompare.changeCost') + ' (€)',
+        t('sheetCompare.wasteArea') + ' (m²)', t('sheetCompare.wasteCost') + ' (€)',
         t('sheetCompare.option'), t('sheetCompare.difference') + ' (€)', t('sheetCompare.budget'), t('sheetCompare.elapsed'),
     ]
     const rows = report.value.rows.map((r, i) => [
@@ -231,6 +242,8 @@ function download() {
         r.result?.placed, r.result?.sheets, r.result?.density,
         r.complete ? Number((r.area / 1e6).toFixed(8)) : '', price(r.price), r.stock, price(report.value.load),
         r.extra, price(r.purchase), price(r.material), price(r.handling), price(r.total), basis.value,
+        price(r.change), r.changes, price(r.changeCost),
+        r.wasteArea == null ? '' : Number((r.wasteArea / 1e6).toFixed(8)), price(r.wasteCost),
         r.result?.option == null ? '' : r.result.option + 1, price(r.difference), r.result?.budgetSec,
         r.result?.elapsedMs == null ? '' : (r.result.elapsedMs / 1000).toFixed(3),
     ])
@@ -302,7 +315,7 @@ legend, header { font-weight: 650; }
 legend { padding: 0 6px; }
 .common, .fields, .cards { display: grid; gap: 12px; }
 .common { grid-template-columns: 2fr 1fr; }
-.fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.fields { grid-template-columns: 1fr 1fr 1.1fr 0.8fr 1.5fr; }
 .cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
 label, small, .note, dt { color: var(--text-2); font-size: var(--fs-13); }
 label { min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; }
@@ -337,13 +350,14 @@ article button { align-self: end; }
 }
 @container (max-width: 610px) {
     .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fields label:last-child { grid-column: 1 / -1; }
     .common { grid-template-columns: 1fr; }
     .workspace { padding: 10px; }
 }
 #sheet-comparison-print { display: none; }
 @media print {
     :global(body:has(> #sheet-comparison-print) > :not(#sheet-comparison-print)) { display: none !important; }
-    #sheet-comparison-print { display: block; color: black; background: white; font: 11pt/1.5 sans-serif; overflow-wrap: anywhere; }
+    #sheet-comparison-print { display: block; color: black; background: white; font: 10pt/1.3 sans-serif; overflow-wrap: anywhere; }
     #sheet-comparison-print table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 1em 0; }
     #sheet-comparison-print th, #sheet-comparison-print td { border: 1px solid #bbb; padding: 4pt; text-align: right; }
     #sheet-comparison-print th:first-child { text-align: left; }

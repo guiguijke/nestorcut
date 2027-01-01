@@ -306,13 +306,13 @@ describe('localSolverRegistry — arbitrage entre onglets', () => {
 
     // Exécuter le vrai rappel du flux de la page, y compris le garde AVANT
     // l'entrée dans le registre. Seuls les imports Nuxt sont injectés.
-    async function reopen(tab) {
-        const page = readFileSync(new URL('../pages/project/[slug].vue', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+    async function reopen(tab, panel = { status: { value: 'ready' } }) {
+        const page = readFileSync(new URL('../components/ProjectEditor.vue', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
         const start = page.indexOf('async (job) => {', page.indexOf('() => pickAwaitingLocal('))
         const callback = page.slice(start, page.indexOf(',\n    { immediate: true }', start))
             .replaceAll('await import(', 'await load(')
         const scope = {
-            attemptedLocalJobs: new Set(), trialSlugs: new Set(), activeLocalSlug: {},
+            panel, attemptedLocalJobs: new Set(), trialSlugs: new Set(), activeLocalSlug: {},
             isLocalComputeEnabled: () => true, useNuxtData: () => ({}),
             currentOrderOwner: () => authStore.getters.user.id,
             load: async name => ({
@@ -352,6 +352,20 @@ describe('localSolverRegistry — arbitrage entre onglets', () => {
         await vi.waitFor(() => expect(tab.progressFor('atelier')?.phase).toBe('cancelled'))
         expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/results/j/local-payload'])
         expect(pending.quotaPending).toBe(true)
+    })
+
+    it('ne démarre pas le calcul si le panneau a été fermé pendant la lecture', async () => {
+        const run = vi.fn()
+        const tab = await freshRegistry(run)
+        const panel = { status: { value: 'ready' } }
+        read.mockImplementationOnce(async () => {
+            panel.status.value = 'closed'
+            return pending
+        })
+        await reopen(tab, panel)
+        expect(read).toHaveBeenCalledOnce()
+        expect(locks.request).not.toHaveBeenCalled()
+        expect(run).not.toHaveBeenCalled()
     })
 
     it('ne transmet pas une ancienne commande après changement de compte pendant la première lecture', async () => {

@@ -15,6 +15,8 @@
 </template>
 
 <script setup>
+import { usePanelFiles } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import { themeType } from '~~/constants/theme.constants'
 import { sizeType } from '~~/constants/size.constants'
 import { beginRestoreContext } from '~/composables/restoreContext'
@@ -39,17 +41,17 @@ async function copy() {
     if (busy.value || !canCopy.value) return
     const { slug, title } = props
     const restore = beginRestoreContext(() => active && props.slug === slug
-        && filesStore.getters.projectSlug === API_ROUTES.PROJECT(slug))
+        && projectFilesStore.getters.projectSlug === API_ROUTES.PROJECT(slug))
     busy.value = true
     failed.value = false
     try {
         if (!restore.owner || !restore.isCurrent()) return
-        const settings = filesStore.actions.projectFileSettings()
+        const settings = projectFilesStore.actions.projectFileSettings()
         const { copyArchive } = await import('~/composables/archiveCopy')
         if (!restore.isCurrent()) return
         const created = await copyArchive({
             slug, title, settings, appVersion, restore,
-            seedProjectSnapshot: filesStore.actions.seedProjectSnapshot,
+            seedProjectSnapshot: projectFilesStore.actions.seedProjectSnapshot,
         })
         if (!restore.isCurrent()) return
         // La copie est complète. Un incident de liste n'annule rien.

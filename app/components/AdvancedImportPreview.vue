@@ -200,13 +200,15 @@ import { SHEET_PRESETS } from '~/utils/units'
 import {
     fitsSheet, resolveScale, useAdvancedImport,
 } from '~/composables/advancedImport'
-import { filesStore } from '~/composables/files'
+import { filesStore as fallbackStore } from '~/composables/files'
+import { usePanelFiles } from '~/utils/projectWorkspace'
+const filesStore = usePanelFiles(fallbackStore)
 
 const emit = defineEmits(['apply'])
 
 const { t } = useLocale()
 const { unit, unitLabel, mmToDisplay, displayToMm, fmtLengthValue } = useUnit()
-const adv = useAdvancedImport()
+const adv = useAdvancedImport(filesStore)
 
 const HANDLE = 12
 const pad = 8

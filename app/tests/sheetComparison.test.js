@@ -36,6 +36,39 @@ describe('sheet comparison — quotes in cents', () => {
         expect(high.saving).toBe(300)
         expect(high.savingPct).toBeCloseTo(3.40909)
     })
+    it('charges only transitions after the first sheet, in addition to loading every sheet', () => {
+        const report = price([{ ...first, change: '3,01' }, { ...second, change: '40' }], '4')
+        expect(report.rows[0]).toMatchObject({ index: 1, total: 7900, changes: 0, changeCost: 0, handling: 400 })
+        expect(report.rows[1]).toMatchObject({
+            index: 0, changes: 1, changeCost: 301, total: 7901, handling: 800, purchase: 3400,
+        })
+        expect(report.saving).toBe(1)
+        const many = price([{ ...first, change: '0.29', stock: '1000' }, second], '',
+            [{ ...results[0], sheets: 1000 }, results[1]])
+        expect(many.rows[1]).toMatchObject({ changes: 999, changeCost: 28971, purchase: 0, total: 3428971 })
+    })
+    it('values waste from measured net area once at the material price, without charging it again', () => {
+        const runs = results.map(row => ({ ...row, density: 50, partsAreaMm2: 2001000 }))
+        const report = price([{ ...first, change: '0' }, second], '4', runs)
+        expect(report.rows[0]).toMatchObject({
+            wasteArea: 1999000, wasteCost: 3398, changeCost: 0, material: 6800, total: 7600,
+        })
+        expect(report.rows[1]).toMatchObject({ wasteArea: 2499000, wasteCost: 4165, total: 7900 })
+        const missing = price([{ ...first, price: '' }, second], '4', runs)
+        expect(missing.rows[0]).toMatchObject({ wasteArea: 1999000, wasteCost: null, total: null })
+    })
+    it('uses the smallest measured waste to break an equal minimum cost, even if it takes more sheets', () => {
+        const runs = results.map(row => ({ ...row, partsAreaMm2: 3000000 }))
+        const report = price([{ ...first, change: '3' }, second], '4', runs)
+        expect(report.wasteTieBreak).toBe(true)
+        expect(report.rows.map(r => [r.winner, r.total, r.wasteArea])).toEqual([
+            [true, 7900, 1000000], [false, 7900, 1500000],
+        ])
+    })
+    it.each([undefined, null, NaN, 0, -1, 5000000])('does not infer cost from rounded density for unknown net area %s', partsAreaMm2 => {
+        const report = price([first, second], '0', [{ ...results[0], density: 50, partsAreaMm2 }, results[1]])
+        expect(report.rows[0]).toMatchObject({ wasteArea: null, wasteCost: null })
+    })
     it('shows equal minima and avoids division by zero', () => {
         const report = price([first, second].map(r => ({ ...r, price: '0' })), '')
         expect(report.rows.every(r => r.winner)).toBe(true)
@@ -93,7 +126,7 @@ describe('sheet comparison — form and CSV', () => {
         expect(first.stock).toBe('1')
     })
     it('converts only dimensions from inches; the request never carries costs', () => {
-        const input = readSheetChoices([{ ...first, width: '48', height: '96,5' }, second], 'inch', '5')
+        const input = readSheetChoices([{ ...first, width: '48', height: '96,5', change: '3,50' }, second], 'inch', '5')
         expect(Object.keys(input.formats[0])).toEqual(['width', 'height'])
         expect(input.formats[0].width).toBeCloseTo(1219.2)
         expect(input.formats[0].height).toBeCloseTo(2451.1)
@@ -101,6 +134,7 @@ describe('sheet comparison — form and CSV', () => {
     it('rejects invalid numbers, equivalent sizes and fractions of a cent', () => {
         for (const patch of [
             { stock: '1.1' }, { price: '-1' }, { price: '0.005' }, { width: '0' },
+            { change: '-1' }, { change: '1.009' }, { change: '1e2' },
             { height: '1e9' }, { width: '1500,0', height: '3000.0' },
         ]) expect(price([{ ...first, ...patch }, second], '0')).toBeNull()
         expect(price([first, second], '1,234')).toBeNull()

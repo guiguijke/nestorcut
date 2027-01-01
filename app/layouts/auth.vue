@@ -4,6 +4,7 @@
             :theme="themeType.primary"
             class="main__header"
         />
+        <ProjectTabs />
         <main class="main__content content">
             <div class="content__controls controls">
                 <div :class="{'controls__bg--open': projectsIsOpen || resultsIsOpen}" @click="close" class="controls__bg"></div>
@@ -25,8 +26,15 @@
                 />
             </div>
             <UserProjects ref="projectsPane" :inert="paneInert(projectsIsOpen)" @closeAside="close" :class="{'content__projects--open': projectsIsOpen}" class="content__projects"/>
-            <slot />
-            <UserResults ref="resultsPane" :inert="paneInert(resultsIsOpen)" @closeAside="close" :class="{'content__results--open': resultsIsOpen}" class="content__results" />
+            <div class="content__workspace">
+                <slot />
+                <ProjectScope v-for="tab in ready" :key="tab.key" :tab="tab">
+                    <KeepAlive>
+                        <LazyProjectEditor v-if="tab === current" />
+                    </KeepAlive>
+                </ProjectScope>
+            </div>
+            <UserResults v-show="!route.params.slug || current?.status.value === 'ready'" ref="resultsPane" :inert="paneInert(resultsIsOpen)" @closeAside="close" :class="{'content__results--open': resultsIsOpen}" class="content__results" />
         </main>
         <ChatSupport v-if="supportDialog" />
         <!-- U1 passe 2 : pilule flottante migrée sur UiButton secondary —
@@ -54,6 +62,7 @@ import { themeType } from '~~/constants/theme.constants';
 import { computePolicy } from '~/utils/computePolicy'
 const { browserOnly } = computePolicy(useRuntimeConfig().public)
 const route = useRoute()
+const { ready, current } = useProjectWorkspace()
 const { t } = useLocale()
 const supportDialog = useSupportDialog();
 const buyCreditsDialog = useBuyCreditsDialog();
@@ -218,6 +227,7 @@ const isHomePage = computed(() => {
         align-items: start;
     }
 
+    &__workspace { min-width: 0; }
     &__controls {
         margin-bottom: 16px;
     }

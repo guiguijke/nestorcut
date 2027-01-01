@@ -40,7 +40,10 @@ export function assessFormat(record, { slug, projectSlug, owner, files, format }
         const complete = order.every(f => counts.get(f.slug) === requested.get(f.slug)) && !v.unplaced
         if (best?.complete && (!complete || best.sheets <= sheets)) continue
         if (best && !complete && best.placed >= placed) continue
-        best = { slug, sheets, option, placed, complete, density: altDensityPctOf(alt) }
+        // Net cut area excludes holes and markings, including in rigid groups.
+        // The displayed percentage is rounded and cannot price unused material.
+        best = { slug, sheets, option, placed, complete, density: altDensityPctOf(alt),
+            partsAreaMm2: v.totals?.partsAreaMm2 ?? v.partsAreaMm2 ?? null }
     }
     return best ?? (unverified ? { complete: false, unverified: true } : null)
 }

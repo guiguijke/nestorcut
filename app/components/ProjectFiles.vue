@@ -135,6 +135,8 @@
     </div>
 </template>
 <script setup>
+import { usePanelFiles, usePanel } from '~/utils/projectWorkspace'
+const projectFilesStore = usePanelFiles(filesStore)
 import { processingType } from "~~/constants/files.constants";
 import { themeType } from '~~/constants/theme.constants'
 import FileError from "./FileError.vue";
@@ -195,7 +197,7 @@ const rejectParams = ref({})
 
 // Lot E4-b/E4-c : les actions de fiche passent par le store — lui seul sait
 // si la fiche est locale (IndexedDB) ou serveur (routes + worker).
-const { actions: filesActions } = filesStore
+const { actions: filesActions } = projectFilesStore
 
 // L'index peut changer pendant l'édition (import ou suppression d'une autre fiche).
 const rotationTarget = ref(null)
@@ -301,11 +303,12 @@ const fileIsProcessing = (status) => status === processingType.inProgress
 const fileIsError = (status) => status === processingType.error
 
 const { actions } = globalStore;
-const { setModalFileData } = actions;
+const panel = usePanel();
 
-const fileDialog = useFileDialog();
+const fileDialog = panel?.fileDialog ?? useFileDialog();
 const openModal = (file) => {
-    setModalFileData(file)
+    if (panel) panel.file.value = { ...file }
+    else actions.setModalFileData(file)
     fileDialog.value = true
 }
 </script>

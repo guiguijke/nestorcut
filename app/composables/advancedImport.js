@@ -53,8 +53,10 @@ function blankPreview() {
     }
 }
 
-const state = reactive(blank())
-const preview = reactive(blankPreview())
+// The drawing under review belongs to the project, even while another
+// editor is visible. Weak keys let a closed tab release its preview.
+const previews = new WeakMap()
+const defaultScope = {}
 
 /**
  * Facteur d'échelle pour un dessin dont l'étendue mesurée est
@@ -101,7 +103,11 @@ export function fitsSheet(extent, scale, sheet) {
     return (w <= sw && h <= sh) || (w <= sh && h <= sw)
 }
 
-export function useAdvancedImport() {
+export function useAdvancedImport(scope = defaultScope) {
+    if (!previews.has(scope)) previews.set(scope, {
+        state: reactive(blank()), preview: reactive(blankPreview()),
+    })
+    const { state, preview } = previews.get(scope)
     return {
         state,
         preview,

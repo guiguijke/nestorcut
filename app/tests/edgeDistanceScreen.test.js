@@ -105,7 +105,7 @@ describe('bord égal à l’espacement : comme un champ vide', () => {
         expect(edgeShiftMm(0, 0)).toBe(0)
     })
     it('la page annule le bord via edgeShiftMm', () => {
-        const src = readFileSync(resolve(__dirname, '../pages/project/[slug].vue'), 'utf8')
+        const src = readFileSync(resolve(__dirname, '../components/ProjectEditor.vue'), 'utf8')
         expect(src).toMatch(/edgeShiftMm\(spaceMm, edgeMm\) === 0 \? null : edgeMm/)
     })
 })
@@ -129,7 +129,7 @@ describe('gabarits', () => {
 
 describe('« Nos serveurs » : champ actif, grisé avec sa phrase', () => {
     const settings = readFileSync(resolve(__dirname, '../components/MainSettings.vue'), 'utf8')
-    const page = readFileSync(resolve(__dirname, '../pages/project/[slug].vue'), 'utf8')
+    const page = readFileSync(resolve(__dirname, '../components/ProjectEditor.vue'), 'utf8')
     it('le champ se grise d’après edgeBlock (démo, DWG, calcul navigateur coupé), plus d’après le seul projet local', () => {
         expect(settings).toMatch(/const edgeDisabled = computed\(\(\) => edgeBlock\.value !== null\)/)
         expect(settings).not.toMatch(/edgeDisabled = computed\(\(\) => !isLocalProject/)
