@@ -469,7 +469,7 @@ const jobScroll = useJobScroll({
     active: () => panel.active.value,
     // Le job échoué n'a rien produit et le message propose de réessayer : Nest
     // redevient actif avec les MÊMES réglages (comme après une annulation, AA2).
-    onFailed: () => resetLastParams(),
+    onFailed: () => filesStore.actions.resetLastParams(),
 });
 
 // AF6 : un projet « cet appareil » ne peut PAS réessayer en mode serveur —
@@ -591,7 +591,7 @@ watch(
 );
 const { getters: filesGetters, actions } = filesStore;
 const params = computed(() => filesGetters.params);
-const { setProjectFiles, setProjectName, nest, getProject, consumePendingLocalFiles, resetLastParams } = actions;
+const { setProjectFiles, setProjectName, nest, getProject, consumePendingLocalFiles } = actions;
 const filesCount = computed(() => filesGetters.filesCount);
 // C06 : « 900 pièces · 2 fichiers » — les deux compteurs honnêtes.
 const projectFilesCount = computed(() => (filesGetters.projectFiles || []).length);

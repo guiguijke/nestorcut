@@ -96,7 +96,9 @@ describe('câblage de la page projet', () => {
         expect(src).toMatch(/useJobScroll\(\{\s*projectSlug: \(\) => unref\(pageSlug\),\s*progress: \(\) => progressFor\(unref\(pageSlug\)\),\s*serverSlug: \(\) => unref\(liveResult\)\?\.slug,\s*serverJob: \(\) => unref\(serverJob\),\s*liveEl: liveSection,\s*failureEl: jobErrorEl,(?:\s*\/\/[^\n]*)*\s*refusal: \(\) => filesStore\.getters\.nestRefusals,\s*refusalEl: nestRefusalEl,(?:\s*\/\/[^\n]*)*\s*importPosted: \(\) => \(filesStore\.getters\.localImportError \? filesStore\.getters\.localImportErrorParams : null\),\s*importEl: importErrorEl,\s*target: import\.meta\.client \? window : null,/)
         expect(src).toMatch(/serverJobState\(unref\(resultsList\), unref\(pageSlug\)\)/)
         expect(src).toContain('active: () => panel.active.value')
-        expect(src).toMatch(/onFailed: \(\) => resetLastParams\(\)/)
+        // L'observateur immédiat peut voir un ancien échec dès le montage.
+        expect(src).toMatch(/const filesStore = panel\.files[\s\S]*const jobScroll = useJobScroll\(/)
+        expect(src).toContain('onFailed: () => filesStore.actions.resetLastParams()')
         // Sequential sheet trials keep focus on the comparison, ordinary jobs still scroll.
         expect(src).toMatch(/if \(busy && !trialRunning\.value\) jobScroll\.expectJob\(\)/)
         expect(src).toMatch(/<section ref="liveSection" class="atelier">/)

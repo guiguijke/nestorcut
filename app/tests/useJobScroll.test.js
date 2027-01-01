@@ -398,6 +398,41 @@ describe('useJobScroll, sur le vrai registre local', () => {
             expect(onFailed.mock.calls).toEqual([['srv']])
         })
 
+        it.each(['local', 'SSE'])('un seul trajet vers le bandeau si %s signale l’échec en premier', async (first) => {
+            const page = fakePage({ liveInFlight: true })
+            const { scroll, serverJob } = mount(page)
+            scroll.expectJob()
+            start('a')
+            await frame('a')
+            const echo = async () => {
+                serverJob.value = serverJobState([{ slug: 'a', projectSlug: 'p1', status: 'failed' }], 'p1')
+                await flush()
+            }
+            await (first === 'local' ? fail('a') : echo())
+            expect(names(page)).toEqual(['section', 'banner'])
+            expect(page.bannerWhole()).toBe(true)
+            await (first === 'local' ? echo() : fail('a'))
+            expect(names(page)).toEqual(['section', 'banner'])
+
+            page.y = 0
+            scroll.expectJob()
+            serverJob.value = srv('error', 'autre')
+            await flush()
+            expect(names(page)).toEqual(['section', 'banner', 'banner'])
+        })
+
+        it('un nouvel essai du même job après un échec peut ramener le bandeau', async () => {
+            const page = fakePage({ y: 0 })
+            mount(page)
+            for (let attempt = 0; attempt < 2; attempt++) {
+                page.y = 0
+                start('a')
+                await flush()
+                await fail('a')
+            }
+            expect(names(page)).toEqual(['banner', 'banner'])
+        })
+
         // Mesuré dans le navigateur sur le vrai worker : la pièce à la cote exacte
         // échoue entre deux ticks du flux, le job apparaît directement en erreur.
         describe('job qui échoue avant d’être vu en cours', () => {

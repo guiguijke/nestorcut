@@ -114,11 +114,16 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
         },
     )
 
+    // Le registre local et le flux SSE peuvent annoncer le même échec,
+    // dans les deux ordres, y compris pendant le défilement animé. Ne garder
+    // que les derniers déplacements, même si le projet reste ouvert des jours.
+    const maxRecentFailures = 32
+    const scrolledFailures = new Set()
     const bringFailureIntoView = async (slug) => {
         const view = gesture
         await nextTick()
         const el = failureEl.value
-        if (!visible(view, el)) return
+        if (!visible(view, el) || scrolledFailures.has(slug)) return
         const userMoved = gesture.moved()
         const needed = failureScrollNeeded({
             banner: el.getBoundingClientRect(),
@@ -127,7 +132,14 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
             heading: liveDepartedSlug === slug && !userMoved,
             userMoved,
         })
-        if (needed) el.scrollIntoView({ behavior: behavior(), block: 'center' })
+        if (needed) {
+            scrolledFailures.add(slug)
+            if (scrolledFailures.size > maxRecentFailures) {
+                scrolledFailures.delete(scrolledFailures.values().next().value)
+            }
+            if (liveDepartedSlug === slug) liveDepartedSlug = null
+            el.scrollIntoView({ behavior: behavior(), block: 'center' })
+        }
     }
 
     // Projet du dernier clic sur Nest vu par cette page, consommé par son refus.
@@ -177,6 +189,7 @@ export function useJobScroll({ projectSlug = () => null, progress, serverSlug, s
             ([slug, phase]) => {
                 const expectedNow = server && isExpectedServerJob(slug)
                 if (isActiveLocalPhase(phase)) {
+                    if (runningSlug !== slug) scrolledFailures.delete(slug)
                     if (runningSlug !== slug || runningView !== gesture) {
                         runningSlug = slug
                         runningView = gesture
