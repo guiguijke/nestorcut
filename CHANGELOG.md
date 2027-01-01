@@ -4,6 +4,22 @@ Une entrée par version mise en production. En langage d'atelier — jamais de
 noms de lots internes. La version affichée dans l'en-tête est le
 `MAJEUR.MINEUR` ; ici et dans le pied de page, le numéro complet.
 
+## V0.9.51
+
+*FR*
+
+- Ouvrez plusieurs projets dans les onglets de NestorCut. Passez de l’un à l’autre sans interrompre les calculs ni perdre vos réglages, vos choix de calques DXF ou une retouche en cours.
+- Dans un même profil de navigateur, un projet déjà ouvert reste réservé à sa fenêtre. Pour le reprendre ailleurs, fermez son onglet dans NestorCut, puis cliquez sur **Réessayer** dans l’autre fenêtre.
+- Dans le comparateur, indiquez le coût du remplacement d’une tôle par une autre de même format. Pour trois tôles, le devis compte trois chargements et deux changements.
+- Consultez la surface en chute et sa valeur avant récupération, à l’écran, à l’impression et dans le CSV. Cette valeur est déjà comprise dans le coût matière. À coût égal, le comparateur privilégie la plus petite chute quand les surfaces sont connues.
+
+*EN*
+
+- Open several projects in NestorCut tabs. Switch projects while calculations continue and keep your settings, DXF layer choices and unsaved layout edits.
+- Within one browser profile, only one window can edit a project at a time. To move it to another window, close its NestorCut tab in the first window and retry in the second.
+- Set a cost for replacing a sheet with another of the same size in the format comparison. Three sheets incur three loading charges and two changeovers.
+- See unused sheet area and its value before recovery on screen, in print and in the CSV. This value is already included in material cost. When totals match and areas are known, the comparison favors the layout with less waste.
+
 ## V0.9.50
 
 *FR*
