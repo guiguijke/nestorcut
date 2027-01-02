@@ -226,9 +226,18 @@ fn clip_length_in_body(
 
 /// Visit the intervals in material (including its edges) in millimetres from A.
 pub(crate) fn material_spans(a: Pt, b: Pt, pb: &PreparedBody, mut visit: impl FnMut(f64, f64)) {
+    material_spans_split(a, b, pb, &[], &mut visit);
+}
+
+// Known contour spans also partition the stroke, even when floating-point
+// roundoff puts a shared vertex just off an oblique line.
+pub(crate) fn material_spans_split(a: Pt, b: Pt, pb: &PreparedBody, boundary: &[(f64, f64)], mut visit: impl FnMut(f64, f64)) {
     let len = norm(sub(b, a));
     if len == 0.0 { return; }
     let mut ts: Vec<f64> = vec![0.0, 1.0];
+    for &(lo, hi) in boundary {
+        ts.extend([lo / len, hi / len]);
+    }
     for &(c, d) in &pb.all {
         if let Some(p) = ga::seg_intersection(a, b, c, d) {
             ts.push(dot(sub(p, a), sub(b, a)) / (len * len));

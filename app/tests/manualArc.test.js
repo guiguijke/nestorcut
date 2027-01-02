@@ -137,6 +137,43 @@ describe('échelle des arcs de polyligne', () => {
 })
 
 describe('intégrité des contours après développement des arcs', () => {
+    it('livre les deux demi-cercles à 1 mm du carré du même bloc malgré un jeu entre poses de 2 mm', async () => {
+        const bytes = new TextEncoder().encode([
+            0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES',
+            rectangle(40),
+            0, 'LWPOLYLINE', 5, 'AB', 8, 'CUT', 90, 2, 70, 1,
+            10, 42, 20, 20, 42, 1, 10, 82, 20, 20, 42, 1,
+            0, 'ENDSEC', 0, 'EOF', '',
+        ].join('\n'))
+        const [record] = await importLocalBytes(bytes, 'bloc.dxf', 'atelier')
+        const scaled = await prepareArcRecord(await scaleLocalFiche(record, { scale: 0.5 }))
+        expect(scaled.polylineArcs).toBe(true)
+        const sources = { [scaled.slug]: new Uint8Array(scaled.dxfBytes) }
+        const params = { sheets: [{ width: 500, height: 500, count: 1 }], space: 2, fillHoles: true }
+        const files = [{ ...scaled, count: 1, rotations: [0] }]
+        const built = await buildLocalPayload({ files, params, sources, profile: { timeBudgetSec: 2 } })
+        attachRingHulls(built.payload, built.ringHulls)
+        expect(built.payload.parts).toHaveLength(1)
+        expect(built.payload.parts[0].blockParts).toHaveLength(2)
+        const placed_items = [{ item_id: 0, transformation: { rotation: 0, translation: [210, 230] } }]
+        const out = await assembleBrowserArtifacts({
+            result: { alternatives: [{ bias: 'left', solution: { layouts: [{ container_id: 0, placed_items }] } }] },
+            sources, payload: { ...built.payload, cutSources: built.cutSources }, jobSlug: 'bloc',
+        })
+        expect(out.cutExportError).toBeNull()
+        expect(out.alternatives[0].dxfs).toHaveLength(1)
+        const entities = [...readDxfEntities(out.alternatives[0].dxfs[0].content).values()].flat()
+        const arcs = entities.filter(e => e.type === 'ARC')
+        expect(arcs).toHaveLength(2)
+        for (const arc of arcs) {
+            expect(arc.c).toEqual([241, 240])
+            expect(arc.r).toBe(10)
+        }
+        expect(arcs.map(a => [a.a0, a.a1 % 360])).toEqual(expect.arrayContaining([[180, 0], [0, 180]]))
+        const square = entities.find(e => e.type === 'LWPOLYLINE' && e.layer === 'CUT')
+        expect(arcs[0].c[0] - arcs[0].r - Math.max(...square.verts.map(v => v[0]))).toBe(1)
+    })
+
     function source(bulge, other) {
         const [x, y, side] = other || []
         const second = other ? [0, 'LWPOLYLINE', 5, 'AB', 8, 'OTHER', 90, 4, 70, 1,

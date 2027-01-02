@@ -111,6 +111,45 @@ it('éclate le bloc en laissant son trait à la bonne pièce', async () => {
     expect(children.find(child => child !== marked).layerPlan.marks).toBeNull()
 })
 
+it('réimporte les deux cadres réduits sans raccord, chacun avec son trou et un seul avec sa gravure', async () => {
+    const rows = [0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES']
+    let handle = 16
+    const add = (type, layer, ...fields) => rows.push(0, type, 5, (handle++).toString(16), 8, layer, ...fields)
+    for (const x of [0, 60]) {
+        add('LINE', 'Profil', 10, x, 20, 0, 11, x, 21, 40)
+        add('LINE', 'Profil', 10, x, 20, 40, 11, x + 40, 21, 40)
+        add('LINE', 'Profil', 10, x + 40, 20, 40, 11, x + 40, 21, 0)
+        add('CIRCLE', 'Profil', 10, x + 20, 20, 20, 40, 5)
+    }
+    add('LWPOLYLINE', 'Profil', 90, 3, 70, 0, 10, -10, 20, 0, 10, 50, 20, 0, 10, 110, 20, 0)
+    add('LINE', 'GRAVURE', 10, 64, 20, 8, 11, 96, 21, 8)
+    rows.push(0, 'ENDSEC', 0, 'EOF', '')
+    const bytes = new TextEncoder().encode(rows.join('\n'))
+    const parent = await review({ name: 'cadres.dxf', size: bytes.length, arrayBuffer: async () => bytes.buffer })
+    const scaled = await scaleLocalFiche(parent, { scale: 0.5 })
+    expect(scaled.parts).toHaveLength(2)
+    const children = await explodeLocalFiche(scaled)
+    expect(children).toHaveLength(2)
+    const starts = []
+    for (const child of children) {
+        const { parts } = JSON.parse(geometry.import_file(new Uint8Array(child.dxfBytes), 0.01))
+        expect(parts).toHaveLength(1)
+        expect(parts[0].holes).toHaveLength(1)
+        const x = Math.min(...parts[0].coordinates.map(([u]) => u))
+        starts.push(x)
+        const ink = entities(child.dxfBytes)
+        expect(ink).toHaveLength(5)
+        expect(ink.every(e => e.layer === 'CUT_Profil')).toBe(true)
+        expect(ink.find(e => e.type === 'CIRCLE')).toMatchObject({ c: [x + 10, 10], r: 2.5 })
+        expect(ink.filter(e => e.type === 'LINE').map(e => e.pts)).toEqual(expect.arrayContaining([
+            [x, 0, x, 20], [x, 20, x + 20, 20], [x + 20, 20, x + 20, 0], [x, 0, x + 20, 0],
+        ]))
+        if (x === 0) expect(child.layerPlan.marks).toBeNull()
+        else expect(entities(child.layerPlan.marks)).toMatchObject([{ layer: 'MARK_GRAVURE', pts: [32, 4, 48, 4] }])
+    }
+    expect(starts.sort((a, b) => a - b)).toEqual([0, 30])
+})
+
 it('importe simultanément le même DXF avec un marquage différent par éditeur', async () => {
     const a = createLayerReview(), b = createLayerReview()
     const file = drawing(line)

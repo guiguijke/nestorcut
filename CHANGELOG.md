@@ -12,6 +12,8 @@ noms de lots internes. La version affichée dans l'en-tête est le
 - Dans un même profil de navigateur, un projet déjà ouvert reste réservé à sa fenêtre. Pour le reprendre ailleurs, fermez son onglet dans NestorCut, puis cliquez sur **Réessayer** dans l’autre fenêtre.
 - Dans le comparateur, indiquez le coût du remplacement d’une tôle par une autre de même format. Pour trois tôles, le devis compte trois chargements et deux changements.
 - Consultez la surface en chute et sa valeur avant récupération, à l’écran, à l’impression et dans le CSV. Cette valeur est déjà comprise dans le coût matière. À coût égal, le comparateur privilégie la plus petite chute quand les surfaces sont connues.
+- Une polyligne ouverte et droite peut longer plusieurs pièces. Si les contours sont sans ambiguïté, l’éclatement et l’export DXF conservent chaque segment sans ajouter de coupe entre les pièces.
+- Dans un bloc rigide avec des arcs, les contours peuvent rester plus proches que le jeu demandé entre les exemplaires. NestorCut vérifie toujours les recouvrements et les distances aux bords.
 
 *EN*
 
@@ -19,6 +21,8 @@ noms de lots internes. La version affichée dans l'en-tête est le
 - Within one browser profile, only one window can edit a project at a time. To move it to another window, close its NestorCut tab in the first window and retry in the second.
 - Set a cost for replacing a sheet with another of the same size in the format comparison. Three sheets incur three loading charges and two changeovers.
 - See unused sheet area and its value before recovery on screen, in print and in the CSV. This value is already included in material cost. When totals match and areas are known, the comparison favors the layout with less waste.
+- A straight open polyline can span several parts. When the outlines are unambiguous, splitting parts and exporting DXF now preserve each segment without adding a cut between parts.
+- Inside a rigid block with arcs, outlines can stay closer together than the gap set between copies. NestorCut still checks for overlaps and sheet edge clearance.
 
 ## V0.9.50
 

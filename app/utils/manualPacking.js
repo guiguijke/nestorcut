@@ -119,13 +119,15 @@ function fits(p, sheet, edge) {
         && p.b >= edge - EPS && p.t <= sheet.height - edge + EPS
 }
 
-function inspect(plan) {
+function inspect(plan, rigid = null) {
     const issues = [], sheets = [], shapes = new Map(), keys = new Set()
     if (!finite(plan?.space) || plan.space < 0 || !finite(plan.edge)
-        || !plan.parts || !Array.isArray(plan.sheets) || !plan.sheets.length) {
+        || !plan.parts || !Array.isArray(plan.sheets) || !plan.sheets.length
+        || (rigid && (!finite(rigid.reserve) || rigid.reserve <= 0 || rigid.reserve > plan.space))) {
         return { issues: [{ reason: 'invalid', keys: [] }] }
     }
     const gap = gapThreshold(plan.space)
+    const internalGap = rigid ? gapThreshold(rigid.reserve) : gap
     for (const sheet of plan.sheets) {
         if (!finite(sheet?.width) || sheet.width <= 0 || !finite(sheet.height)
             || sheet.height <= 0 || !Array.isArray(sheet.items)) {
@@ -153,9 +155,13 @@ function inspect(plan) {
         const sweep = placements.slice().sort((a, b) => a.l - b.l)
         for (let i = 0; i < sweep.length; i++) {
             const a = sweep[i]
+            const pose = rigid?.poseByItem.get(a.item)
             for (let j = i + 1; j < sweep.length && sweep[j].l - a.r < gap; j++) {
                 const b = sweep[j]
-                const reason = conflict(a, b, gap)
+                // Même pose rigide : garder les collisions et la réserve de
+                // courbure. Le jeu demandé sépare les poses indépendantes.
+                const samePose = pose !== undefined && pose === rigid.poseByItem.get(b.item)
+                const reason = conflict(a, b, samePose ? internalGap : gap)
                 if (reason) issues.push({ reason, keys: [a.item.key, b.item.key] })
             }
         }
@@ -164,8 +170,8 @@ function inspect(plan) {
     return { issues, sheets, shapes }
 }
 
-export function validateManualPlan(plan) {
-    const { issues } = inspect(plan)
+export function validateManualPlan(plan, rigid = null) {
+    const { issues } = inspect(plan, rigid)
     return { ok: !issues.length, issues }
 }
 

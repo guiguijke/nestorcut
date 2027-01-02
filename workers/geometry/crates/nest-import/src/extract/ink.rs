@@ -1,18 +1,59 @@
-use super::{EPS, PartSelection, distance, mismatch, open_ring, overlap};
+use super::{
+    EPS, ExtractionSource, PartSelection, distance, mismatch, open_ring, overlap, straight_line,
+};
 use crate::ImportError;
 use crate::assemble::{Pt, point_in_ring};
-use crate::attach::{Body, PreparedBody, material_spans, point_in_body};
+use crate::attach::{Body, PreparedBody, material_spans_split, point_in_body};
 use crate::budget::Deadline;
 use crate::dxf::{
     decompose::{bulge_to_arc, primitive_of},
-    entities::Entity,
+    entities::{Entity, Line},
     flatten::flatten_primitive,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 type Edge = (Pt, Pt);
 type GridPoint = (i64, i64);
 type Span = (f64, f64);
+type Coverage = (usize, f64, f64);
+
+struct Stroke {
+    edge: usize,
+    start: f64,
+    end: f64,
+    owner: usize,
+    mark: bool,
+}
+
+// Keep an intact engraving continuing into the material on its own
+// layer. Never infer such an exception for two ordinary contour strokes.
+fn check_strokes(strokes: &mut [Stroke], result: &[Entity]) -> Result<(), ImportError> {
+    let layer = |i| match &result[i] {
+        Entity::Line(l) => &l.common.layer,
+        Entity::LwPolyline(p) => &p.common.layer,
+        Entity::Polyline(p) => &p.common.layer,
+        _ => unreachable!(),
+    };
+    strokes.sort_unstable_by(|a, b| {
+        a.edge
+            .cmp(&b.edge)
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
+    let mut previous: [Option<&Stroke>; 2] = [None, None];
+    for stroke in strokes.iter() {
+        for &other in previous.iter().flatten() {
+            if other.edge == stroke.edge
+                && other.end > stroke.start + EPS
+                && (other.mark == stroke.mark
+                    || layer(other.owner).to_lowercase() == layer(stroke.owner).to_lowercase())
+            {
+                return Err(mismatch());
+            }
+        }
+        previous[stroke.mark as usize] = Some(stroke);
+    }
+    Ok(())
+}
 
 // Polygonization snaps each coordinate to a 0.0001 mm grid. Equal keys
 // certify an entire chord (the endpoint error is bounded by sqrt(2)/10000).
@@ -29,13 +70,13 @@ fn edge_key(a: Pt, b: Pt) -> (GridPoint, GridPoint) {
 
 struct Boundary {
     edges: Vec<Edge>,
-    keys: HashSet<(GridPoint, GridPoint)>,
+    keys: HashMap<(GridPoint, GridPoint), usize>,
 }
 
 impl Boundary {
-    fn new(part: &PartSelection) -> Self {
+    fn new(body: &Body) -> Self {
         let mut edges = Vec::new();
-        for ring in std::iter::once(&part.coordinates).chain(&part.holes) {
+        for ring in std::iter::once(body.outer).chain(body.holes.iter().map(Vec::as_slice)) {
             let ring = open_ring(ring);
             edges.extend(
                 ring.iter()
@@ -44,16 +85,24 @@ impl Boundary {
                     .map(|(&a, &b)| (a, b)),
             );
         }
-        let keys = edges.iter().map(|&(a, b)| edge_key(a, b)).collect();
+        let keys = edges
+            .iter()
+            .enumerate()
+            .map(|(i, &(a, b))| (edge_key(a, b), i))
+            .collect();
         Self { edges, keys }
     }
 
-    fn spans(&self, a: Pt, b: Pt, len: f64) -> Vec<Span> {
-        if self.keys.contains(&edge_key(a, b)) {
+    fn spans(&self, a: Pt, b: Pt, len: f64, mut coverage: Option<&mut Vec<Coverage>>) -> Vec<Span> {
+        if let Some(&i) = self.keys.get(&edge_key(a, b)) {
+            if let Some(hits) = coverage {
+                let (c, d) = self.edges[i];
+                hits.push((i, 0., distance(c, d)));
+            }
             return vec![(0., len)];
         }
         let mut spans = Vec::new();
-        for &(c, d) in &self.edges {
+        for (i, &(c, d)) in self.edges.iter().enumerate() {
             if a[0].min(b[0]) > c[0].max(d[0]) + EPS
                 || a[0].max(b[0]) < c[0].min(d[0]) - EPS
                 || a[1].min(b[1]) > c[1].max(d[1]) + EPS
@@ -63,6 +112,7 @@ impl Boundary {
             }
             // Project the shorter edge on the longer one. Extrapolating the
             // direction of a very short snapped edge magnifies endpoint noise.
+            let before = spans.len();
             if let Some(span) = overlap(a, b, c, d) {
                 spans.push(span);
             } else if overlap(c, d, a, b).is_some() {
@@ -72,6 +122,18 @@ impl Boundary {
                 let span = (s.min(t).max(0.), s.max(t).min(len));
                 if span.1 - span.0 > EPS {
                     spans.push(span);
+                }
+            }
+            if spans.len() > before {
+                if let Some(hits) = &mut coverage {
+                    // Compare cuts in a common coordinate system even if
+                    // their endpoints or their direction differ.
+                    let edge_len = distance(c, d);
+                    let project = |p: Pt| {
+                        ((p[0] - c[0]) * (d[0] - c[0]) + (p[1] - c[1]) * (d[1] - c[1])) / edge_len
+                    };
+                    let (u, v) = (project(a), project(b));
+                    hits.push((i, u.min(v).max(0.), u.max(v).min(edge_len)));
                 }
             }
         }
@@ -107,6 +169,57 @@ fn merge(mut spans: Vec<Span>) -> Vec<Span> {
 
 fn entire(spans: &[Span], len: f64) -> bool {
     matches!(spans, [(lo,hi)] if *lo <= EPS && *hi >= len-EPS)
+}
+
+// Both lists arrive in source order. Only the original boundary intervals
+// can certify a cut, never a previously visited stretch of material.
+fn append_material(a: Pt, b: Pt, body: &PreparedBody, spans: &mut Vec<Span>) -> bool {
+    let n = spans.len();
+    let mut i = 0;
+    let mut mark = false;
+    let mut interior = Vec::new();
+    material_spans_split(a, b, body, spans, |lo, hi| {
+        while i < n && spans[i].1 < lo - EPS {
+            i += 1;
+        }
+        if i >= n || spans[i].0 > lo + EPS || spans[i].1 < hi - EPS {
+            mark = true;
+        }
+        interior.push((lo, hi));
+    });
+    spans.extend(interior);
+    mark
+}
+
+pub(super) fn reject_lost_marks(
+    parts: &[crate::Part],
+    a: Pt,
+    b: Pt,
+    deadline: &Deadline,
+) -> Result<(), ImportError> {
+    for part in parts {
+        deadline.check().map_err(|_| mismatch())?;
+        if (0..2).any(|axis| {
+            part.coordinates
+                .iter()
+                .all(|p| p[axis] < a[axis].min(b[axis]) - EPS)
+                || part
+                    .coordinates
+                    .iter()
+                    .all(|p| p[axis] > a[axis].max(b[axis]) + EPS)
+        }) {
+            continue;
+        }
+        let body = Body {
+            outer: &part.coordinates,
+            holes: &part.holes,
+        };
+        let mut spans = Boundary::new(&body).spans(a, b, distance(a, b), None);
+        if append_material(a, b, &PreparedBody::new(&body), &mut spans) {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
 }
 
 // Boundaries of imported POLYLINEs are represented by chords. A complete
@@ -165,21 +278,59 @@ fn check_bulged_mark(
     Ok(())
 }
 
+/// A split is ambiguous even if another source covers only part of the
+/// proposed span. Flattened arc chords cannot certify a straight stroke.
+pub(super) fn unique_span(
+    entities: &[Entity],
+    owner: &str,
+    a: Pt,
+    b: Pt,
+    deadline: &Deadline,
+) -> Result<(), ImportError> {
+    let shared = |c, d| overlap(a, b, c, d).is_some() || overlap(c, d, a, b).is_some();
+    for (i, entity) in entities.iter().enumerate() {
+        deadline.check_at(i).map_err(|_| mismatch())?;
+        if entity.handle() == owner {
+            continue;
+        }
+        let (points, bulges, closed) = match entity {
+            Entity::Line(l) if shared(l.start, l.end) => return Err(mismatch()),
+            Entity::LwPolyline(p) => (&p.points, &p.bulges, p.closed),
+            Entity::Polyline(p) => (&p.points, &p.bulges, p.closed),
+            _ => continue,
+        };
+        let ends = points.iter().cycle().skip(1);
+        for (j, (&c, &d)) in points.iter().zip(ends).enumerate() {
+            deadline.check_at(j).map_err(|_| mismatch())?;
+            if !closed && j + 1 == points.len() {
+                break;
+            }
+            if bulges.get(j).copied().unwrap_or(0.) == 0. && shared(c, d) {
+                return Err(mismatch());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A face can close correctly even with a 200 mm source LINE under a 10 mm
 /// edge. Validate the delivered ink as well as the separately checked face.
 pub(super) fn prepare_selected(
+    source: &ExtractionSource,
     kept: &mut Vec<Entity>,
     part: &PartSelection,
     tol: f64,
     deadline: &Deadline,
 ) -> Result<(), ImportError> {
-    let boundary = Boundary::new(part);
     let body = Body {
         outer: &part.coordinates,
         holes: &part.holes,
     };
+    let boundary = Boundary::new(&body);
     let prepared = PreparedBody::new(&body);
     let mut result = Vec::with_capacity(kept.len());
+    let mut coverage = Vec::new();
+    let mut strokes = Vec::new();
     for entity in kept.drain(..) {
         deadline.check().map_err(|_| mismatch())?;
         let pts = flatten_primitive(&primitive_of(&entity), tol);
@@ -196,7 +347,10 @@ pub(super) fn prepare_selected(
             continue;
         }
 
+        let line = straight_line(&entity);
         let mut trimmed = false;
+        let mut has_mark = false;
+        let mut clips = Vec::new();
         let bulges = match &entity {
             Entity::LwPolyline(p) => p.bulges.as_slice(),
             Entity::Polyline(p) => p.bulges.as_slice(),
@@ -209,7 +363,27 @@ pub(super) fn prepare_selected(
             if len == 0. {
                 continue;
             }
-            let mut spans = boundary.spans(a, b, len);
+            let straight = matches!(
+                entity,
+                Entity::Line(_) | Entity::LwPolyline(_) | Entity::Polyline(_)
+            ) && bulges.get(i).copied().unwrap_or(0.) == 0.;
+            let mut spans = boundary.spans(a, b, len, straight.then_some(&mut coverage));
+            if line.is_some() && !spans.is_empty() {
+                // Ordinary LINE and two-vertex entities need no allocation
+                // when their only edge is already entirely on the boundary.
+                if pts.len() == 2 && entire(&spans, len) {
+                    continue;
+                }
+                for &(lo, hi) in &spans {
+                    let at = |s: f64| {
+                        [
+                            a[0] + (b[0] - a[0]) * (s / len),
+                            a[1] + (b[1] - a[1]) * (s / len),
+                        ]
+                    };
+                    clips.push((at(lo), at(hi)));
+                }
+            }
             if entire(&spans, len) {
                 continue;
             }
@@ -219,8 +393,7 @@ pub(super) fn prepare_selected(
                     continue;
                 }
             }
-            let shares_edge = !spans.is_empty();
-            material_spans(a, b, &prepared, |lo, hi| spans.push((lo, hi)));
+            has_mark |= append_material(a, b, &prepared, &mut spans);
             let spans = merge(spans);
             if entire(&spans, len) {
                 continue;
@@ -228,30 +401,39 @@ pub(super) fn prepare_selected(
             // Only a straight contour edge has an unambiguous exact clip.
             // An interior engraving, or a curve with an unsupported sweep,
             // must not be silently shortened.
-            if let Entity::Line(line) = &entity {
-                if shares_edge {
-                    let at = |s: f64| {
-                        [
-                            a[0] + (b[0] - a[0]) * (s / len),
-                            a[1] + (b[1] - a[1]) * (s / len),
-                        ]
-                    };
-                    for (lo, hi) in spans {
-                        let mut segment = line.clone();
-                        segment.start = at(lo);
-                        segment.end = at(hi);
-                        result.push(Entity::Line(segment));
-                    }
-                    trimmed = true;
-                    continue;
-                }
+            if line.is_none() {
+                return Err(mismatch());
             }
-            return Err(mismatch());
+            trimmed = true;
         }
-        if !trimmed {
+        strokes.extend(coverage.drain(..).map(|(edge, start, end)| Stroke {
+            edge,
+            start,
+            end,
+            owner: result.len(),
+            mark: has_mark && line.is_some(),
+        }));
+        if trimmed {
+            if clips.is_empty() {
+                return Err(mismatch());
+            }
+            let segment = line.ok_or_else(mismatch)?;
+            // Check for lost marks on the whole straight run in every body.
+            // At a snapped vertex a subsegment alone can start just inside
+            // the part without seeing the boundary on the preceding segment.
+            source.check_clip(&segment, tol)?;
+            for (start, end) in clips {
+                result.push(Entity::Line(Line {
+                    start,
+                    end,
+                    common: segment.common.clone(),
+                }));
+            }
+        } else {
             result.push(entity);
         }
     }
+    check_strokes(&mut strokes, &result)?;
     *kept = result;
     Ok(())
 }
